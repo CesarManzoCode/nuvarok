@@ -44,8 +44,6 @@ pub struct Shell {
     pub ancla: Ancla,
     pub configuracion: Configuracion,
     pub sistema: Sistema,
-    /// La conexión con `red`, si `sistema` la dio.
-    pub red: Option<red::cliente::Cliente>,
     /// Faltan si esa pieza no corre; se piden otra vez a `sistema` al usarlas.
     pub linux: Option<Linux>,
     pub distribuciones: Option<Distribuciones>,
@@ -83,7 +81,6 @@ impl Shell {
             ancla: s.ancla,
             configuracion: s.configuracion,
             sistema: s.sistema,
-            red: None,
             linux: s.linux,
             distribuciones: s.distribuciones,
             escritorio: s.escritorio,

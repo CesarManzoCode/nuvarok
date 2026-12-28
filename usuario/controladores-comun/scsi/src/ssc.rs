@@ -73,6 +73,12 @@ pub fn borrar(ya: bool, todo: bool) -> Cdb {
     Cdb::de::<6>(0x19).con(1, u8::from(ya) << 1 | u8::from(todo))
 }
 
+/// FORMAT MEDIUM: deja la cinta en blanco con una sola partición o, con
+/// `partes`, con las de la página de modo 0x11.
+pub fn formatear(partes: bool) -> Cdb {
+    Cdb::de::<6>(0x04).con(2, u8::from(partes))
+}
+
 pub fn cargar(ya: bool, cargar: bool, tensar: bool) -> Cdb {
     Cdb::de::<6>(0x1b).con(1, u8::from(ya)).con(4, u8::from(tensar) << 1 | u8::from(cargar))
 }

@@ -74,6 +74,9 @@ pub(super) struct EstadoFuncion {
     pub objeto: Option<Weak<Aparato>>,
     /// Lo guardado mientras se reinicia con sus propios registros.
     propio: Option<ReinicioPropio>,
+    /// Su dueño pasó PME_En de 0 a 1 (ver `despertar`). No cuenta el que dejó
+    /// puesto el firmware.
+    pub pide_despertar: bool,
 }
 
 impl EstadoFuncion {
@@ -92,6 +95,7 @@ impl EstadoFuncion {
             saliendo: false,
             objeto: None,
             propio: None,
+            pide_despertar: false,
         }
     }
 
@@ -192,6 +196,12 @@ impl Aparato {
             } else {
                 (valor & !mascara) | (super::ecam::leer(f.direccion, registro, ancho) & mascara)
             };
+            // La mitad alta de PMCSR: ¿cambia PME_En?
+            let pme = f.caps.pm.map(|o| o + pm::CONTROL + 1).filter(|r| *r >= registro && *r < registro + u16::from(ancho));
+            if let Some(r) = pme {
+                let pide = (final_ >> (8 * (r - registro))) as u16 & (pm::PME_HABILITADA >> 8) != 0;
+                est.pide_despertar = pide && (est.pide_despertar || f.leer16(r - 1) & pm::PME_HABILITADA == 0);
+            }
             super::ecam::escribir(f.direccion, registro, ancho, final_);
             guardada
         };
@@ -654,6 +664,7 @@ fn soltar(f: &'static Funcion, aparato: u64) {
         est.entregado = false;
         est.sucio = true;
         est.objeto = None;
+        est.pide_despertar = false;
         (core::mem::take(&mut est.puertos), est.dominio.take(), est.proceso)
     };
     // La entrada de la IOMMU vuelve a lo de arranque, o al dominio de otra

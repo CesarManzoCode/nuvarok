@@ -56,6 +56,9 @@ const PAGINA: usize = 4096;
 /// Lo que se le pide a un controlador.
 pub enum Encargo {
     Trabajo(Trabajo),
+    /// Quien pidió estos trabajos se fue: lo que falte de ellos no se hace, y lo
+    /// que esté en curso se corta si el controlador sabe.
+    Cancelar(Vec<u64>),
     /// Buscar unidades en un bus que no avisa.
     Buscar,
     Suspender,
@@ -202,7 +205,7 @@ impl Compartido {
         for e in self.encargos.tomar().take().unwrap_or_default() {
             central.avisar(motor, match e {
                 Encargo::Trabajo(t) => sin_hacer(t.numero, motivo),
-                Encargo::Buscar | Encargo::Terminar(_) => continue,
+                Encargo::Buscar | Encargo::Terminar(_) | Encargo::Cancelar(_) => continue,
                 Encargo::Suspender => Suceso::Suspendido,
                 Encargo::Reanudar => Suceso::Reanudado { retomado: false, fallidos: 1 },
             });
@@ -377,6 +380,8 @@ struct Operacion {
     vaciar: bool,
     /// Lo que conteste el aparato va a quien pidió, también si es un fallo.
     cruda: bool,
+    /// Ya no la espera nadie: que falle no es noticia.
+    dejada: bool,
     /// Releer la tabla antes de darlo por hecho.
     tabla: bool,
     /// Bytes que se le devuelven a quien pidió: están en `bufer`, o en `bytes`
@@ -558,6 +563,7 @@ impl Motor {
             let Some(e) = self.compartido.siguiente() else { return };
             match e {
                 Encargo::Trabajo(t) => self.esperan.push_back(t),
+                Encargo::Cancelar(numeros) => self.cancelar(&numeros),
                 Encargo::Suspender => self.sueno = Sueno::Pedido,
                 Encargo::Reanudar => self.reanudar(),
                 Encargo::Terminar(motivo) => {
@@ -573,6 +579,27 @@ impl Motor {
                         eprintln!("disco: {}: no se pudo buscar unidades: {}", self.compartido.nombre, f);
                     }
                 }
+            }
+        }
+    }
+
+    /// Las órdenes que ya están en el controlador se esperan igual: hasta que
+    /// terminen, el aparato puede tocar su memoria. Solo se cortan las de un medio
+    /// que se quita, que pueden tardar minutos: las de un disco terminan enseguida, y
+    /// cortarlas puede costar un reinicio de la unidad.
+    fn cancelar(&mut self, numeros: &[u64]) {
+        self.esperan.retain(|t| !numeros.contains(&t.numero));
+        for o in self.operaciones.iter_mut().filter(|o| numeros.contains(&o.numero)) {
+            o.dejada = true;
+            o.ordenes.clear();
+            o.fallo.get_or_insert_with(|| FalloOrden::nuevo(ClaseFallo::Cancelada, "quien la pidió ya se fue"));
+        }
+        let lentas = |u: IdUnidad| self.info(u).is_some_and(|i| matches!(i.tipo, TipoUnidad::Optica | TipoUnidad::Cinta));
+        for id in self.vivas.iter().filter(|v| numeros.contains(&v.operacion) && lentas(v.unidad)).map(|v| v.id).collect::<Vec<_>>() {
+            if let Err(f) = self.c.cancelar(id)
+                && f.causa != Causa::NoSoportado
+            {
+                eprintln!("disco: {}: no se pudo cancelar una orden: {}", self.compartido.nombre, f);
             }
         }
     }
@@ -708,6 +735,7 @@ impl Motor {
             respuesta: Respuesta::Nada,
             vaciar: false,
             cruda: false,
+            dejada: false,
             tabla: t.tabla,
             devolver: 0,
             bytes: Vec::new(),
@@ -1022,7 +1050,7 @@ impl Motor {
         let resultado = match o.fallo.take() {
             Some(f) => {
                 // Completo en pantalla lo que es una falla y no una respuesta.
-                if !matches!(f.clase, ClaseFallo::NoSoportado | ClaseFallo::SinMedio | ClaseFallo::Argumento | ClaseFallo::Secuencial) {
+                if !o.dejada && !matches!(f.clase, ClaseFallo::NoSoportado | ClaseFallo::SinMedio | ClaseFallo::Argumento | ClaseFallo::Secuencial) {
                     eprintln!("disco: {}: unidad {}: {}: {}", self.compartido.nombre, o.unidad, o.nombre, f);
                 }
                 Err(f)

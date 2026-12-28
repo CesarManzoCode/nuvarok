@@ -1,5 +1,7 @@
 //! Una función de una tarjeta SDIO.
 
+use alloc::boxed::Box;
+
 use crate::avisos::Avisos;
 use crate::fallo::Fallo;
 
@@ -12,6 +14,13 @@ pub trait AparatoSdio: Send {
     fn clase(&self) -> u8;
     /// Número de la función, de 1 a 7.
     fn funcion(&self) -> u8;
+
+    /// Otra función de la misma tarjeta, para el chip que reparte su trabajo en
+    /// varias (un plano de fondo por una y los datos por otra). Se la queda el
+    /// mismo controlador; sus avisos y su tamaño de bloque son suyos.
+    fn hermana(&self, numero: u8) -> Result<Box<dyn AparatoSdio>, Fallo> {
+        Err(Fallo::no_soportado(&alloc::format!("este anfitrión SDIO no entrega la función {numero} de la tarjeta")))
+    }
 
     /// Enciende la función y espera a que esté lista.
     fn habilitar(&self, plazo_ms: u32) -> Result<(), Fallo>;

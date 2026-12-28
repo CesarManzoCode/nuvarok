@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use super::descubrimiento::{Ip, Tabla};
 use super::registros::Mmio;
-use crate::interfaz::{Bloque, R, Registros};
+use crate::interfaz::{Bloque, R, Registros, RegistrosAbsolutos as _};
 
 /// Renoir y Lucienne: los mismos bloques que Cezanne con otro microcódigo.
 pub const RENOIR: u16 = 0x1636;

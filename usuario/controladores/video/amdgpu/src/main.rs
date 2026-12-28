@@ -33,7 +33,8 @@ extern crate alloc;
 
 mod arranque;
 mod arranque_general;
-mod atom;
+// El intérprete del BIOS de video lo comparten las AMD.
+pub(crate) use ::atom;
 mod base;
 mod controlador_video;
 mod dcn;

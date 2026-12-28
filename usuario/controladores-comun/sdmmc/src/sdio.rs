@@ -438,6 +438,14 @@ impl AparatoSdio for Aparato {
         self.funcion.numero
     }
 
+    fn hermana(&self, numero: u8) -> Result<Box<dyn AparatoSdio>, Fallo> {
+        let funcion = self.con(|_, e| {
+            let hallada = e.funciones.iter().find(|f| f.numero == numero).cloned();
+            hallada.ok_or_else(|| Fallo::ausente(&format!("la función {numero} de la tarjeta SDIO")))
+        })?;
+        Ok(Box::new(Aparato::nuevo(self.puerto.clone(), self.generacion, funcion, self.cap)))
+    }
+
     fn habilitar(&self, plazo_ms: u32) -> Result<(), Fallo> {
         let n = self.funcion.numero;
         let plazo = plazo_ms.max(self.funcion.plazo_habilitar_ms);

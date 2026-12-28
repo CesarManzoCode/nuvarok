@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/wifi, usuario/controlador/src/familias/wifi.rs
 depende_de: [comun, biblioteca, administrador, archivos, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-041, D-061]
-errores: [E-314]
+errores: [E-314, E-415, E-421]
 zonas_protegidas:
   - ruta: usuario/wifi/src/conexion.rs
     huella: ""
@@ -27,7 +27,10 @@ Servicio (`wifi.elf`) que maneja las tarjetas Wi-Fi ([D-041](../decisiones/D-041
 Fuentes en [I-071](../investigacion/externa/I-071.md) (802.11) e
 [I-072](../investigacion/externa/I-072.md) (seguridad); lo de compartir la conexión en
 [I-119](../investigacion/externa/I-119.md). Escrito el 2026-12-26; **sin
-compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
+compilar ni probar en la máquina real**. Módulos:
+[ctl-wifi-broadcom-fmac](ctl-wifi-broadcom-fmac.md),
+[ctl-wifi-broadcom-smac](ctl-wifi-broadcom-smac.md) y
+[ctl-wifi-marvell](ctl-wifi-marvell.md).
 
 ## Qué hace y qué promete
 
@@ -40,6 +43,7 @@ compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
 | `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
 | `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
 | `guardadas` | Las redes guardadas y sus ajustes. |
+| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. Las variables llegan al lanzar el servicio o, si la tarjeta se conecta en marcha, se le piden entonces a [sistema](sistema.md) por el canal de `LECTOR_DEL_EQUIPO`: el servicio nunca tiene el recurso, y sin una tarjeta Intel no se llama al firmware. |
 | `direccion` | Lo de cada red que se le pone a la interfaz en `red`. |
 | `mando` | Cómo se le dicen las cosas a una persona (consola, ventana e indicador). |
 | `protocolo` y `cliente` | Lo que usan los demás programas. |
@@ -59,6 +63,9 @@ compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
 - El fallo de una conexión queda completo en `Estado::fallo` y en la red guardada.
 - En una red de empresa sin raíces ni huella no se conecta: dice la huella que mostró el
   servidor para que la persona decida.
+- Al dormir el equipo suelta la conexión. Con `despertar` en 1 (de fábrica, 0) la conserva
+  en las tarjetas que saben, y un paquete mágico lo despierta. Se pone con `wifi despertar si`,
+  en «Energía» de la ventana o con `wifi.despertar`; [red](red.md) no tiene una opción igual.
 - Las contraseñas no salen: `guardadas()` no las devuelve.
 - Las redes se guardan en `/sistema/wifi`: `redes`, cifrado con ChaCha20-Poly1305, y su
   clave aparte en `llave`, que solo lee el dueño. Sin almacén, quedan en memoria.
@@ -73,7 +80,8 @@ almacén cuando el disco está montado.
 - **Consola**: orden `wifi` ([interprete](interprete.md)).
 - **Escritorio**: ventana «Wi-Fi» ([aplicaciones](aplicaciones.md)) e indicador en la barra
   ([escritorio](escritorio.md)).
-- **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro` y `wifi.mac_aleatoria`
+- **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro`, `wifi.despertar` y
+  `wifi.mac_aleatoria`
   ([configuracion](configuracion.md)). Las redes y sus contraseñas no van en el archivo de
   configuración, que lo puede leer cualquiera.
 
@@ -81,7 +89,8 @@ Los programas piden la conexión a `sistema` (`CANAL` con `sesion::WIFI`) y usan
 `wifi::Cliente`: `tarjetas`, `buscar`, `redes`, `conectar`, `conectar_guardada`,
 `desconectar`, `guardadas`, `guardar` (el secreto vacío conserva el que había), `olvidar`,
 `prioridad`, `ajustes`, `fijar_ajustes`, `estado` (con dirección, puerta y DNS), `encender`,
-`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `detalle`,
+`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `despertar`, `preferencias` (lo
+puesto con esos dos), `detalle`,
 `suscribir` y, sin esperar, `pedir_panel` y `mirar_panel`.
 
 Toda conexión puede todo, salvo dar el almacén, que es solo de la de arranque y de las
@@ -95,11 +104,18 @@ Familia `wifi`, `Box<dyn ControladorWifi>`, por PCIe, USB o SDIO. La cabecera de
   `Capacidades::sabe`. Anunciar algo que no hace deja la conexión muda.
 - **`Reparto::Firmware`**: el servicio dice a qué red conectarse y las tramas cruzan como
   Ethernet.
+- **802.11r con firmware**: el servicio hace el cambio rápido si el módulo anuncia
+  `sabe::AUTENTICA_FT` (el firmware deja mandarle la autenticación).
+- **Punto de acceso con firmware**: al entrar una estación el servicio llama a
+  `estacion`, para el módulo que necesita saberlo antes de sus claves.
 - Lo no implementado conserva la respuesta del trait (`NoSoportado`) y el servicio usa su
   otro camino: busca cambiando de canal, cifra él, no agrega.
 - Ninguna función espera al aire: lo que tarda contesta con un `Evento` desde `atender`.
 - Los contextos de canal los numera el servicio. El 15 es el del punto propio y puede
   llevar el mismo canal que otro: un chip de un solo canal lo acepta si coinciden.
+- `Evento::JuntaHasta` dice hasta cuánto juntar en un A-MSDU; el chip que nunca lo manda
+  junta en los `BlockAck` que lo acordaron. `Evento::Durmio`, una vez mandado, reemplaza a
+  los bits de ahorro de las tramas.
 - Si el firmware se cae, el módulo lo rearranca y avisa `Evento::Rearrancado`; el servicio
   vuelve a poner todo.
 - `poner_clave` contesta `UsoClave`: quién pone la cabecera, el MIC y la gestión.
@@ -112,6 +128,8 @@ Las zonas protegidas de arriba, por su motivo. El trait entra en la huella de lo
 cambiarlo los reconstruye todos.
 
 ## Dónde tener más cuidado
+- Lo que sigue a la respuesta de asociación (OWE, cambio rápido) lo comparten los
+  dos repartos: no se escribe dentro de uno ([E-415](../errores/E-415.md)).
 - Un solo hilo atiende todas las tarjetas: nada puede bloquearlo. El túnel TLS de 802.1X
   corre en un hilo aparte.
 - Todo lo que llega del aire es ajeno: se lee con largos comprobados.
@@ -119,7 +137,7 @@ cambiarlo los reconstruye todos.
 - Al volver a dar el almacén se renumeran las redes guardadas en uso.
 
 ## Lo que falta
-- **Módulos**: ninguno todavía. Sin ellos la tarjeta no aparece en `tarjetas()` o aparece
+- **Módulos**: una tarjeta sin módulo que la maneje no aparece en `tarjetas()` o aparece
   con su `fallo`.
 - **Interfaz de usuario**: no hay actualización por avisos en la ventana (pregunta cada
   segundo); la ventana lee certificados solo por ruta absoluta escrita; el ahorro actual no
@@ -135,7 +153,8 @@ cambiarlo los reconstruye todos.
 - **Agregación**: ventana de 1024 de 802.11be (queda en 512) y A-MSDU de más de 1500 bytes de datos.
 - **Búsqueda por software**: usa la dirección de la tarjeta, no una al azar.
 - **Medidas 802.11k**: solo la de balizas, con lo ya oído, y la del enlace; las demás se niegan.
-- **Despertar al equipo por Wi-Fi**: está en el trait (`despertar_con`); nadie lo pide.
+- **Despertar al equipo por Wi-Fi**: solo con paquete mágico. Los demás motivos del trait
+  nadie los pide.
 
 ## Pruebas
 La sección `wifi` de [inicio](inicio.md): lanza el servicio, lista las tarjetas, guarda y

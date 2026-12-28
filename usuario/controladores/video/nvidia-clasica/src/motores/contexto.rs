@@ -322,9 +322,9 @@ impl Comunes {
         };
         match &g.programas {
             Programas::Propios(t) => {
-                for &(clase, lista) in t.metodos {
-                    for (m, v) in gr::filas(&[lista]) {
-                        metodo(clase, m, v);
+                for (clase, lista) in t.metodos {
+                    for (m, v) in gr::filas(core::slice::from_ref(lista)) {
+                        metodo(*clase, m, v);
                     }
                 }
             }

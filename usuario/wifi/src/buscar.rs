@@ -84,6 +84,23 @@ impl Radio {
         v
     }
 
+    /// Deja los nombres que caben en una búsqueda del chip: siempre el que pregunta
+    /// por todas y el de la red que se quiere; los demás se turnan entre búsquedas.
+    fn turnar(&mut self, nombres: &mut Vec<Vec<u8>>) {
+        let caben = usize::from(self.caps.nombres_por_busqueda.max(1));
+        if nombres.len() <= caben {
+            return;
+        }
+        let pedida = matches!(&self.meta, crate::conexion::Meta::Una { perfil, .. } if perfil.oculta);
+        let fijos = (1 + usize::from(pedida)).min(caben);
+        let mut resto = nombres.split_off(fijos);
+        let turno = self.turno_ocultas % resto.len();
+        resto.rotate_left(turno);
+        resto.truncate(caben - fijos);
+        self.turno_ocultas = turno + resto.len();
+        nombres.append(&mut resto);
+    }
+
     pub fn buscar(&mut self, motivo: Motivo, solo: Option<Vec<u16>>, ahora: i64) -> Result<(), String> {
         if !self.encendida {
             return Err(String::from("la radio está apagada"));
@@ -122,7 +139,7 @@ impl Radio {
         let del_chip = self.hace(descarga::BUSQUEDA);
         let mut b = Busqueda { motivo, fuera: false, hasta: ahora + PACIENCIA, del_chip, lista, siguiente: 0, nombres, segunda };
         if del_chip {
-            b.nombres.truncate(usize::from(self.caps.nombres_por_busqueda.max(1)));
+            self.turnar(&mut b.nombres);
             // Sin conexión se pregunta con una dirección al azar: no deja rastro.
             let mac = match azar::<6>() {
                 Some(mut m) if self.union.is_none() => {

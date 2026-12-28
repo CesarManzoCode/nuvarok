@@ -338,6 +338,12 @@ Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
   nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
   despertar por `_PRW` o, en el reposo activo, por sus interrupciones; y decir
   si tiene un método sin evaluarlo (`EXISTE`).
+- Despertar por un puente (`despertar.rs`): el dueño de una función PCI lo pide pasando PME_En
+  de 0 a 1 en su PMCSR; el que dejó puesto el firmware no cuenta, y por eso quien lo encuentre
+  en 1 lo baja antes. Al dormir (S3, S4 y reposo activo) el núcleo sube por los puentes, y al
+  final por el del anfitrión, hasta el primero con `_PRW`, lo arma y lo desarma al volver. Si la
+  función trae su propio `_PRW` no hace nada: lo arma su dueño. Sin ningún `_PRW`, lo avisa.
+  (2026-12-28, escrito, sin compilar ni probar.)
 - `AparatoDominioDma` acepta también un aparato ACPI: con una tabla de la
   IOMMU que lo nombre, su dominio es traducido y al soltarlo queda bloqueado; sin
   ella es directo (bus = físico) y, si hay IOMMU, se avisa. Dos aparatos con el
@@ -486,6 +492,8 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   Sin control de `_OSC`, `APAGAR` y `EXPULSAR` dan `NoSoportado`.
 - Thunderbolt y USB4 solo con los túneles PCIe que ya creó el firmware: el
   núcleo no crea ni autoriza túneles.
+- Despertar por PCI: el aviso de PME propio de los puertos raíz (sin pasar por ACPI) no se pide
+  por `_OSC` ni se atiende; sin `_PRW` en el camino, la función no despierta al equipo.
 - Funciones CardBus (cabecera 2): se registran, sin recorrer su bus.
 - Nada de esto se probó: la máquina de César no tiene ranuras con conexión en
   caliente conocidas.

@@ -65,7 +65,9 @@ enum Pedido {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
-    Conectar(Canal),
+    /// El canal, si va limitado y la marca con que se le quita.
+    Conectar(Canal, bool, Option<u32>),
+    Revocar(u32),
     Almacen(Canal),
 }
 
@@ -77,7 +79,7 @@ impl Pedido {
             Pedido::Describir(e) => e.dar(String::from(APAGADO)),
             Pedido::Orden(_, r) => r.dar(APAGADO),
             // El programa ve su canal cerrado.
-            Pedido::Conectar(_) | Pedido::Almacen(_) => {}
+            Pedido::Conectar(..) | Pedido::Revocar(_) | Pedido::Almacen(_) => {}
         }
     }
 }
@@ -172,7 +174,16 @@ impl Hospedada for Servicio {
     }
 
     fn conectar(&mut self, canal: Canal) {
-        self.pedir(Pedido::Conectar(canal));
+        self.pedir(Pedido::Conectar(canal, false, None));
+    }
+
+    fn conectar_con(&mut self, canal: Canal, limitada: bool, marca: Option<u32>) -> bool {
+        self.pedir(Pedido::Conectar(canal, limitada, marca));
+        true
+    }
+
+    fn revocar(&mut self, marca: u32) {
+        self.pedir(Pedido::Revocar(marca));
     }
 
     fn almacen(&mut self, archivos: Canal) {
@@ -428,7 +439,8 @@ impl Hilo {
                 Pedido::Despertar(e) => e.dar(self.despertar()),
                 Pedido::Describir(e) => e.dar(ordenes::describir(&mut self.aparatos, &self.nucleo)),
                 Pedido::Orden(linea, r) => r.dar(&ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea)),
-                Pedido::Conectar(c) => self.clientes.agregar(&self.nucleo.borrow().puerto, c),
+                Pedido::Conectar(c, limitada, marca) => self.clientes.agregar(&self.nucleo.borrow().puerto, c, limitada, marca),
+                Pedido::Revocar(marca) => self.clientes.revocar(&self.nucleo.borrow().puerto, marca),
                 Pedido::Almacen(c) => {
                     let r = self.guardado.borrow_mut().abrir(archivos::Cliente::nuevo(c));
                     match r {

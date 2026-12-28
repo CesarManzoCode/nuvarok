@@ -8,13 +8,22 @@ use alloc::vec::Vec;
 
 use entorno::sesion;
 use modem::descarga::{self, RAICES_PUBLICAS};
-use modem::mando::{Cliente, pin};
+use modem::mando::{Cliente, cambia_pin_o_esim, pin};
 
 use crate::shell::{Es, Hecho, Shell};
 
 impl Shell {
-    fn modem_cliente(&self) -> Result<Cliente, String> {
-        let canal = self.sistema.canal(sesion::MODEM).map_err(|f| format!("los módems no se alcanzan: {}", f))?;
+    /// `entero`: para cambiar el PIN o la eSIM, que `sistema` solo da con el
+    /// super sudo levantado.
+    fn modem_cliente(&self, entero: bool) -> Result<Cliente, String> {
+        let nombre = if entero { sesion::MODEM_ENTERO } else { sesion::MODEM };
+        let canal = self.sistema.canal(nombre).map_err(|f| {
+            if entero {
+                format!("cambiar el PIN o la eSIM pide el super sudo («super-sudo modem …»): {}", f)
+            } else {
+                format!("los módems no se alcanzan: {}", f)
+            }
+        })?;
         Ok(Cliente::nuevo(canal))
     }
 
@@ -38,7 +47,7 @@ impl Shell {
         if nombre.is_some() {
             a.remove(0);
         }
-        let c = self.modem_cliente()?;
+        let c = self.modem_cliente(cambia_pin_o_esim(&a))?;
         match a[..] {
             ["pin"] => {
                 let m = Self::modem_cual(&c, nombre.as_deref())?;
@@ -73,10 +82,12 @@ impl Shell {
                 };
                 let m = Self::modem_cual(&c, nombre.as_deref())?;
                 let imei = c.estado().map_err(|f| f.texto)?.into_iter().find(|x| x.nombre == m).map(|x| x.imei).unwrap_or_default();
-                let red = self.red.as_ref().ok_or_else(|| String::from("este intérprete no tiene la conexión con la red"))?;
+                // La de `red` se da con la misma regla que la entera de los módems.
+                let red = self.sistema.canal(sesion::RED).map_err(|f| format!("sin la conexión con la red: {}", f))?;
+                let red = red::cliente::Cliente::nuevo(red);
                 let mut pasos = Vec::new();
                 let mut tarjeta = c.tarjeta(&m);
-                let r = descarga::descargar(&mut tarjeta, red, codigo, confirmacion, &imei, &raices, &mut |p| {
+                let r = descarga::descargar(&mut tarjeta, &red, codigo, confirmacion, &imei, &raices, &mut |p| {
                     pasos.push(String::from(p))
                 });
                 for p in pasos {

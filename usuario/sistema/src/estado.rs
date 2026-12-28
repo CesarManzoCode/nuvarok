@@ -96,6 +96,14 @@ struct Programa {
     proceso: Proceso,
     ancla: Option<entorno::ancla::Ancla>,
     rol: Rol,
+    /// El programa que no es del sistema por cuya cuenta corre, si lo lanzó uno.
+    encargado: Option<String>,
+}
+
+/// Los que hacen lo que se les pide: lo que un programa consiga lanzándolos se
+/// cuenta como suyo.
+fn a_la_orden(nombre: &str) -> bool {
+    [INTERPRETE, APLICACIONES, entorno::ventanas::NOMBRE_ARCHIVO].iter().any(|n| nombre.eq_ignore_ascii_case(n))
 }
 
 /// Qué se le está preguntando a quien está en la consola.
@@ -127,7 +135,7 @@ enum Pendiente {
 }
 
 pub struct Estado {
-    base: Base,
+    pub(crate) base: Base,
     /// Si `camara` ya tiene dónde guardar los permisos.
     camara_con_almacen: bool,
     archivos: archivos::Cliente,
@@ -187,6 +195,9 @@ pub struct Estado {
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
+    /// Lo dado que solo vale con el super sudo, y la última marca usada.
+    pub(crate) concesiones: Vec<crate::concesiones::Concesion>,
+    pub(crate) marca: u32,
     /// Si `impresion` ya sabe dónde guardar lo que recuerda.
     impresion_con_almacen: bool,
     /// Si ya tiene su conexión con `buses` para los puertos paralelo.
@@ -245,13 +256,15 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
+            concesiones: Vec::new(),
+            marca: 0,
             huella_entrada: None,
             impresion_con_almacen: false,
             impresion_con_buses: false,
         }
     }
 
-    fn clave(&mut self) -> u64 {
+    pub(crate) fn clave(&mut self) -> u64 {
         self.siguiente_clave += 1;
         self.siguiente_clave
     }
@@ -279,6 +292,7 @@ impl Estado {
             let _ = s.puerto.cancelar_espera(clave);
         }
         self.llave_consola = None;
+        self.revocar_de(s, None);
         if let Some(clave) = self.clave_distribuciones.take() {
             let _ = s.puerto.cancelar_espera(clave);
         }
@@ -561,11 +575,21 @@ impl Estado {
         Ok((sesion, nuestro, clave))
     }
 
-    /// Una conexión con `camara` para quien la pide: del dueño para los programas
-    /// del sistema, delegada para la personalidad de Linux y a su nombre para los
-    /// demás.
-    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
-        let nombre = self.programas.iter().find(|p| p.clave == programa).map(|p| p.nombre.clone())?;
+    /// Otra conexión con `buses` para los periféricos, limitada a abrir y usar
+    /// (lo que se negó lo niega el propio servicio). La entera la da
+    /// `canal_concedido`.
+    fn canal_buses(&mut self) -> Option<Canal> {
+        let primera = self.base.buses.as_ref()?;
+        let (nuestro, suyo) = base::par().map_err(|t| println!("sistema: {}", t)).ok()?;
+        let operacion = buses::protocolo::operacion::CONECTAR;
+        crate::concesiones::a_buses(primera, operacion, "serie paralelo tarjetas nfc fido otro", Some(suyo))
+            .map_err(|t| println!("sistema: otra conexión con buses: {}", t))
+            .ok()?;
+        Some(nuestro)
+    }
+
+    /// La primera conexión con `camara`, la del dueño.
+    pub(crate) fn camara_primera(&mut self) -> Option<camara::Cliente> {
         let primera = camara::Cliente::nuevo(Canal::desde_manija(self.base.camara.as_ref()?.duplicar_igual().ok()?));
         // Donde guarda las reglas se le da antes que la primera conexión.
         if !self.camara_con_almacen {
@@ -577,10 +601,22 @@ impl Estado {
                 Err(t) => println!("sistema: darle a camara dónde guardar los permisos: {}", t),
             }
         }
-        let canal = match nombre.as_str() {
-            INTERPRETE | APLICACIONES => primera.encargar_conexion(""),
-            entorno::linux::NOMBRE_ARCHIVO => primera.encargar_delegada("linux"),
-            otro => primera.encargar_conexion(otro.strip_suffix(".elf").unwrap_or(otro)),
+        Some(primera)
+    }
+
+    /// Una conexión con `camara` para quien la pide, a su nombre: el derecho no
+    /// sale de cómo se llame (E-420). La del dueño la da `canal_concedido`.
+    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
+        let p = self.programas.iter().find(|p| p.clave == programa)?;
+        let nombre = p.nombre.to_ascii_lowercase();
+        let encargado = p.encargado.as_ref().map(|e| e.to_ascii_lowercase());
+        let primera = self.camara_primera()?;
+        let sin_elf = |n: &str| String::from(n.strip_suffix(".elf").unwrap_or(n));
+        let canal = if nombre.eq_ignore_ascii_case(entorno::linux::NOMBRE_ARCHIVO) {
+            primera.encargar_delegada("linux")
+        } else {
+            let quien = encargado.filter(|_| a_la_orden(&nombre)).unwrap_or(nombre);
+            primera.encargar_conexion(&sin_elf(&quien))
         };
         canal.map_err(|f| println!("sistema: otra conexión con camara: {}", f.texto)).ok()
     }
@@ -606,11 +642,18 @@ impl Estado {
                 self.base.bluetooth.as_ref().and_then(|b| b.conectar_otro().ok()).map(|c| c.en_canal())
             }
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::BUSES => self.canal_buses(),
+            entorno::sesion::BUSES_ENTERO
+            | entorno::sesion::MODEM_ENTERO
+            | entorno::sesion::CAMARA_ENTERO
+            | entorno::sesion::RED => {
+                return self.canal_concedido(s, sesion, nombre);
+            }
             entorno::sesion::CAMARA => self.canal_camara(programa),
             entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
             entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
-                modem::mando::desde_buses(b)
+                modem::mando::desde_buses(b, None)
                     .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
                     .ok()
             }),
@@ -952,13 +995,6 @@ impl Estado {
         {
             adjuntos.push((String::from(entorno::sesion::DISTRIBUCIONES), c.en_manija()));
         }
-        // El intérprete descarga los perfiles eSIM y recibe la red al lanzarse.
-        if nombre.eq_ignore_ascii_case(INTERPRETE)
-            && !trae(&adjuntos, entorno::sesion::RED)
-            && let Some(Ok(c)) = self.base.red.as_ref().map(|r| r.conectar_canal())
-        {
-            adjuntos.push((String::from(entorno::sesion::RED), c.en_manija()));
-        }
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
         let lanzado = (|| {
@@ -977,7 +1013,10 @@ impl Estado {
         if let Err(e) = s.observar(&proceso, clave, senales::TERMINADO) {
             println!("sistema: no se pudo vigilar {}: {} ({:?})", nombre, e.nombre(), e);
         }
-        self.programas.push(Programa { clave, nombre: String::from(nombre), sesion, proceso, ancla, rol });
+        let encargado = self.programas.iter().find(|p| p.clave == padre).and_then(|p| {
+            p.encargado.clone().or_else(|| (!a_la_orden(&p.nombre)).then(|| p.nombre.clone()))
+        });
+        self.programas.push(Programa { clave, nombre: String::from(nombre), sesion, proceso, ancla, rol, encargado });
         self.conexiones.push((conexion, sesion, clave));
         Ok(clave)
     }
@@ -1130,6 +1169,7 @@ impl Estado {
     /// Termina la sesión y olvida sus programas.
     fn cerrar_sesion(&mut self, s: &mut Servidor, sesion: u32) {
         let Some(i) = self.sesiones.iter().position(|x| x.id == sesion) else { return };
+        self.revocar_de(s, Some(sesion));
         let ses = self.sesiones.remove(i);
         let frente = self.frente;
         let mut era_frente = false;
@@ -1564,7 +1604,7 @@ impl Estado {
     /// Una sesión abierta, o la de la persona recién instalada que espera a que
     /// el instalador termine: ya tiene su `linux.elf`, que estrena la
     /// distribución (D-057).
-    fn sesion(&self, id: u32) -> Option<&Sesion> {
+    pub(crate) fn sesion(&self, id: u32) -> Option<&Sesion> {
         self.sesiones.iter().chain(self.tras_instalar.as_ref().map(|x| &x.0)).find(|x| x.id == id)
     }
 
@@ -1829,7 +1869,7 @@ impl Atender for Estado {
                     self.distribuciones_caido(s);
                 } else if self.servicios.iter().any(|x| x.0 == clave) {
                     self.servicio_caido(s, clave);
-                } else {
+                } else if !self.revocar(s, clave) {
                     self.programa_terminado(s, clave);
                 }
             }

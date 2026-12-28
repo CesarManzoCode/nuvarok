@@ -13,8 +13,10 @@ mod controles;
 mod dedo;
 mod imprimir;
 mod linux;
+mod tv;
 mod ventana_archivos;
 mod ventana_bluetooth;
+mod ventana_camara;
 mod ventana_distribuciones;
 mod ventana_editor;
 mod ventana_huella;
@@ -22,6 +24,7 @@ mod ventana_impresion;
 mod ventana_modem;
 mod ventana_monitor;
 mod ventana_pantallas;
+mod ventana_raid;
 mod ventana_terminal;
 mod ventana_wifi;
 
@@ -48,13 +51,15 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "editor" => ventana_editor::correr(&s, esc),
             "monitor" => ventana_monitor::correr(&s, esc),
             "wifi" => ventana_wifi::correr(&s, esc),
+            "camara" => ventana_camara::correr(&s, esc),
             "modem" => ventana_modem::correr(&s, esc),
             "pantallas" => ventana_pantallas::correr(&s, esc),
+            "raid" => ventana_raid::correr(&s, esc),
             "impresoras" => ventana_impresion::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "huellas" => ventana_huella::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, distribuciones, bluetooth, huellas o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, camara, modem, pantallas, impresoras, raid, distribuciones, bluetooth, huellas o linux", cual)),
         },
     };
     match resultado {

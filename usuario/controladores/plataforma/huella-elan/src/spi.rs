@@ -136,7 +136,7 @@ impl ElanSpi {
             _ => (0x78, 0x78, 0),
         };
         let s = SENSORES.iter().find(|s| (s.1, s.2, s.3) == (alto, ancho, version)).ok_or_else(|| {
-            Fallo::no_soportado(alloc::format!("sensor ELAN SPI desconocido: {}x{}, versión {}", ancho, alto, version))
+            Fallo::no_soportado(&alloc::format!("sensor ELAN SPI desconocido: {}x{}, versión {}", ancho, alto, version))
         })?;
         (self.sensor, self.alto, self.ancho) = (s.0, s.1, s.2);
         Ok(s.4)

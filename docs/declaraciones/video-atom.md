@@ -2,18 +2,18 @@
 id: video-atom
 tipo: declaracion
 capa: pieza
-codigo: usuario/controladores/video/amdgpu/src/atom
-depende_de: [biblioteca]
+codigo: usuario/controladores-comun/atom
+depende_de: [biblioteca, pantalla]
 decisiones: [D-011, D-017, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
-  - ruta: usuario/controladores/video/amdgpu/src/atom/interprete.rs#tabla
+  - ruta: usuario/controladores-comun/atom/src/interprete.rs#tabla
     huella: ""
     motivo: "Los topes (instrucciones, tiempo, anidamiento) y el rastro. Sin ellos una tabla que espera un registro que no cambia cuelga el servicio de video sin decir por qué."
-  - ruta: usuario/controladores/video/amdgpu/src/atom/instruccion.rs#instruccion
+  - ruta: usuario/controladores-comun/atom/src/instruccion.rs#instruccion
     huella: ""
     motivo: "El largo de cada instrucción. Un byte de más o de menos hace ejecutar datos como órdenes, y esas órdenes escriben registros de la pantalla."
-  - ruta: usuario/controladores/video/amdgpu/src/atom/ordenes.rs#enviar
+  - ruta: usuario/controladores-comun/atom/src/ordenes.rs#enviar
     huella: ""
     motivo: "Solo se envían parámetros a la revisión de tabla para la que están escritos; con otra, los mismos bytes piden otra cosa al transmisor o al reloj."
 ---
@@ -21,9 +21,9 @@ zonas_protegidas:
 # video-atom
 
 Lectura del BIOS de video (formato ATOM de AMD) e intérprete de sus tablas de
-órdenes, dentro de la pieza de video (`usuario/video`). Lo usan la pantalla y
-el resto del manejador. Lo aprendido del formato está en
-[I-049](../investigacion/externa/I-049.md).
+órdenes. Biblioteca que comparten los módulos de las gráficas AMD
+([ctl-video-amdgpu](ctl-video-amdgpu.md), ctl-video-radeon-gcn). Lo aprendido del
+formato está en [I-049](../investigacion/externa/I-049.md).
 
 ## Qué hace y qué promete
 

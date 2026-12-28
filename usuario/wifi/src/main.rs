@@ -33,5 +33,6 @@ fn principal(mut inicio: Inicio) -> i64 {
     let administrador = tomar(NOMBRE_CANAL_ADMINISTRADOR, "sin tarjetas");
     let catalogo = tomar(catalogo::NOMBRE_CANAL, "sin tarjetas").map(|c| Arc::new(catalogo::Cliente::nuevo(c)));
     let red = tomar(red::NOMBRE_CANAL, "las tarjetas no tendrán interfaz de red");
-    servir(canal, administrador, catalogo, red)
+    let del_equipo = inicio.tomar_programas().into_iter().find(|p| p.nombre == wifi::del_equipo::ARCHIVO).map(|p| p.memoria);
+    servir(canal, administrador, catalogo, red, del_equipo)
 }

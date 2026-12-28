@@ -68,9 +68,15 @@ pub struct Ficha {
     pub indice: usize,
 }
 
+/// Páginas de más que puede llevar una trama: un A-MSDU llega a 11454 bytes.
+const DE_MAS: usize = 3;
+/// Lo que va en cada una; el largo de un trozo no llega a 4096 en los de 12 bits.
+const EN_PAGINA: usize = 4092;
+
 struct Puesto {
     ficha: u64,
     pagina: usize,
+    mas: [Option<usize>; DE_MAS],
     estacion: u8,
 }
 
@@ -501,14 +507,27 @@ impl Transporte {
         let cabeza = 4 + s.orden.len() + s.cabecera.len();
         let relleno = if s.amsdu { 0 } else { cabeza.wrapping_neg() & 3 };
         let datos = cabeza + relleno;
-        let total = (datos + 3 & !3) + s.datos.len();
-        if total > PAGINA || cabeza <= PRIMERO {
+        // Lo que no cabe en la primera página sigue en otras.
+        let aqui = s.datos.len().min(PAGINA.saturating_sub(datos + 3 & !3));
+        let sigue = s.datos.len() - aqui;
+        if sigue > DE_MAS * EN_PAGINA || (datos + 3 & !3) > PAGINA || cabeza <= PRIMERO {
             return Err(Fallo::nuevo(Causa::Argumento, format!("una trama de {} bytes no cabe en un envío", s.cabecera.len() + s.datos.len())));
         }
         let en_datos = datos + 3 & !3;
 
         let pagina = self.paginas.tomar(&self.dma)?;
-        let salida = self.poner(s, &mac, pagina, cabeza + relleno, en_datos);
+        let mut mas = [None; DE_MAS];
+        for m in mas.iter_mut().take(sigue.div_ceil(EN_PAGINA)) {
+            match self.paginas.tomar(&self.dma) {
+                Ok(p) => *m = Some(p),
+                Err(f) => {
+                    self.paginas.libres.push(pagina);
+                    self.paginas.libres.extend(mas.iter().flatten());
+                    return Err(f);
+                }
+            }
+        }
+        let salida = self.poner(s, &mac, pagina, mas, cabeza + relleno, en_datos, aqui);
         match salida {
             Ok(indice) => {
                 self.publicar_indice(s.cola, indice);
@@ -516,12 +535,15 @@ impl Transporte {
             }
             Err(f) => {
                 self.paginas.libres.push(pagina);
+                self.paginas.libres.extend(mas.iter().flatten());
                 Err(f)
             }
         }
     }
 
-    fn poner(&mut self, s: &Salida, mac: &Mac, pagina: usize, primera_parte: usize, en_datos: usize) -> Result<u32, Fallo> {
+    /// `aqui`: los bytes de datos que van en la primera página.
+    #[allow(clippy::too_many_arguments)]
+    fn poner(&mut self, s: &Salida, mac: &Mac, pagina: usize, mas: [Option<usize>; DE_MAS], primera_parte: usize, en_datos: usize, aqui: usize) -> Result<u32, Fallo> {
         let (bloque, d, bus) = self.paginas.donde(pagina)?;
         let c = self.colas.get_mut(&s.cola).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "cola que no existe"))?;
         let i = c.puesto();
@@ -543,13 +565,20 @@ impl Transporte {
         orden.resize(primera_parte, 0);
 
         bloque.copiar_a(d, &orden);
-        bloque.copiar_a(d + en_datos, s.datos);
+        let (primeros, resto) = s.datos.split_at(aqui.min(s.datos.len()));
+        bloque.copiar_a(d + en_datos, primeros);
         let primero = c.poner_primero(i, &orden[..PRIMERO]);
-        let mut trozos = [(0u64, 0usize); 3];
+        let mut trozos = [(0u64, 0usize); 3 + DE_MAS];
         trozos[0] = (primero, PRIMERO);
         trozos[1] = (bus + PRIMERO as u64, primera_parte - PRIMERO);
-        trozos[2] = (bus + en_datos as u64, s.datos.len());
-        let cuantos = if s.datos.is_empty() { 2 } else { 3 };
+        trozos[2] = (bus + en_datos as u64, primeros.len());
+        let mut cuantos = if primeros.is_empty() { 2 } else { 3 };
+        for (p, parte) in mas.iter().flatten().zip(resto.chunks(EN_PAGINA)) {
+            let (bloque, d, bus) = self.paginas.donde(*p)?;
+            bloque.copiar_a(d, parte);
+            trozos[cuantos] = (bus, parte.len());
+            cuantos += 1;
+        }
         let usados = c.describir(mac, i, &trozos[..cuantos]);
 
         // La tabla de tamaños.
@@ -568,7 +597,7 @@ impl Transporte {
         if c.lee == c.escribe {
             c.desde = monotonico();
         }
-        c.puestos[i] = Some(Puesto { ficha: s.ficha, pagina, estacion: s.estacion });
+        c.puestos[i] = Some(Puesto { ficha: s.ficha, pagina, mas, estacion: s.estacion });
         c.avanzar(mac);
         Ok(c.escribe)
     }
@@ -585,16 +614,16 @@ impl Transporte {
             self.nota(format!("el firmware dice haber mandado hasta {} de la cola {}, que va de {} a {}", hasta, cola, lee, escribe));
             return Vec::new();
         }
-        self.soltar(cola, pasos)
+        self.soltar_hechas(cola, pasos)
     }
 
     /// Da por perdido todo lo que quede en la cola.
     pub fn vaciar_cola(&mut self, cola: usize) -> Vec<Ficha> {
         let n = self.ocupados(cola);
-        self.soltar(cola, n)
+        self.soltar_hechas(cola, n)
     }
 
-    fn soltar(&mut self, cola: usize, pasos: usize) -> Vec<Ficha> {
+    fn soltar_hechas(&mut self, cola: usize, pasos: usize) -> Vec<Ficha> {
         let mac = self.mac;
         let mut fichas = Vec::with_capacity(pasos);
         let Some(c) = self.colas.get_mut(&cola) else { return fichas };
@@ -605,6 +634,7 @@ impl Transporte {
                     anotar(&self.tabla_bytes, cola, i, 1 | u16::from(p.estacion) << 12);
                 }
                 self.paginas.libres.push(p.pagina);
+                self.paginas.libres.extend(p.mas.iter().flatten());
                 fichas.push(Ficha { ficha: p.ficha, indice: i });
             }
             c.describir(&mac, i, &[]);

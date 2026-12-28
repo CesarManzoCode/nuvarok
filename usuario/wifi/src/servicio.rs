@@ -1,6 +1,7 @@
 //! El servicio: las tarjetas que le da el administrador, sus clientes, sus
 //! interfaces en `red` y la energía. Un solo hilo.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -8,13 +9,18 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use administrador::Cliente as Administrador;
+use administrador::{Cliente as Administrador, EntradaAparato, Obtenido};
 use biblioteca as nv;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::Identidad;
+use controlador::buses::acpi::AparatoAcpi;
+use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware};
+use controlador::fallo::Fallo as Falla;
 use controlador::familias::wifi::Wifi;
-use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Nuevo, Politica, VecinoPropio};
-use controlador::remoto::acpi::{FuenteGpio, SinGpio};
+use controlador::gestor::{Ajustes, Cambio, Clave, Entrega, Entregar, Gestor, Nuevo, Politica, VecinoPropio};
+use controlador::modulo::{AparatoModulo, Familia};
+use controlador::remoto::acpi::{FuenteGpio, Local, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::{Fallo, R};
@@ -29,6 +35,7 @@ use red::ofrecida::AVISO;
 
 use crate::buscar::Motivo;
 use crate::conexion::{Meta, validar};
+use crate::del_equipo::Fuente;
 use crate::guardadas::{Guardadas, sin_secretos};
 use crate::protocolo::{
     AjustesRed, Aviso, Clase, Estado, Fase, Guardada, NOMBRE_CANAL, Panel, Perfil, PuntoAcceso, Tarjeta, Viaja, ancho_de, aviso, leer_mac, operacion, poner_lista,
@@ -74,6 +81,7 @@ struct Servicio {
     /// La conexión con que arrancó y las que se abrieron desde ella: solo esas dan
     /// el almacén.
     duenas: Vec<u64>,
+    del_equipo: Arc<Fuente>,
 }
 
 fn mal(texto: impl Into<String>) -> Fallo {
@@ -96,11 +104,38 @@ fn oyente(s: &Servidor) -> Option<Oyente> {
     }
 }
 
+/// A la tarjeta cuyo módulo pide lo que el equipo dice de ella (`PCI_CON_FIRMWARE`)
+/// se le da junto con la función; las demás la reciben sola.
+fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<dyn FuenteGpio>, fuente: Arc<Fuente>) -> Entregar {
+    Arc::new(move |_id: u32, e: &EntradaAparato, que: Obtenido| -> Result<Entrega, Falla> {
+        let aparato = match que {
+            Obtenido::Pci(a) => a,
+            otro => return Ok(Entrega::Igual(otro)),
+        };
+        let id = Identidad::otro(PCI_CON_FIRMWARE, &[&format!("{:04x}:{:04x}", e.fabricante, e.aparato)]);
+        if !catalogo.candidatos(&id)?.iter().any(|c| c.familia == Wifi::NOMBRE) {
+            return Ok(Entrega::Igual(Obtenido::Pci(aparato)));
+        }
+        let dicho = fuente.para(e);
+        let mut fallos = dicho.fallos;
+        let acpi = match administrador.acompanante(e) {
+            Ok(a) => a.map(|a| Box::new(Local::nuevo(a, None, Arc::clone(&gpio))) as Box<dyn AparatoAcpi>),
+            Err(x) => {
+                fallos.push(format!("tomar su aparato del ACPI: {} ({:?})", x.nombre(), x));
+                None
+            }
+        };
+        let conexion = PciConFirmware { aparato, acpi, equipo: dicho.equipo, variables: dicho.variables, fallos };
+        Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(PCI_CON_FIRMWARE), conexion: Box::new(conexion) }))
+    })
+}
+
 pub fn correr(
     canal: Canal,
     administrador: Option<Canal>,
     catalogo: Option<Arc<Catalogo>>,
     red: Option<Canal>,
+    del_equipo: Option<nv::Memoria>,
     vecino_propio: Option<VecinoPropio>,
 ) -> i64 {
     let mut s = match Servidor::nuevo(NOMBRE_CANAL) {
@@ -116,8 +151,16 @@ pub fn correr(
         Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
         _ => Arc::new(SinGpio),
     };
-    let ajustes =
-        Ajustes { servicio: NOMBRE_CANAL, que: "Wi-Fi", base: BASE_APARTE, politica: Politica::CRECIENTE, gpio, vecino_propio, entregar: None };
+    let del_equipo = Arc::new(Fuente::nueva(del_equipo.as_ref()));
+    let entregar = match (administrador.as_ref().map(Administrador::conectar), &catalogo) {
+        (Some(Ok(a)), Some(c)) => Some(al_entregar(a, Arc::clone(c), Arc::clone(&gpio), Arc::clone(&del_equipo))),
+        (Some(Err(e)), _) => {
+            eprintln!("wifi: sin otra conexión con el administrador: {} ({:?}); las tarjetas no sabrán los límites de potencia del equipo", e.nombre(), e);
+            None
+        }
+        _ => None,
+    };
+    let ajustes = Ajustes { servicio: NOMBRE_CANAL, que: "Wi-Fi", base: BASE_APARTE, politica: Politica::CRECIENTE, gpio, vecino_propio, entregar };
     let gestor = match Gestor::nuevo(ajustes, &s.puerto, administrador, catalogo, &MODULOS) {
         Ok(g) => g,
         Err(e) => {
@@ -134,6 +177,7 @@ pub fn correr(
         suscriptores: Vec::new(),
         energia: oyente(&s),
         duenas: Vec::new(),
+        del_equipo,
     };
     s.atender(canal, &mut quien)
 }
@@ -308,7 +352,8 @@ impl Servicio {
         if mascara & SUSPENDIENDO != 0 {
             self.gestor.dormir();
             for r in self.puestos.iter_mut().filter_map(|p| p.radio.as_mut()) {
-                r.suspender();
+                let direccion = if r.despertara() { crate::direccion::propia(self.red.as_ref(), r) } else { None };
+                r.suspender(direccion);
             }
             self.gestor.dormidos();
             if let Some(o) = &self.energia {
@@ -667,11 +712,30 @@ impl Atender for Servicio {
                 }
                 self.escribir_guardadas()?;
             }
+            operacion::DESPERTAR => {
+                let nivel = l.u32()?;
+                if nivel > 1 {
+                    return Err(mal("despertar por la red es 0 o 1"));
+                }
+                self.guardadas.borrow_mut().despertar = nivel;
+                self.escribir_guardadas()?;
+            }
+            operacion::PREFERENCIAS => {
+                let g = self.guardadas.borrow();
+                e.u32(g.ahorro);
+                e.u32(g.despertar);
+            }
             operacion::ALMACEN => {
                 if !self.duenas.contains(&conexion) {
                     return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da quien arrancó el servicio"));
                 }
                 self.almacen(manijas)?;
+            }
+            operacion::LECTOR_DEL_EQUIPO => {
+                if !self.duenas.contains(&conexion) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, "quién lee lo del equipo solo lo dice quien arrancó el servicio"));
+                }
+                self.del_equipo.poner_lector(canal_adjunto(manijas)?);
             }
             operacion::DETALLE => {
                 e.texto(&self.detalle(l, ahora)?);

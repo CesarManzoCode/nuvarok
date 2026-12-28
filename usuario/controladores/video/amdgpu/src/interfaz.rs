@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use controlador::familias::video::{AudioMonitor, FormatoPixel, Modo, Motor, Superficie};
+pub use atom::Registros as RegistrosAbsolutos;
 pub use pantalla::{Falla, R};
 
 use crate::dcn::generacion::{self, Generacion};
@@ -44,17 +45,12 @@ pub enum Bloque {
 /// Registros de la gráfica. `segmento` es el índice de base del registro
 /// (`BASE_IDX`) y `registro`, su desplazamiento en palabras de 32 bits dentro
 /// del segmento. Lo que no cabe en el BAR va por el índice indirecto.
-pub trait Registros {
+pub trait Registros: RegistrosAbsolutos {
     fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32;
     fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32);
-    /// Por dirección absoluta en palabras de 32 bits (la que usan las tablas ATOM).
-    fn leer_absoluto(&self, palabra: u32) -> u32;
-    fn escribir_absoluto(&self, palabra: u32, valor: u32);
     /// Campana (doorbell) de 32 y de 64 bits, por índice en palabras de 32 bits.
     fn campana32(&self, indice: u32, valor: u32);
     fn campana64(&self, indice: u32, valor: u64);
-    /// Espera ocupada con precisión de microsegundos.
-    fn pausa_us(&self, us: u64);
     /// Duerme sin gastar procesador; puede volver algo tarde.
     fn dormir_us(&self, us: u64);
     /// Reloj monotónico en nanosegundos, para calcular cuánto falta.

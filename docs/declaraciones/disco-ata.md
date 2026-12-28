@@ -22,7 +22,9 @@ bits, DMA o PIO, FUA), vaciar, TRIM, órdenes crudas ATA, salud por SMART,
 ahorro (APM, reposo), ATAPI por SCSI, medios que cambian, reintentos, reinicio
 del puerto, bajada de velocidad ante errores del enlace, desenchufe y
 suspender/reanudar. `sff` es el juego de registros heredado; `sata`, el enlace
-SATA por SStatus/SControl. Cada orden termina dentro de `encolar`.
+SATA por SStatus/SControl. Cada orden termina dentro de `encolar`. `Reparto` junta
+varios `Servidor` que no comparten cables y presta cada uno a su hilo (`obrero`) mientras
+hace una orden: uno ocupado no detiene a los otros. Lo usa el módulo IDE.
 
 ## Se toca libremente
 Textos, plazos y reintentos.
@@ -34,9 +36,11 @@ El orden de los registros en `Sff::orden` y la reposición del mismo disco por s
 Los datos pasan por una memoria intermedia (`Datos::Bytes`): el DMA es de 32 bits.
 
 ### Lo que falta
-- Una orden a la vez por controlador: sin NCQ ni colas etiquetadas. Contesta
+- Los chips de [ctl-almacenamiento-sata-propia](ctl-almacenamiento-sata-propia.md) no usan
+  `Reparto`: ahí una lectora ocupada sí detiene a los otros puertos.
+- Una orden a la vez por `Servidor`: sin NCQ ni colas etiquetadas. Contesta
   `cola = 1`.
-- Sin interrupciones: se sondea, y el hilo del controlador queda esperando.
+- Sin interrupciones: se sondea, y quien hace la orden queda esperando.
 - Sin PIO múltiple ni multiplicadores de puerto.
 
 ## Pruebas

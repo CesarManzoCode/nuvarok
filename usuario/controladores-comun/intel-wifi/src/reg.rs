@@ -41,6 +41,7 @@ pub const LTR_LAST_MSG: usize = 0x0dc;
 pub const GIO_CHICKEN: usize = 0x100;
 pub const IPC_STATE: usize = 0x110;
 pub const IPC_SLEEP_CONTROL: usize = 0x114;
+pub const IPC_SLEEP_SUSPEND: u32 = 3;
 pub const DOORBELL_VECTOR: usize = 0x130;
 pub const ANA_PLL_CFG: usize = 0x20c;
 pub const MONITOR_CFG: usize = 0x214;
@@ -416,3 +417,14 @@ pub const FSEQ: [(&str, u32); 9] = [
     ("CNVr", 0xa3_4090),
     ("versión del Bluetooth", 0xa3_4044),
 ];
+
+/// Lo que el firmware escribe en memoria cuando ya quedó velando.
+pub const SUENO_DORMIDO: u32 = 0xd3;
+
+/// Del registro de capacidades de energía de PCI: da PME en D3, con la corriente
+/// puesta y con la auxiliar.
+pub const PME_D3_CALIENTE: u16 = 1 << 14;
+pub const PME_D3_FRIO: u16 = 1 << 15;
+/// Del de control.
+pub const PME_HABILITADA: u16 = 1 << 8;
+pub const PME_ESTADO: u16 = 1 << 15;

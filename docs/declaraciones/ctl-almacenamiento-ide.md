@@ -18,7 +18,8 @@ Toma la clase PCI 01/01 y, por el bus `pci-puertos`, el aparato con los puertos
 fijos del modo compatible, que concede [disco](disco.md) (con ella ve también el
 puente sur de VIA y SiS). Programa los modos PIO, DMA y UDMA de Intel (PIIX,
 ICH y sus SATA), AMD, nForce, VIA, SiS, ALi y ATI IXP; en los demás respeta lo
-que dejó el firmware. Lo de los discos lo hace [disco-ata](disco-ata.md).
+que dejó el firmware. Cada canal es un chip aparte de [disco-ata](disco-ata.md): una orden
+larga en uno no detiene al otro (2026-12-27, sin compilar ni probar). Lo de los discos lo hace [disco-ata](disco-ata.md).
 
 ## Se toca libremente
 Las tablas de tiempos de un chip, cotejándolas con su fuente.
@@ -35,6 +36,7 @@ Con un cable de 40 hilos no se pasa de UDMA2; la detección de cable depende del
   quedan en el modo prudente de su revisión. ALi: no se escribe en el puente norte.
 - SATA de Intel en modo IDE: sin SStatus, así que no hay enchufe en marcha.
 - ATAPI con DMADIR va por PIO.
+- Los dos aparatos de un mismo canal comparten el cable: van de a uno.
 
 ## Pruebas
 Ninguna todavía. Sin compilar ni probar en hardware (2026-12-26).

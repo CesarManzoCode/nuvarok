@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use controlador::Fallo;
 use controlador::fallo::Causa;
-use controlador::familias::wifi::{AccionBa, Banda, CabeceraClave, Cifrado, Clave, Estacion, EstadoEstacion, Modo, UsoClave};
+use controlador::familias::wifi::{AccionBa, Banda, CabeceraClave, Cifrado, Clave, Estacion, EstadoEstacion, Evento, Modo, UsoClave};
 use intel_wifi::{Arma, en16};
 
 use crate::chip::{AGREGAR, CAMBIAR, Chip, Esta, Interna, QUITAR, TID_GESTION};
@@ -64,6 +64,9 @@ impl Chip {
                     colas: [None; 9],
                     baids: [None; 8],
                     dormida: false,
+                    sueltas: 0,
+                    servicio: 0,
+                    avisada: 0,
                     m: Default::default(),
                     ultima: biblioteca::tiempo::monotonico(),
                     claves: Vec::new(),
@@ -73,6 +76,9 @@ impl Chip {
                     secuencias: [0; 9],
                     cifra: Vec::new(),
                     fallos_seguidos: 0,
+                    junta: (0, 0),
+                    juntas: Vec::new(),
+                    acordados: 0,
                 });
                 (self.estaciones.len() - 1, None)
             }
@@ -98,6 +104,8 @@ impl Chip {
             if punto {
                 self.mandar_mac(i, CAMBIAR)?;
             }
+            // Hasta que se sepa otra cosa, no se juntan tramas.
+            self.evento(Evento::JuntaHasta { estacion: d.id, tids: 0, largo: 0 });
             return Ok(());
         }
         for n in 0..self.estaciones[k].fw.len() {
@@ -223,6 +231,8 @@ impl Chip {
             self.borrar_sta(sta)?;
         }
         self.estaciones.remove(k);
+        // El mismo número puede ser luego de otro punto.
+        self.antenas.olvidar_punto(id);
         if punto {
             self.mandar_mac(i, CAMBIAR)?;
         }

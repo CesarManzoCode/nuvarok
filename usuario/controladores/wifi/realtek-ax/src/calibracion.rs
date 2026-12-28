@@ -1,0 +1,247 @@
+//! Calibraciones de la radio que solo tocan la recepción y los convertidores:
+//! la constante RC del filtro (RCK), la continua de los convertidores de envío
+//! (DACK, solo 8852B) y la continua de recepción (RXDCK, en cada canal).
+
+use alloc::format;
+
+use controlador::espera;
+use controlador::fallo::{Causa, Fallo};
+use realtek_wifi::Regs;
+
+use crate::banda_base::{TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
+use crate::chip::Chip;
+use crate::ordenes::Ordenes;
+use crate::transporte::Bus;
+
+/// Espera a que un registro de la radio cumpla `listo`; los fallos de lectura
+/// cortan la espera.
+fn esperar_rf(
+    r: &mut Regs<Bus>,
+    chip: Chip,
+    cadena: u8,
+    (dir, mascara): (u32, u32),
+    plazo_us: u64,
+    listo: impl Fn(u32) -> bool,
+) -> Result<bool, Fallo> {
+    let mut falla = None;
+    let bien = espera::hasta(plazo_us, || match rf_leer(r, chip, cadena, dir, mascara) {
+        Ok(v) => listo(v),
+        Err(f) => {
+            falla = Some(f);
+            true
+        }
+    });
+    falla.map_or(Ok(bien), Err)
+}
+
+/// Ajusta la constante RC de cada cadena.
+fn rck(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    for cadena in 0..2 {
+        let encendida = rf_leer(r, chip, cadena, 0x05, TODO_RF)?;
+        rf_escribir(r, chip, cadena, 0x05, 0x1, 0)?;
+        rf_escribir(r, chip, cadena, 0x00, 0xf_0000, 0x3)?;
+        rf_escribir(r, chip, cadena, 0x1b, TODO_RF, 0x240)?;
+        if !esperar_rf(r, chip, cadena, (0x1c, 0x8), 30, |v| v != 0)? {
+            return Err(Fallo::nuevo(Causa::PlazoVencido, format!("la calibración RC de la cadena {cadena} no terminó")));
+        }
+        let medido = rf_leer(r, chip, cadena, 0x1b, 0x7c00)?;
+        rf_escribir(r, chip, cadena, 0x1b, TODO_RF, medido)?;
+        rf_escribir(r, chip, cadena, 0x05, TODO_RF, encendida)?;
+    }
+    Ok(())
+}
+
+/// La configuración de los convertidores antes de la DACK del 8852B.
+const CONVERTIDORES: [(u32, u32); 10] = [
+    (0xc0d4, 0x4486_888c),
+    (0xc0d8, 0xc6ba_10e0),
+    (0xc0dc, 0x30c5_2868),
+    (0xc0e0, 0x0500_8128),
+    (0xc0e4, 0x0000_272b),
+    (0xc1d4, 0x4486_888c),
+    (0xc1d8, 0xc6ba_10e0),
+    (0xc1dc, 0x30c5_2868),
+    (0xc1e0, 0x0500_8128),
+    (0xc1e4, 0x0000_272b),
+];
+
+fn esperar_bb(r: &mut Regs<Bus>, dir: u32, mascara: u32, que: &str) -> Result<(), Fallo> {
+    if espera::hasta(10_000, || campo(r, dir, mascara) != 0) {
+        return Ok(());
+    }
+    r.comprobar(que)?;
+    Err(Fallo::nuevo(Causa::PlazoVencido, format!("la calibración no terminó: {que}")))
+}
+
+/// La continua de los convertidores de recepción de las dos cadenas, medida por
+/// el chip y vuelta a cargar a mano.
+fn continua_de_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    poner_campo(r, 0xc0f4, 0x30, 0);
+    poner_campo(r, 0xc1d4, 0x30, 0);
+    for (base, banco) in [(0xc000u32, 0x12b8u32), (0xc100, 0x32b8)] {
+        poner(r, banco, 1 << 30);
+        quitar(r, 0x032c, 1 << 30);
+        quitar(r, 0x032c, 1 << 22);
+        poner(r, 0x032c, 1 << 22);
+        poner_campo(r, 0x030c, 0x0f00_0000, 0xf);
+        quitar(r, 0x032c, 1 << 16);
+        poner(r, base + 0xd4, 0x2);
+        poner_campo(r, 0x030c, 0x0f00_0000, 0x3);
+        poner(r, base + 0xf4, 0x800);
+        quitar(r, base + 0xf4, 0x800);
+        espera::pausa_us(1);
+        poner_campo(r, base + 0xf4, 0x300, 0x1);
+        esperar_bb(r, base + 0xfc, 0x1, "la continua de los convertidores de recepción")?;
+        quitar(r, base + 0xd4, 0x2);
+        poner(r, 0x032c, 1 << 16);
+        poner_campo(r, 0x030c, 0x0f00_0000, 0xc);
+        poner(r, 0x032c, 1 << 30);
+        quitar(r, banco, 1 << 30);
+    }
+    // Leer lo medido y fijarlo.
+    for base in [0xc000u32, 0xc100] {
+        poner_campo(r, base + 0xf4, 0x300, 0);
+        let i = campo(r, base + 0xfc, 0x000f_fc00);
+        let q = campo(r, base + 0xfc, 0x3ff);
+        poner_campo(r, base + 0xf0, 0x03ff_0000, i);
+        poner_campo(r, base + 0xf4, 0xf, q >> 6);
+        poner_campo(r, base + 0xf0, 0xfc00_0000, q & 0x3f);
+        poner_campo(r, base + 0xf4, 0x30, 0x3);
+    }
+    r.comprobar("calibrar la continua de recepción")
+}
+
+/// La DACK de una cadena del 8852B: `analogico` es su registro de reloj
+/// (0x12a0 o 0x32a0) y `base` sus convertidores.
+fn dack_de(r: &mut Regs<Bus>, analogico: u32, banco: u32, base: u32) -> Result<(), Fallo> {
+    poner(r, analogico, 1 << 15);
+    poner_campo(r, analogico, 0x7000, 0x3);
+    poner(r, banco, 1 << 30);
+    poner(r, 0x030c, 1 << 28);
+    quitar(r, 0x032c, 1 << 31);
+    poner(r, base + 0xd8, 1 << 16);
+    poner_campo(r, base + 0xdc, 0x0c00_0000, 0x3);
+    quitar(r, base + 0x04, 1 << 30);
+    quitar(r, base + 0x24, 1 << 30);
+    poner_campo(r, base + 0x04, 0x3ff0_0000, 0x30);
+    poner_campo(r, base + 0x04, 0xc000_0000, 0);
+    for d in [base + 0x04, base + 0x24] {
+        poner(r, d, 1 << 17);
+    }
+    for d in [base + 0x0c, base + 0x2c] {
+        quitar(r, d, 1 << 2);
+    }
+    for d in [base + 0x04, base + 0x24] {
+        poner(r, d, 1);
+    }
+    espera::pausa_us(1);
+
+    // La cadena A espera a sus dos mitades; a la B le basta con una.
+    let a = base == 0xc000;
+    let esperar = |r: &mut Regs<Bus>, uno: u32, otro: u32, mascara: u32| -> Result<(), Fallo> {
+        let listo = espera::hasta(10_000, || {
+            let (x, y) = (campo(r, uno, mascara) != 0, campo(r, otro, mascara) != 0);
+            if a { x && y } else { x || y }
+        });
+        r.comprobar("calibrar los convertidores de envío")?;
+        if listo {
+            Ok(())
+        } else {
+            Err(Fallo::nuevo(Causa::PlazoVencido, "la calibración de los convertidores de envío no terminó"))
+        }
+    };
+    esperar(r, base + 0x40, base + 0x64, 1 << 31)?;
+    poner_campo(r, base + 0xdc, 0x0c00_0000, 0);
+    for d in [base + 0x0c, base + 0x2c] {
+        poner(r, d, 1 << 2);
+    }
+    if !a {
+        espera::pausa_us(1);
+    }
+    esperar(r, base + 0x5c, base + 0x80, 0x4)?;
+    for d in [base + 0x04, base + 0x24] {
+        quitar(r, d, 1);
+    }
+    quitar(r, base + 0xd8, 1 << 16);
+    quitar(r, analogico, 1 << 15);
+    poner_campo(r, analogico, 0x7000, 0x7);
+    quitar(r, banco, 1 << 30);
+    r.comprobar("calibrar los convertidores de envío")
+}
+
+/// La calibración de los convertidores del 8852B.
+fn dack(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    let modo = [rf_leer(r, chip, 0, 0x00, TODO_RF)?, rf_leer(r, chip, 1, 0x00, TODO_RF)?];
+    r.e32(0x8040, 0xf);
+    for (d, v) in CONVERTIDORES {
+        crate::banda_base::escribir(r, d, v);
+    }
+    // La constante de continua del reloj.
+    poner(r, 0xc0cc, 0x40);
+    esperar_bb(r, 0xc0d0, 0x8, "la resistencia de los convertidores")?;
+    quitar(r, 0xc0cc, 0x40);
+    poner(r, 0xc094, 0x200);
+    espera::pausa_us(1);
+    quitar(r, 0xc094, 0x200);
+    let medido = campo(r, 0xc0d0, 0x000f_8000);
+    quitar(r, 0xc0cc, 0x200);
+    poner_campo(r, 0xc0cc, 0x1f, medido);
+
+    for cadena in 0..2 {
+        rf_escribir(r, chip, cadena, 0x05, 0x1, 0)?;
+        rf_escribir(r, chip, cadena, 0x00, TODO_RF, 0x3_37e1)?;
+    }
+    continua_de_recepcion(r)?;
+    for cadena in 0..2 {
+        rf_escribir(r, chip, cadena, 0x01, TODO_RF, 0)?;
+    }
+    dack_de(r, 0x12a0, 0x12b8, 0xc000)?;
+    dack_de(r, 0x32a0, 0x32b8, 0xc100)?;
+    for (cadena, v) in (0u8..).zip(modo) {
+        rf_escribir(r, chip, cadena, 0x00, TODO_RF, v)?;
+        rf_escribir(r, chip, cadena, 0x05, 0x1, 1)?;
+    }
+    Ok(())
+}
+
+/// Las que se hacen una vez al encender.
+pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    rck(r, chip)?;
+    // La DACK del 8852BT es otra y no está escrita.
+    if chip == Chip::R8852b {
+        dack(r, chip)?;
+    }
+    Ok(())
+}
+
+/// La continua de recepción, que se repite en cada canal.
+pub fn en_el_canal(r: &mut Regs<Bus>, chip: Chip, ordenes: &mut Ordenes) -> Result<(), Fallo> {
+    let activas = r.l16(0xc348);
+    ordenes.colas_de_envio(r, chip, 0)?;
+    let resultado = continua_de_radio(r, chip);
+    let vuelta = ordenes.colas_de_envio(r, chip, activas);
+    resultado.and(vuelta)
+}
+
+fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    // Ninguna cadena puede estar enviando (modo 2).
+    for cadena in 0..2 {
+        if !esperar_rf(r, chip, cadena, (0x00, 0xf_0000), 5_000, |v| v != 2)? {
+            return Err(Fallo::nuevo(Causa::PlazoVencido, format!("la cadena {cadena} no volvió a recibir")));
+        }
+    }
+    for cadena in 0..2 {
+        let encendida = rf_leer(r, chip, cadena, 0x05, TODO_RF)?;
+        let sintonia = rf_leer(r, chip, cadena, 0x92, 0x2)?;
+        rf_escribir(r, chip, cadena, 0x05, 0x1, 0)?;
+        rf_escribir(r, chip, cadena, 0x92, 0x2, 0)?;
+        rf_escribir(r, chip, cadena, 0x00, 0xf_0000, 0x3)?;
+        rf_escribir(r, chip, cadena, 0x93, 0xf, 0)?;
+        rf_escribir(r, chip, cadena, 0x92, 0x1, 0)?;
+        rf_escribir(r, chip, cadena, 0x92, 0x1, 1)?;
+        espera::pausa_ms(1);
+        rf_escribir(r, chip, cadena, 0x92, 0x2, sintonia)?;
+        rf_escribir(r, chip, cadena, 0x05, TODO_RF, encendida)?;
+    }
+    r.comprobar("calibrar la continua de recepción de la radio")
+}

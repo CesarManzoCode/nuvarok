@@ -14,7 +14,7 @@ use nv::tiempo::{Duracion, Instante};
 use super::{Mapa, sfence};
 use crate::dcn::generacion::{self, Generacion};
 use crate::dcn::vista::Vista;
-use crate::interfaz::{Bloque, Registros};
+use crate::interfaz::{Bloque, Registros, RegistrosAbsolutos};
 
 /// Palabra absoluta del índice indirecto de NBIF (recibe una dirección en
 /// bytes) y la de su dato.
@@ -135,21 +135,7 @@ impl Mmio {
     }
 }
 
-impl Registros for Mmio {
-    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
-        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
-            Some(v) => v.leer(self, bloque, segmento, registro),
-            None => self.leer_directo(bloque, segmento, registro),
-        }
-    }
-
-    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
-        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
-            Some(v) => v.escribir(self, bloque, segmento, registro, valor),
-            None => self.escribir_directo(bloque, segmento, registro, valor),
-        }
-    }
-
+impl RegistrosAbsolutos for Mmio {
     fn leer_absoluto(&self, palabra: u32) -> u32 {
         match self.directo(palabra) {
             Some(d) => self.registros.leer32(d),
@@ -174,6 +160,33 @@ impl Registros for Mmio {
         }
     }
 
+    fn pausa_us(&self, us: u64) {
+        if us >= PAUSA_DORMIDA_US {
+            nv::hilo::dormir(Duracion::desde_us(us));
+            return;
+        }
+        let fin = Instante::ahora().mas(Duracion::desde_us(us));
+        while !fin.vencido() {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+impl Registros for Mmio {
+    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.leer(self, bloque, segmento, registro),
+            None => self.leer_directo(bloque, segmento, registro),
+        }
+    }
+
+    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.escribir(self, bloque, segmento, registro, valor),
+            None => self.escribir_directo(bloque, segmento, registro, valor),
+        }
+    }
+
     fn campana32(&self, indice: u32, valor: u32) {
         let d = indice as usize * 4;
         if d + 4 <= self.campanas.largo() {
@@ -192,17 +205,6 @@ impl Registros for Mmio {
 
     fn generacion(&self) -> &Generacion {
         self.vista.as_ref().map_or(&generacion::CEZANNE, Vista::generacion)
-    }
-
-    fn pausa_us(&self, us: u64) {
-        if us >= PAUSA_DORMIDA_US {
-            nv::hilo::dormir(Duracion::desde_us(us));
-            return;
-        }
-        let fin = Instante::ahora().mas(Duracion::desde_us(us));
-        while !fin.vencido() {
-            core::hint::spin_loop();
-        }
     }
 
     fn dormir_us(&self, us: u64) {

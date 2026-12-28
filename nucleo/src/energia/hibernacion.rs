@@ -863,6 +863,7 @@ fn entrar_s4((tipo_a, tipo_b): (u8, u8)) -> Result<(), Error> {
         return Err(Error::EstadoIncorrecto);
     }
     eventos::armar_despertadores(ESTADO_S4, true);
+    crate::aparatos::despertar::armar(ESTADO_S4);
     if let Err(e) = aml::preparar_reposo(ESTADO_S4) {
         crate::error!("hibernación: _PTS(4) falló ({}); se entra igual", e);
     }

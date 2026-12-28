@@ -96,7 +96,12 @@ fn descriptores<B: AparatoBloques>(aparato: &mut B, sesion: u64) -> R<Descriptor
 }
 
 pub fn reconocer<B: AparatoBloques>(aparato: &mut B) -> bool {
-    descriptores(aparato, 0).is_ok()
+    reconocer_sesion(aparato, 0)
+}
+
+/// Como `reconocer`, en la sesión que empieza en ese sector.
+pub fn reconocer_sesion<B: AparatoBloques>(aparato: &mut B, sesion: u32) -> bool {
+    descriptores(aparato, u64::from(sesion)).is_ok()
 }
 
 pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> R<Volumen<B>> {
@@ -262,6 +267,7 @@ impl<B: AparatoBloques> Volumen<B> {
             // El siguiente puede haber pasado al otro sector.
             r = match self.registro_en(posicion) {
                 Ok(s) => s,
+                Err(e @ ErrorArchivos::Bloques(_)) => return Err(e),
                 Err(_) => {
                     posicion = (posicion / SECTOR + 1) * SECTOR;
                     self.registro_en(posicion)?

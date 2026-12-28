@@ -1,0 +1,17 @@
+[package]
+name = "ctl-wifi-ath5k"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-wifi-ath5k"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atheros-hal = { path = "../../../controladores-comun/atheros-hal" }
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }

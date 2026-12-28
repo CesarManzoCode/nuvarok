@@ -38,7 +38,7 @@ use crate::gpu::Evento;
 use crate::motor::conjunto::Conjunto;
 use crate::motor::motores::Motores;
 use crate::motor::tarjeta;
-use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
+use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, RegistrosAbsolutos as _, Superficie, Valla};
 use crate::vcn::jpeg_v2::{self, Como, Destino, Jpeg};
 
 /// Lado máximo de una superficie.

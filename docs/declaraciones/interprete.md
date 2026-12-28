@@ -3,9 +3,9 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado, bluetooth, bluetooth-pila]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado, bluetooth, bluetooth-pila, buses, fido2, nfc, tarjetas]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
-errores: [E-288]
+errores: [E-288, E-389, E-420]
 zonas_protegidas: []
 ---
 
@@ -61,19 +61,39 @@ aparatos y configuración; `emparejar`, `desemparejar`, `giro`, `embrague` y `po
 
 La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar, conectar
 (también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
-detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
+detalles, punto de acceso, país, ahorro y despertar. La contraseña no se ve al teclearla salvo con
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
 
 La orden `modem` (`modem_ordenes.rs`) pasa cada línea a la familia [modem](modem.md), pide el
-PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema.
+PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema. Lo que cambia
+el PIN o la eSIM pide `super-sudo`: la conexión entera de los módems y la de `red` se piden a
+`sistema` en ese momento ([E-420](../errores/E-420.md)).
+`camara` y `tv` usan la conexión a nombre del intérprete; si falta decidir, preguntan a
+quien está delante y, con la clave del super sudo, lo dejan guardado. `camara permisos`,
+`pedidos`, `permitir`, `negar`, `preguntar` y `olvidar` piden `super-sudo`.
 
 Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
 ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
-`grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
-`cinta` (posición, marcas, borrar, leer y escribir un archivo, compresión, cifrado, alertas)
+`grabar` (imagen de datos, WAV, plano `.cue`, borrar, formatear; de una vez con `--entera`,
+simular, dejar abierto, verificar), `cinta` (posición, marcas, borrar, ver y crear particiones, leer y escribir un archivo, compresión, cifrado, alertas)
 y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
 grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
 copiar`, `bloquear` y `soltar`, piden `super-sudo`.
+
+`raid` (`raid_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): ver los volúmenes del
+firmware, armarlos (`--leer`, `--incompleto`, `--forzar`), soltarlos, dar un disco de reemplazo,
+sacar un miembro y comprobar. Menos ver, pide `super-sudo`; dar un disco, sacar un miembro y
+forzar exigen «si».
+
+Los periféricos (`perifericos_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar):
+`periferico` (lista, `negar`, `permitir`, `cancelar`, `diario`; ver [buses](buses.md);
+`negar`, `permitir` y `diario` piden `super-sudo`, y sin él la lista no muestra los
+diarios),
+`serie` (una terminal en un puerto serie con velocidad, formato y flujo; se sale con ctrl+a
+y x; con `|` manda la entrada y muestra lo que contesta), `tarjeta` (lectura, APDU, PIV y
+OpenPGP, ver [tarjetas](tarjetas.md)), `nfc` (leer, escribir y emular NDEF, ver
+[nfc](nfc.md)) y `fido` (datos, PIN, credenciales, borrar, huellas, guiño y restablecer,
+ver [fido2](fido2.md)). Cada una abre la función en `buses`, la usa y la suelta.
 
 **`huella`** (`huella_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): `listar`,
 `registrar <nombre>`, `borrar <número>` (con una cuenta al final, las de otra, con

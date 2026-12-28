@@ -8,7 +8,7 @@ use alloc::format;
 use super::generacion::{FuenteRelojes, Generacion};
 use super::vista::TAL_CUAL;
 use crate::base::registros::Mmio;
-use crate::interfaz::{Bloque, Falla, R, Registros};
+use crate::interfaz::{Bloque, Falla, R, Registros, RegistrosAbsolutos as _};
 
 /// Los relojes que se piden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

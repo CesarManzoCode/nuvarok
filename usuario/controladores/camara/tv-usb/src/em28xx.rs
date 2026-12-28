@@ -1,6 +1,8 @@
-//! Los puentes em28xx de eMPIA (EM28174 y EM28178) de los sintonizadores con
-//! demodulador Si2168 y sintonizador Si2157 o Si2146. El sintonizador cuelga
-//! del bus I²C del demodulador, que le abre el paso.
+//! Los puentes em28xx de eMPIA (EM28174 y EM28178) de los sintonizadores
+//! digitales. Lo que cuelga de cada uno es una cadena: Si2168 con Si2157 o
+//! Si2146 (DVB-T, T2 y C), LGDT3306A con Si2157 (ATSC y cable de América) o
+//! M88DS3103 con TS2022 y A8293 (satélite). El sintonizador cuelga del
+//! demodulador, que le abre el paso.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -13,6 +15,8 @@ use controlador::modulo::Diario;
 use controlador::{Causa, Fallo, Firmware, espera};
 
 use crate::comun::{self, Bus, argumento};
+use crate::lg::Lg3306;
+use crate::montage::{Revision, Satelite};
 use crate::silabs::{Si2157, Si2168, TS_PARALELO, TS_SERIE};
 use crate::tele::{Forma, PAQUETES_ISO, Puente, Toma};
 
@@ -42,6 +46,18 @@ const PATILLAS_DUALHD: &[Paso] = &[
     (GPIO, 0xff, 100), (TS_HABILITA, 0x00, 50), (TS1_TAMANO, 0x05, 50), (TS2_TAMANO, 0x05, 50),
 ];
 
+const PATILLAS_461E: &[Paso] = &[
+    (GPIO, 0x7f, 0), (0x0d, 0xff, 0), (GPIO, 0x3f, 100), (GPIO, 0x7f, 200), (0x0d, 0x42, 0), (GPIO, 0xeb, 0),
+    (TS_HABILITA, 0x84, 0),
+];
+
+/// Los chips de un frontal, con sus direcciones I²C.
+enum Chips {
+    Silicio { demodulador: u8, sintonizador: u8 },
+    Atsc { demodulador: u8, sintonizador: u8 },
+    Satelite { demodulador: u8, revision: Revision },
+}
+
 pub struct Placa {
     nombre: &'static str,
     patillas: &'static [Paso],
@@ -49,8 +65,8 @@ pub struct Placa {
     invertido: bool,
     puerto_fi: u8,
     es_2146: bool,
-    /// (demodulador, sintonizador) de cada frontal.
-    chips: &'static [(u8, u8)],
+    /// Un frontal por cada cadena.
+    chips: &'static [Chips],
 }
 
 const PCTV_292E: Placa = Placa {
@@ -60,7 +76,7 @@ const PCTV_292E: Placa = Placa {
     invertido: true,
     puerto_fi: 1,
     es_2146: false,
-    chips: &[(0x64, 0x60)],
+    chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const T2_STICK_HD: Placa = Placa {
     nombre: "Terratec Cinergy T2 Stick HD",
@@ -69,7 +85,7 @@ const T2_STICK_HD: Placa = Placa {
     invertido: false,
     puerto_fi: 0,
     es_2146: true,
-    chips: &[(0x64, 0x60)],
+    chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const DUALHD: Placa = Placa {
     nombre: "Hauppauge WinTV-dualHD",
@@ -78,14 +94,50 @@ const DUALHD: Placa = Placa {
     invertido: true,
     puerto_fi: 1,
     es_2146: false,
-    chips: &[(0x64, 0x60), (0x67, 0x63)],
+    chips: &[
+        Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 },
+        Chips::Silicio { demodulador: 0x67, sintonizador: 0x63 },
+    ],
 };
+const DUALHD_ATSC: Placa = Placa {
+    nombre: "Hauppauge WinTV-dualHD ATSC",
+    patillas: PATILLAS_DUALHD,
+    modo_ts: TS_SERIE,
+    invertido: true,
+    puerto_fi: 1,
+    es_2146: false,
+    chips: &[
+        Chips::Atsc { demodulador: 0x59, sintonizador: 0x60 },
+        Chips::Atsc { demodulador: 0x0e, sintonizador: 0x62 },
+    ],
+};
+
+/// Las tres revisiones del PCTV 461e. Lo que solo mira la cadena de Si2168
+/// (modo del transporte, inversión, frecuencia intermedia) no se usa aquí.
+const fn pctv_461e(chips: &'static [Chips]) -> Placa {
+    Placa {
+        nombre: "PCTV DVB-S2 Stick 461e",
+        patillas: PATILLAS_461E,
+        modo_ts: TS_PARALELO,
+        invertido: false,
+        puerto_fi: 0,
+        es_2146: false,
+        chips,
+    }
+}
+const PCTV_461E: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x68, revision: Revision::A }]);
+const PCTV_461E_V2: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::B }]);
+const PCTV_461E_V3: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::C }]);
 
 pub fn placa(fabricante: u16, producto: u16) -> Option<&'static Placa> {
     match (fabricante, producto) {
         (0x2013, 0x025f | 0x0264) | (0x2040, 0x0264 | 0x8264 | 0x8268) => Some(&PCTV_292E),
         (0xeb1a, 0x8179) => Some(&T2_STICK_HD),
         (0x2040, 0x0265 | 0x8265 | 0x8269 | 0x8278) => Some(&DUALHD),
+        (0x2040, 0x026d | 0x826d..=0x8271) => Some(&DUALHD_ATSC),
+        (0x2013, 0x0258 | 0x8258) => Some(&PCTV_461E),
+        (0x2013, 0x0461 | 0x8461 | 0x0259) => Some(&PCTV_461E_V2),
+        (0x2013, 0x0462 | 0x8462) => Some(&PCTV_461E_V3),
         _ => None,
     }
 }
@@ -139,6 +191,14 @@ impl Bus for I2c<'_> {
         comun::leer(self.u, 2, 0, u16::from(dir) << 1, destino)?;
         self.acabar(dir)
     }
+
+    /// Sin soltar el bus entre escribir y leer: el paso que abren algunos
+    /// demoduladores dura una sola transferencia.
+    fn preguntar_largo(&mut self, dir: u8, registro: &[u8], destino: &mut [u8]) -> Result<(), Fallo> {
+        comun::escribir(self.u, 3, 0, u16::from(dir) << 1, registro)?;
+        self.acabar(dir)?;
+        self.pedir(dir, destino)
+    }
 }
 
 /// Por dónde sale uno de los transportes.
@@ -178,9 +238,116 @@ fn salida(interfaces: &[Interfaz], direccion: u8) -> Option<Salida> {
     })
 }
 
+/// La cadena de un frontal, ya encontrada.
+enum Cadena {
+    Silicio(Si2168, Si2157),
+    Atsc(Lg3306, Si2157),
+    Satelite(Satelite),
+}
+
+impl Cadena {
+    fn buscar(bus: &mut dyn Bus, chips: &Chips, placa: &Placa) -> Result<Cadena, Fallo> {
+        match *chips {
+            Chips::Silicio { demodulador, sintonizador } => {
+                let mut d = Si2168::buscar(bus, demodulador, placa.modo_ts)?;
+                d.espectro_invertido = placa.invertido;
+                d.paso(bus, true)?;
+                let s = Si2157::buscar(bus, sintonizador, placa.puerto_fi);
+                d.paso(bus, false)?;
+                let mut s = s?;
+                s.es_2146 = placa.es_2146;
+                Ok(Cadena::Silicio(d, s))
+            }
+            Chips::Atsc { demodulador, sintonizador } => {
+                let mut d = Lg3306::buscar(bus, demodulador)?;
+                d.paso(bus, true)?;
+                let s = Si2157::buscar(bus, sintonizador, placa.puerto_fi);
+                d.paso(bus, false)?;
+                let mut s = s?;
+                s.invertido = true;
+                Ok(Cadena::Atsc(d, s))
+            }
+            Chips::Satelite { demodulador, revision } => Ok(Cadena::Satelite(Satelite::buscar(bus, demodulador, revision)?)),
+        }
+    }
+
+    fn sintonizar(&mut self, bus: &mut dyn Bus, p: &Parametros, firmware: &Firmware, diario: &mut Diario) -> Result<(), Fallo> {
+        match self {
+            Cadena::Silicio(d, s) => {
+                d.iniciar(bus, firmware, diario)?;
+                d.paso(bus, true)?;
+                let r = s.iniciar(bus, firmware, diario).and_then(|()| s.sintonizar(bus, p));
+                d.paso(bus, false)?;
+                r?;
+                d.sintonizar(bus, p)
+            }
+            Cadena::Atsc(d, s) => {
+                d.despertar(bus)?;
+                d.paso(bus, true)?;
+                let r = s.iniciar(bus, firmware, diario).and_then(|()| s.sintonizar(bus, p));
+                d.paso(bus, false)?;
+                r?;
+                d.sintonizar(bus, p)
+            }
+            Cadena::Satelite(s) => {
+                s.iniciar(bus, firmware, diario)?;
+                s.sintonizar(bus, p)
+            }
+        }
+    }
+
+    fn estado(&mut self, bus: &mut dyn Bus) -> Result<EstadoSenal, Fallo> {
+        match self {
+            Cadena::Silicio(d, _) => d.estado(bus),
+            Cadena::Atsc(d, _) => d.estado(bus),
+            Cadena::Satelite(s) => s.estado(bus),
+        }
+    }
+
+    fn dormir(&mut self, bus: &mut dyn Bus) -> Result<(), Fallo> {
+        match self {
+            Cadena::Silicio(d, s) => {
+                d.paso(bus, true)?;
+                let r = s.dormir(bus);
+                d.paso(bus, false)?;
+                r.and_then(|()| d.dormir(bus))
+            }
+            Cadena::Atsc(d, s) => {
+                d.paso(bus, true)?;
+                let r = s.dormir(bus);
+                d.paso(bus, false)?;
+                r.and_then(|()| d.dormir(bus))
+            }
+            Cadena::Satelite(s) => s.dormir(bus),
+        }
+    }
+
+    fn olvidar(&mut self) {
+        match self {
+            Cadena::Silicio(d, s) => {
+                d.olvidar();
+                s.olvidar();
+            }
+            Cadena::Atsc(d, s) => {
+                d.olvidar();
+                s.olvidar();
+            }
+            Cadena::Satelite(s) => s.olvidar(),
+        }
+    }
+
+    fn informe(&self, nombre: String) -> InfoFrontal {
+        let (sistemas, frecuencia_min_hz, frecuencia_max_hz) = match self {
+            Cadena::Silicio(..) => (alloc::vec![Sistema::DvbT, Sistema::DvbT2, Sistema::DvbC], 48_000_000, 870_000_000),
+            Cadena::Atsc(..) => (alloc::vec![Sistema::Atsc, Sistema::ClearQam], 54_000_000, 858_000_000),
+            Cadena::Satelite(_) => (alloc::vec![Sistema::DvbS, Sistema::DvbS2], 950_000_000, 2_150_000_000),
+        };
+        InfoFrontal { nombre, sistemas, frecuencia_min_hz, frecuencia_max_hz }
+    }
+}
+
 struct Canal {
-    demodulador: Si2168,
-    sintonizador: Si2157,
+    cadena: Cadena,
     salida: Salida,
     segundo: bool,
     sintonizado: bool,
@@ -214,29 +381,13 @@ impl Em {
         u.tomar_interfaz(primera.interfaz).map_err(|e| e.en("tomar la interfaz"))?;
         preparar(u.as_ref(), placa).map_err(|e| e.en("preparar el puente"))?;
         let mut canales = Vec::new();
-        for (n, &(demodulador, sintonizador)) in placa.chips.iter().enumerate() {
+        for (n, chips) in placa.chips.iter().enumerate() {
             let Some(sale) = (if n == 0 { Some(primera) } else { salida(&interfaces, 0x85) }) else {
                 diario.avisar(format!("el frontal {n} no tiene punto para su transporte"));
                 continue;
             };
-            let mut bus = I2c { u: u.as_ref() };
-            let visto = Si2168::buscar(&mut bus, demodulador, placa.modo_ts).and_then(|mut d| {
-                d.espectro_invertido = placa.invertido;
-                d.paso(&mut bus, true)?;
-                let s = Si2157::buscar(&mut bus, sintonizador, placa.puerto_fi);
-                d.paso(&mut bus, false)?;
-                let mut s = s?;
-                s.es_2146 = placa.es_2146;
-                Ok((d, s))
-            });
-            match visto {
-                Ok((demodulador, sintonizador)) => canales.push(Canal {
-                    demodulador,
-                    sintonizador,
-                    salida: sale,
-                    segundo: n != 0,
-                    sintonizado: false,
-                }),
+            match Cadena::buscar(&mut I2c { u: u.as_ref() }, chips, placa) {
+                Ok(cadena) => canales.push(Canal { cadena, salida: sale, segundo: n != 0, sintonizado: false }),
                 Err(e) => diario.avisar(format!("el frontal {n} no responde: {e}")),
             }
         }
@@ -279,25 +430,17 @@ impl Puente for Em {
     fn frontales(&self) -> Vec<InfoFrontal> {
         self.canales
             .iter()
-            .map(|c| InfoFrontal {
-                nombre: if c.segundo { format!("{} (segundo)", self.placa.nombre) } else { String::from(self.placa.nombre) },
-                sistemas: alloc::vec![Sistema::DvbT, Sistema::DvbT2, Sistema::DvbC],
-                frecuencia_min_hz: 48_000_000,
-                frecuencia_max_hz: 870_000_000,
+            .map(|c| {
+                let nombre = if c.segundo { format!("{} (segundo)", self.placa.nombre) } else { String::from(self.placa.nombre) };
+                c.cadena.informe(nombre)
             })
             .collect()
     }
 
     fn sintonizar(&mut self, frontal: usize, p: &Parametros, diario: &mut Diario) -> Result<(), Fallo> {
         let (u, c, firmware) = self.canal(frontal)?;
-        let mut bus = I2c { u };
         c.sintonizado = false;
-        c.demodulador.iniciar(&mut bus, firmware, diario)?;
-        c.demodulador.paso(&mut bus, true)?;
-        let r = c.sintonizador.iniciar(&mut bus, firmware, diario).and_then(|()| c.sintonizador.sintonizar(&mut bus, p));
-        c.demodulador.paso(&mut bus, false)?;
-        r?;
-        c.demodulador.sintonizar(&mut bus, p)?;
+        c.cadena.sintonizar(&mut I2c { u }, p, firmware, diario)?;
         c.sintonizado = true;
         Ok(())
     }
@@ -307,7 +450,7 @@ impl Puente for Em {
         if !c.sintonizado {
             return Ok(EstadoSenal::default());
         }
-        c.demodulador.estado(&mut I2c { u })
+        c.cadena.estado(&mut I2c { u })
     }
 
     fn toma(&self, frontal: usize) -> Result<Toma, Fallo> {
@@ -330,10 +473,7 @@ impl Puente for Em {
         let mut fallo = None;
         for c in &mut self.canales {
             c.sintonizado = false;
-            c.demodulador.paso(&mut bus, true)?;
-            let r = c.sintonizador.dormir(&mut bus);
-            c.demodulador.paso(&mut bus, false)?;
-            if let Err(e) = r.and_then(|()| c.demodulador.dormir(&mut bus)) {
+            if let Err(e) = c.cadena.dormir(&mut bus) {
                 fallo.get_or_insert(e);
             }
         }
@@ -342,8 +482,7 @@ impl Puente for Em {
 
     fn despertar(&mut self, _diario: &mut Diario) -> Result<(), Fallo> {
         for c in &mut self.canales {
-            c.demodulador.olvidar();
-            c.sintonizador.olvidar();
+            c.cadena.olvidar();
         }
         // El firmware se vuelve a cargar al sintonizar.
         preparar(self.u.as_ref(), self.placa)

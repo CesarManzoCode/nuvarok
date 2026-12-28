@@ -186,7 +186,8 @@ Un GPE sin método que nombra un `_PRW` es implícito: notifica 2 a sus
 aparatos. Uno atendido 1 000 veces en un segundo queda apagado un segundo, con
 aviso. Los aparatos cuyo controlador armó el despertar (`armar_despertador`,
 `desarmar_despertador`) se suman a los botones y la tapa al suspender, y sus
-GPE con método se habilitan en marcha. Sin nadie que arme nada, los GPE que
+GPE con método se habilitan en marcha. Al dormir se suman los puentes de las funciones PCI que
+lo piden ([aparatos](aparatos.md), `despertar.rs`). Sin nadie que arme nada, los GPE que
 despiertan son los de siempre.
 
 Toda notificación va además a quien tenga abierto el aparato

@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 
 use super::registros::{BLOQUES, Mmio};
+use crate::interfaz::RegistrosAbsolutos as _;
 use super::Mapa;
 use crate::interfaz::{Bloque, Falla, R, Registros};
 

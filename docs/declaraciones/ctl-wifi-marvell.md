@@ -15,9 +15,11 @@ zonas_protegidas: []
 Las Wi-Fi de Marvell de la familia mwifiex: 88W8766, 8897 y 8997 por PCIe;
 8766, 8797, 8801 y 8997 por USB; 8787, 8797, 8801, 8887, 8897 y 8997 por SDIO.
 Carga el firmware, busca, conecta abierto, WEP, WPA y WPA2 (personal y de
-empresa), 802.11n con agregación, punto de acceso abierto o WPA2-CCMP, claves,
-ahorro, región, señal, recarga tras una caída, suspender y reanudar. Recibe en
-orden y deshace las tramas agregadas.
+empresa), OWE, WPA3 (SAE) y 802.11r donde el firmware deja autenticar (el 8997
+por SDIO), 802.11n y 802.11ac con agregación, punto de acceso abierto o
+WPA2-CCMP a la vez que la estación, claves, ahorro, región, potencia de emisión,
+señal, recarga tras una caída, suspender y reanudar. Recibe en orden y deshace
+las tramas agregadas.
 
 ## Se toca libremente
 Capacidades declaradas y plazos.
@@ -38,11 +40,11 @@ Sin pruebas en hardware. En esta máquina no está el directorio de firmware
 `mrvl`.
 
 ## Lo que falta
-- WPA3 (SAE), OWE, 802.11r y la suite de 192 bits: `conectar` contesta que no
-  están soportados.
-- Modo monitor y potencia de emisión: contestan que no están soportados.
-- 802.11ac: se conecta como 802.11n.
-- Una sola interfaz a la vez.
+- WPA3 (SAE) y 802.11r fuera del 8997 por SDIO, y la suite de 192 bits:
+  `conectar` contesta que no están soportados.
+- Sin comprobar en el chip: SAE con clave externa (`SAE-EXT-KEY`) y si el
+  firmware avisa la reasociación tras un cambio rápido.
+- Modo monitor: contesta que no está soportado.
 - Al suspender no se pone el firmware en espera (no despierta al equipo por la
   red); si se quedó sin corriente, se vuelve a cargar.
 - Volcado de la memoria del chip: ante el aviso de fallo se recarga sin volcar.
