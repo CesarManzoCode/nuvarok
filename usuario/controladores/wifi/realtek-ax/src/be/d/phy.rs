@@ -40,9 +40,10 @@ const SERIE_LEIDO: u32 = 1 << 26;
 
 /// Lo que se guarda del encendido para cada cambio de canal.
 pub struct Banda {
-    ganancias: Ganancias,
-    /// La referencia de la potencia recibida que dejaron las tablas.
+    pub(super) ganancias: Ganancias,
+    /// Las referencias de la potencia recibida que dejaron las tablas.
     base_ofdm: u32,
+    pub(super) base_cck: u32,
     /// La compensación de potencia digital de la placa.
     compensacion: Vec<u8>,
     cid: u8,
@@ -428,6 +429,7 @@ pub fn encender(
     repartir(r);
     una_banda(r);
     let base_ofdm = r.campo32(0x2_40c8, 0xff00_0000);
+    let base_cck = r.campo32(0x2_6084, 0xff);
 
     // Las potencias por estación: ni camino propio ni tope. En el 7025 cada
     // escritura se vacía leyendo su espejo.
@@ -458,7 +460,7 @@ pub fn encender(
         seguir(r, segunda, abiertas);
     }
     r.comprobar("encender la banda base y la radio")?;
-    Ok(Banda { ganancias, base_ofdm, compensacion: compensacion(archivo, rfe), cid })
+    Ok(Banda { ganancias, base_ofdm, base_cck, compensacion: compensacion(archivo, rfe), cid })
 }
 
 /// La corrección de la ganancia de recepción grabada en la fábrica para este
@@ -501,8 +503,8 @@ fn correccion(f: &Fabrica, cadena: usize, indice: usize, central: u8) -> i32 {
     }
 }
 
-fn ganancia_de_fabrica(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia) {
-    let indice = if s.seis {
+fn indice_de_ganancia(s: &Sintonia) -> usize {
+    if s.seis {
         5 + usize::from(s.central.saturating_sub(1) / 32).min(7)
     } else if !s.cinco {
         1
@@ -512,14 +514,26 @@ fn ganancia_de_fabrica(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia) 
         3
     } else {
         4
-    };
+    }
+}
+
+impl Banda {
+    /// Lo que la fábrica corrige en este canal y cadena: el valor que lleva
+    /// OFDM y, en 2,4 GHz, lo que se le quita a CCK.
+    pub(super) fn correcciones(&self, f: &Fabrica, cadena: usize, s: &Sintonia) -> (u8, Option<i8>) {
+        let ofdm = correccion(f, cadena, indice_de_ganancia(s), s.central).wrapping_add(self.base_ofdm as i32);
+        let cck = (!s.cinco).then(|| -correccion(f, cadena, 0, s.central) as i8);
+        (ofdm as u8, cck)
+    }
+}
+
+fn ganancia_de_fabrica(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia) {
     for (cadena, ofdm, rpl) in [(0, 0x2_40c8, 0x2_420c), (1, 0x2_44c8, 0x2_460c)] {
-        if !s.cinco {
-            let cck = -correccion(f, cadena, 0, s.central);
-            r.poner_campo32(0x2_60a0, 0x3f, cck as u32);
+        let (v, cck) = b.correcciones(f, cadena, s);
+        if let Some(cck) = cck {
+            r.poner_campo32(0x2_60a0, 0x3f, i32::from(cck) as u32);
         }
-        let v = correccion(f, cadena, indice, s.central).wrapping_add(b.base_ofdm as i32);
-        r.poner_campo32(ofdm, 0xff00_0000, v as u32 & 0xff);
+        r.poner_campo32(ofdm, 0xff00_0000, u32::from(v));
         r.poner_campo32(rpl, 0x0ffc, 0);
     }
 }
@@ -640,7 +654,7 @@ fn canal_de_radio(r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {
 
 /// La compensación digital de la placa: las siete palabras comunes y las quince
 /// del tramo y la cadena. El elemento viene en tres formas, según su largo.
-fn compensacion_digital(r: &mut Regs<Bus>, b: &Banda, s: &Sintonia) {
+pub(super) fn compensacion_digital(r: &mut Regs<Bus>, b: &Banda, s: &Sintonia) {
     // Tramos: 2,4 GHz; 5 bajo; 5 alto y 6 bajo; 6 medio; 6 alto.
     let tramo: usize = match (s.cinco, s.seis, s.central) {
         (false, _, _) => 0,

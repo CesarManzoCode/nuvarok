@@ -160,6 +160,12 @@ pub(crate) fn cargar_registros(
 /// La tabla de ganancias de recepción de la placa: (qué es, cuatro valores).
 pub struct Ganancias(Vec<(u32, u32)>);
 
+impl Ganancias {
+    pub(crate) fn entradas(&self) -> &[(u32, u32)] {
+        &self.0
+    }
+}
+
 /// `base` es donde empiezan los registros que la tabla escribe directos.
 pub(crate) fn ganancias(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8, base: u32) -> Result<Ganancias, Fallo> {
     let mut v = Vec::new();
@@ -226,7 +232,7 @@ const RPL: [&[(u32, u32)]; 4] = [
 
 /// El tramo de banda de las tablas de ganancia: 0 para 2,4 GHz, 1 a 3 para 5 y
 /// 4 a 11 para 6.
-fn tramo(s: &Sintonia) -> u32 {
+pub(crate) fn tramo(s: &Sintonia) -> u32 {
     if s.seis {
         4 + u32::from(s.central.saturating_sub(1) / 32).min(7)
     } else if !s.cinco {

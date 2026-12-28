@@ -435,13 +435,41 @@ impl Radio {
             return Err(Fallo::nuevo(Causa::Suspendido, "el chip está suspendido"));
         }
         let medio = self.medio();
+        let dormia = self.conexion.dormido();
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
         let mut fw = Firmware { r: &mut self.regs, par: self.par, ordenes: &mut e.ordenes };
         let v = que(&mut self.conexion, &mut fw, &medio)?;
+        self.tras_ahorro(dormia)?;
         self.regs.comprobar("llevar la red")?;
         Ok(v)
+    }
+
+    /// Lo que el 8922D necesita al entrar o salir del ahorro.
+    fn tras_ahorro(&mut self, dormia: bool) -> Result<(), Fallo> {
+        if dormia == self.conexion.dormido() {
+            return Ok(());
+        }
+        let Some(Encendido { ordenes, canalizador: Canalizador::Be { base: BandaBase::R8922d(banda), .. } }) =
+            &mut self.encendido
+        else {
+            return Ok(());
+        };
+        let canal = Sintonia::de(&self.canal)?;
+        if dormia {
+            // La red propia es siempre el MACID 0.
+            return be::d::ahorro::despertar(&mut self.regs, self.par, ordenes, banda, &canal, 0);
+        }
+        let red = be::d::ahorro::Red {
+            fabrica: &self.fabrica,
+            canal,
+            color: self.conexion.color(),
+            fcc: self.tablas.es_fcc(self.pais),
+            senal: self.conexion.mas_debil(),
+            version: self.imagen.numero,
+        };
+        be::d::ahorro::dormir(&mut self.regs, self.par, ordenes, banda, &red)
     }
 
     fn filtro_del_chip(&mut self) -> Result<(), Fallo> {

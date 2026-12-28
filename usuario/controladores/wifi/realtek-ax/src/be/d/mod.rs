@@ -4,6 +4,7 @@
 //!
 //! La banda base, la radio y su calibración también tienen lo suyo aquí.
 
+pub mod ahorro;
 mod carga;
 pub mod encendido;
 pub mod enlace;

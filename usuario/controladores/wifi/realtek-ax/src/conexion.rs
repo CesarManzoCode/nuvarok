@@ -744,6 +744,11 @@ impl Conexion {
         fw.ahorro(0, false).con("salir del ahorro")
     }
 
+    /// El color del BSS de la red propia.
+    pub fn color(&self) -> u8 {
+        self.enlace.as_ref().map_or(0, |e| e.color)
+    }
+
     pub fn dormido(&self) -> bool {
         self.dormido
     }
