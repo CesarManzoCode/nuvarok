@@ -8,6 +8,8 @@ use realtek_wifi::datos::palabra;
 pub const TRAMA: u8 = 0;
 /// El informe de la capa física sobre una transmisión oída.
 pub const INFORME: u8 = 1;
+/// Un aviso del firmware.
+pub const C2H: u8 = 10;
 
 /// Un paquete de los que llegan, con lo que dice su descriptor.
 pub struct Paquete<'a> {
@@ -17,12 +19,90 @@ pub struct Paquete<'a> {
     pub ppdu: u8,
     /// Al principio de los datos van los del MAC.
     pub datos_mac: bool,
+    /// Los 802.11be codifican de otra forma la tasa y la cabecera del informe.
+    be: bool,
     tasa: u16,
     ancho: u8,
     intervalo: u8,
     tsf: u32,
     fcs_mal: bool,
     descifrada: bool,
+}
+
+/// Si un aviso es el informe de entrega de una trama enviada: su número y si la
+/// acusaron.
+pub fn informe_de_entrega(c2h: &[u8]) -> Option<(u8, bool)> {
+    if c2h.len() < 12 {
+        return None;
+    }
+    // Categoría 1 (MAC), clase 9 (varios), función 1.
+    let w0 = palabra(c2h, 0);
+    if w0 & 0x3 != 1 || (w0 >> 2) & 0x3f != 0x9 || (w0 >> 8) & 0xff != 1 {
+        return None;
+    }
+    let w2 = palabra(c2h, 8);
+    Some((((w2 >> 8) & 0x0f) as u8, (w2 >> 6) & 0x3 == 0))
+}
+
+/// Lo que sigue al descriptor del primer paquete de un bloque: en los informes
+/// de liberación por PCIe, una palabra por trama hasta el final del búfer.
+pub fn tras_descriptor(b: &[u8]) -> &[u8] {
+    if b.len() < 16 {
+        return &[];
+    }
+    let w0 = palabra(b, 0);
+    let corrido = ((w0 >> 14) & 0x3) as usize * 2;
+    let informacion = ((w0 >> 28) & 0x7) as usize * 8;
+    let descriptor = if w0 & 1 << 31 != 0 { 32 } else { 16 };
+    b.get(descriptor + corrido + informacion..).unwrap_or(&[])
+}
+
+/// Largo del descriptor de recepción de los 802.11be y bytes que separan su
+/// final del contenido (corrimiento, datos del controlador, informe de la capa
+/// física y cabecera convertida).
+fn medidas_be(w0: u32) -> (usize, usize) {
+    let descriptor = if w0 & 1 << 31 != 0 { 40 } else { 24 };
+    let relleno = ((w0 >> 14) & 0x3) as usize * 2
+        + ((w0 >> 18) & 0x3) as usize * 8
+        + ((w0 >> 20) & 0x3) as usize * 16
+        + ((w0 >> 22) & 0x3) as usize * 8;
+    (descriptor, relleno)
+}
+
+/// Lo mismo que `tras_descriptor` en los 802.11be.
+pub fn tras_descriptor_be(b: &[u8]) -> &[u8] {
+    if b.len() < 24 {
+        return &[];
+    }
+    let (descriptor, relleno) = medidas_be(palabra(b, 0));
+    b.get(descriptor + relleno..).unwrap_or(&[])
+}
+
+/// El paquete de un bloque de un chip 802.11be: por PCIe llega uno por bloque.
+pub fn paquete_be(b: &[u8]) -> Option<Paquete<'_>> {
+    if b.len() < 24 {
+        return None;
+    }
+    let (w0, w3, w4, w5) = (palabra(b, 0), palabra(b, 12), palabra(b, 16), palabra(b, 20));
+    let (descriptor, relleno) = medidas_be(w0);
+    let desde = descriptor + relleno;
+    let largo = (w0 & 0x3fff) as usize;
+    let datos = b.get(desde..desde.checked_add(largo)?).filter(|d| !d.is_empty())?;
+    let tipo = ((w0 >> 24) & 0x3f) as u8;
+    let fcs_mal = w3 & 1 << 6 != 0;
+    Some(Paquete {
+        tipo,
+        datos,
+        ppdu: ((w4 >> 8) & 0x7) as u8,
+        datos_mac: tipo == INFORME,
+        be: true,
+        tasa: (w4 >> 20) as u16,
+        ancho: ((w4 >> 12) & 0x7) as u8,
+        intervalo: ((w4 >> 16) & 0x7) as u8,
+        tsf: w5,
+        fcs_mal,
+        descifrada: w3 & 1 << 8 != 0 && w3 & 1 << 7 == 0 && !fcs_mal,
+    })
 }
 
 /// Los paquetes de un bloque: cada uno con su descriptor delante y alineado a
@@ -55,6 +135,7 @@ impl<'a> Iterator for Paquetes<'a> {
             datos,
             ppdu: ((w1 >> 4) & 0x7) as u8,
             datos_mac: w0 & 1 << 23 != 0,
+            be: false,
             tasa: ((w1 >> 16) & 0x1ff) as u16,
             ancho: (w1 >> 30) as u8,
             intervalo: ((w1 >> 25) & 0x7) as u8,
@@ -71,15 +152,23 @@ impl Paquete<'_> {
             0 => Ancho::M20,
             1 => Ancho::M40,
             2 => Ancho::M80,
-            _ => Ancho::M160,
+            3 => Ancho::M160,
+            _ => Ancho::M320,
         };
-        let indice = (self.tasa & 0x7f) as u8;
-        let (mcs, flujos) = (indice & 0x0f, ((indice >> 4) & 0x7) + 1);
-        Some(match self.tasa >> 7 {
+        // 802.11ax: modo en [8:7], flujos en [6:4] y MCS en [3:0]. 802.11be:
+        // modo en [10:8], flujos en [7:5] y MCS en [4:0].
+        let (modo, indice, mcs, flujos) = if self.be {
+            let indice = (self.tasa & 0x1f) as u8;
+            (self.tasa >> 8, indice, indice & 0x0f, ((self.tasa >> 5) & 0x7) as u8 + 1)
+        } else {
+            let indice = (self.tasa & 0x7f) as u8;
+            (self.tasa >> 7, indice, indice & 0x0f, ((indice >> 4) & 0x7) + 1)
+        };
+        Some(match modo & 0x7 {
             0 => Tasa::Legado { x100k: *TASAS_LEGADAS.get(usize::from(mcs))?, preambulo_corto: false },
             1 => Tasa::Ht { mcs: indice & 0x1f, ancho, gi_corto: self.intervalo != 0 },
             2 => Tasa::Vht { mcs, flujos, ancho, gi_corto: self.intervalo != 0 },
-            _ => {
+            clase => {
                 // El chip cuenta juntos el intervalo de guarda y el tamaño de
                 // los símbolos.
                 let gi = match self.intervalo {
@@ -87,7 +176,11 @@ impl Paquete<'_> {
                     2 | 4 => 1,
                     _ => 2,
                 };
-                Tasa::He { mcs, flujos, ancho, gi, dcm: false }
+                if clase == 4 {
+                    Tasa::Eht { mcs: (self.tasa & 0x0f) as u8, flujos, ancho, gi }
+                } else {
+                    Tasa::He { mcs, flujos, ancho, gi, dcm: false }
+                }
             }
         })
     }
@@ -124,13 +217,19 @@ impl Paquete<'_> {
                 return None;
             }
             let (w0, w1) = (palabra(b, 0), palabra(b, 4));
-            let usuarios = (w0 & 0x0f) as usize;
+            // En los 802.11be el número de usuarios y el largo de la cabecera
+            // física van en la primera palabra, y los contadores ocupan más.
+            if self.be && w0 & 1 << 27 != 0 {
+                return None;
+            }
+            let usuarios = (w0 & if self.be { 0x1f } else { 0x0f }) as usize;
             // Los usuarios se rellenan hasta un número par de palabras.
             desde = 8 + (usuarios + (usuarios & 1)) * 4;
             if w0 & 1 << 29 != 0 {
-                desde += 96;
+                desde += if self.be { 128 } else { 96 };
             }
-            desde += ((w1 >> 16) & 0xff) as usize * 8;
+            let fisica = if self.be { w0 >> 16 } else { w1 >> 16 };
+            desde += (fisica & 0xff) as usize * 8;
         }
         let informe = b.get(desde..)?;
         if informe.len() < 8 {

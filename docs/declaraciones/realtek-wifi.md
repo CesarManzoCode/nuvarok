@@ -19,7 +19,8 @@ depende del chip. Investigación: [I-094](../investigacion/externa/I-094.md).
   de bus queda guardado y sale en `comprobar`, así las secuencias largas no se cortan a
   la mitad sin decirlo.
 - Las tres vías: PCIe (`pcie::Mmio`), USB (`usb::Usb`: registros por peticiones de
-  control, envío y recepción por puntos bulk) y SDIO (`sdio::Sdio`).
+  control, envío y recepción por hasta siete puntos bulk de salida, con recogida de los
+  envíos terminados) y SDIO (`sdio::Sdio`).
 - Secuencias de encendido (`secuencia`), tablas por condición (`datos`) y descripción de
   tramas (`trama`).
 - El núcleo de la calibración I/Q del envío y la recepción (`iqk`) de los chips que la

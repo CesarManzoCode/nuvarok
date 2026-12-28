@@ -20,8 +20,19 @@ pub struct Fabrica {
     /// Los bytes de arranque seguro están escritos.
     pub arranque_seguro: bool,
     /// El ajuste de ganancia de recepción de la memoria lógica: CCK, OFDM de
-    /// 2,4 GHz y los tres tramos de 5 GHz.
-    pub ganancia_rx: [u8; 5],
+    /// 2,4 GHz, los tres tramos de 5 GHz y los ocho de 6 (solo el 8852C; en
+    /// los demás van sin escribir).
+    pub ganancia_rx: [u8; 13],
+    /// El mismo ajuste de la segunda cadena (solo los 802.11be; en los demás
+    /// va sin escribir).
+    pub ganancia_rx_b: [u8; 13],
+    /// Por cadena, el ajuste de fábrica del lazo de potencia: 6 grupos de CCK,
+    /// 5 de OFDM de 2,4 GHz y 14 de 5 GHz.
+    pub tssi: [[u8; 25]; 2],
+    /// Lo mismo de 6 GHz (solo el 8852C): 32 grupos de OFDM.
+    pub tssi_6: [[u8; 32]; 2],
+    /// La temperatura a la que se calibró cada cadena (`0xff` sin escribir).
+    pub termica: [u8; 2],
     /// La zona de capacidades de la memoria física, desde `phycap_dir`.
     pub capacidades: Vec<u8>,
 }
@@ -120,6 +131,29 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         _ => 0x400,
     };
     let byte = |d: usize| logica.get(d).copied().unwrap_or(0xff);
+    let mut ganancia_rx = [0xffu8; 13];
+    for (i, v) in ganancia_rx.iter_mut().enumerate() {
+        *v = match i {
+            0..5 => byte([0x2d6, 0x2d4, 0x2d8, 0x2da, 0x2dc][i]),
+            _ if par.chip == Chip::R8852c => byte(0x3a8 + 2 * (i - 5)),
+            _ => 0xff,
+        };
+    }
+    let mut tssi = [[0u8; 25]; 2];
+    for (filas, base) in tssi.iter_mut().zip([0x210, 0x23a]) {
+        // Entre el OFDM de 2,4 GHz y el de 5 hay siete bytes sin uso.
+        for (i, v) in filas.iter_mut().enumerate() {
+            *v = byte(base + i + if i < 11 { 0 } else { 7 });
+        }
+    }
+    let mut tssi_6 = [[0xffu8; 32]; 2];
+    if par.chip == Chip::R8852c {
+        for (filas, base) in tssi_6.iter_mut().zip([0x300, 0x32a]) {
+            for (i, v) in filas.iter_mut().enumerate() {
+                *v = byte(base + i);
+            }
+        }
+    }
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
         *b = byte(donde_mac + i);
@@ -130,7 +164,11 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         rfe: byte(0x2ca),
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
-        ganancia_rx: [0x2d6, 0x2d4, 0x2d8, 0x2da, 0x2dc].map(byte),
+        ganancia_rx,
+        ganancia_rx_b: [0xff; 13],
+        tssi,
+        tssi_6,
+        termica: [byte(0x2d0), byte(0x2d1)],
         capacidades,
     })
 }

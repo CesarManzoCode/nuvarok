@@ -1,7 +1,6 @@
 //! Módulo del wifi Realtek 802.11ax y 802.11be (familia `rtw89` de su
-//! firmware). Los 8852B y 8852BT escuchan en modo monitor; el envío de tramas
-//! no está escrito. Los demás 802.11ax llegan hasta preparar el MAC y cargar las
-//! tablas de radio, y los 802.11be solo se reconocen.
+//! firmware). Los 802.11ax (8852A, 8852B, 8852BT, 8852C y 8851B) son estación y
+//! punto de acceso; los 802.11be solo se reconocen.
 
 #![no_std]
 #![no_main]
@@ -9,20 +8,47 @@
 extern crate alloc;
 
 mod adaptador;
+mod anillos;
 mod archivo;
 mod banda_base;
+mod be;
 mod calibracion;
+mod calibracion_8851b;
+mod calibracion_8852a;
+mod calibracion_8852bt;
+mod calibracion_8852c;
+mod capacidades;
 mod chip;
+mod coexistencia;
+mod conexion;
 mod descarga;
+mod descriptor;
+mod dpd;
+mod dpd_8852a;
+mod dpd_juegos;
 mod efuse;
 mod encendido;
 mod enlace;
+mod envio;
+mod iqk_8851b;
+mod iqk_8852a;
+mod iqk_8852b;
+mod iqk_8852bt;
+mod iqk_8852c;
 mod mac;
 mod ordenes;
+mod paises;
+mod potencia;
+mod puerto;
 mod radio;
 mod recepcion;
+mod red;
 mod sintonia;
+mod sintonia_8852a;
+mod sintonia_8852c;
 mod transporte;
+mod tssi;
+mod tssi_tablas;
 
 use controlador::Regla;
 

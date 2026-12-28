@@ -9,7 +9,7 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::{Regs, Via};
 
-use crate::archivo::{Imagen, PARTE_AX};
+use crate::archivo::Imagen;
 use crate::chip::{Chip, Parametros, RepartoCarga};
 use crate::ordenes::con_descriptor;
 use crate::transporte::Bus;
@@ -161,7 +161,7 @@ fn mandar_imagen(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result
 
     for (i, s) in imagen.secciones.iter().enumerate() {
         let datos = imagen.seccion(s).ok_or_else(|| Fallo::protocolo("una sección del firmware se sale del archivo"))?;
-        for parte in datos.chunks(PARTE_AX) {
+        for parte in datos.chunks(imagen.parte) {
             let paquete = con_descriptor(r, par, parte, true);
             r.bus.mandar(paquete).map_err(|f| f.en(&format!("mandar la sección {} del firmware", i)))?;
         }
