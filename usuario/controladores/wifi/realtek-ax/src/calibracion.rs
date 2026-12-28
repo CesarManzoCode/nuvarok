@@ -1,6 +1,6 @@
 //! Cuándo se hace cada calibración. Acá están las cortas: la constante RC del
-//! filtro (RCK), la continua de los convertidores de envío (DACK, solo 8852B) y
-//! la continua de recepción (RXDCK, en cada canal).
+//! filtro (RCK), la continua de los convertidores (DACK, en 8852B y 8851B) y la
+//! continua de recepción (RXDCK, en cada canal).
 
 use alloc::format;
 
@@ -8,7 +8,8 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
-use crate::banda_base::{TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
+use crate::banda_base::{self, TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
+use crate::calibracion_8851b;
 use crate::chip::Chip;
 use crate::iqk_8852b;
 use crate::ordenes::Ordenes;
@@ -17,7 +18,7 @@ use crate::transporte::Bus;
 
 /// Espera a que un registro de la radio cumpla `listo`; los fallos de lectura
 /// cortan la espera.
-fn esperar_rf(
+pub(crate) fn esperar_rf(
     r: &mut Regs<Bus>,
     chip: Chip,
     cadena: u8,
@@ -38,7 +39,7 @@ fn esperar_rf(
 
 /// Ajusta la constante RC de cada cadena.
 fn rck(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
-    for cadena in 0..2 {
+    for cadena in 0..banda_base::cadenas(chip) {
         let encendida = rf_leer(r, chip, cadena, 0x05, TODO_RF)?;
         rf_escribir(r, chip, cadena, 0x05, 0x1, 0)?;
         rf_escribir(r, chip, cadena, 0x00, 0xf_0000, 0x3)?;
@@ -208,6 +209,11 @@ fn dack(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 
 /// Las que se hacen una vez al encender.
 pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    if chip == Chip::R8851b {
+        calibracion_8851b::aack(r)?;
+        rck(r, chip)?;
+        return calibracion_8851b::dack(r);
+    }
     rck(r, chip)?;
     // La DACK del 8852BT es otra y no está escrita.
     if chip == Chip::R8852b {
@@ -228,7 +234,11 @@ pub fn en_el_canal(
 ) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
-    let mut resultado = continua_de_radio(r, chip);
+    let mut resultado = if chip == Chip::R8851b {
+        calibracion_8851b::continua_de_recepcion(r)
+    } else {
+        continua_de_radio(r, chip)
+    };
     // La del 8852BT es otra y no está escrita.
     if completa && chip == Chip::R8852b && resultado.is_ok() {
         resultado = iqk_8852b::calibrar(r, s.cinco, s.ancho);

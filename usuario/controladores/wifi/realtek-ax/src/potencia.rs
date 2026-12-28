@@ -1,4 +1,4 @@
-//! Potencia de envío de los 8852B y 8852BT: por cada tasa, los topes de la
+//! Potencia de envío de los 8852B, 8852BT y 8851B: por cada tasa, los topes de la
 //! norma del país (con y sin reparto por tonos) y la forma del espectro. Las
 //! tablas vienen como elementos del archivo de firmware, con variantes según el
 //! tipo de placa. Las potencias de registro van en medios dBm.
@@ -253,6 +253,8 @@ pub struct Pedido<'a> {
     pub permitidos: &'a [CanalPermitido],
     /// El tope que puso el usuario, en dBm.
     pub del_usuario: Option<i8>,
+    /// Las cadenas que tiene la radio del chip.
+    pub cadenas: u8,
 }
 
 /// Los coeficientes del filtro que da forma al espectro en 2,4 GHz: plano,
@@ -337,8 +339,10 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
     // la escala del MAC y sus dos valores equivalentes para cada modulación.
     r.poner_campo32(0xd200, 0x0fff_fc00, 0);
     let referencia = 0xac << 18 | 0x138 << 9;
-    for dir in [0x5804, 0x7804, 0x5808, 0x7808] {
-        poner_campo(r, dir, 0x07ff_ffff, referencia);
+    for base in [0x5800, 0x7800].into_iter().take(usize::from(pedido.cadenas)) {
+        for dir in [base + 0x04, base + 0x08] {
+            poner_campo(r, dir, 0x07ff_ffff, referencia);
+        }
     }
     r.comprobar("cargar la potencia de envío del canal")
 }

@@ -1,5 +1,5 @@
 //! Módulo del wifi Realtek 802.11ax y 802.11be (familia `rtw89` de su
-//! firmware). Los 8852B y 8852BT son estación y punto de acceso. Los demás
+//! firmware). Los 8852B, 8852BT y 8851B son estación y punto de acceso. Los demás
 //! 802.11ax llegan hasta preparar el MAC y cargar las tablas de radio, y los
 //! 802.11be solo se reconocen.
 
@@ -13,6 +13,7 @@ mod anillos;
 mod archivo;
 mod banda_base;
 mod calibracion;
+mod calibracion_8851b;
 mod capacidades;
 mod chip;
 mod coexistencia;

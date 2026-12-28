@@ -102,7 +102,7 @@ impl Radio {
             suspendida: false,
             ausente: false,
             conexion: Conexion::default(),
-            cadenas: Cadenas { tx: 2, rx: 2 },
+            cadenas: Cadenas { tx: banda_base::cadenas(par.chip), rx: banda_base::cadenas(par.chip) },
             recorriendo: false,
             sin_calibrar: false,
             contextos: Vec::new(),
@@ -141,12 +141,14 @@ impl Radio {
         let mut ordenes = Ordenes::default();
         ordenes.ajustar_descarga(r, self.par)?;
         let (tx, rx) = ordenes.cadenas(r, chip).con("preguntar las cadenas de radio")?;
-        let de = |n: u8| if n == 0 { 2 } else { n.min(2) };
+        let hay = banda_base::cadenas(chip);
+        let de = |n: u8| if n == 0 { hay } else { n.min(hay) };
         self.cadenas = Cadenas { tx: de(tx), rx: de(rx) };
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
         calibracion::al_encender(r, chip).con("calibrar la radio")?;
         coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
         potencia::iniciar(r)?;
+        banda_base::camino_de_recepcion(r, chip)?;
         let base = self.par.phycap_dir;
         let capacidades = |d: u32| {
             let i = (d as usize).checked_sub(base);
@@ -161,6 +163,7 @@ impl Radio {
             primario_mhz: self.canal.primario,
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
+            cadenas: banda_base::cadenas(chip),
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
         calibracion::en_el_canal(r, chip, &mut ordenes, &s, true).con("calibrar el canal")?;
@@ -239,6 +242,7 @@ impl Radio {
             primario_mhz: self.canal.primario,
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
+            cadenas: banda_base::cadenas(self.par.chip),
         };
         potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }

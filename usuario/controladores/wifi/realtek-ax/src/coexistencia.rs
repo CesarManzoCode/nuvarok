@@ -7,7 +7,7 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
-use crate::banda_base::{TODO_RF, rf_escribir};
+use crate::banda_base::{self, TODO_RF, rf_escribir};
 use crate::chip::Chip;
 use crate::transporte::Bus;
 
@@ -37,10 +37,10 @@ fn mascara_de_envio(r: &mut Regs<Bus>, chip: Chip, cadena: u8, grupo: u32, valor
     rf_escribir(r, chip, cadena, 0xef, TODO_RF, 0)
 }
 
-/// Deja arbitrando las antenas. `rfe` es el tipo de placa: con uno par distinto
-/// de cero el Bluetooth tiene antena propia; con los demás la comparte.
+/// Deja arbitrando las antenas. `rfe` es el tipo de placa, que dice si el
+/// Bluetooth tiene antena propia o la comparte.
 pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
-    let compartida = rfe == 0 || rfe % 2 == 1;
+    let compartida = if chip == Chip::R8851b { rfe == 0 || rfe % 3 == 1 } else { rfe == 0 || rfe % 2 == 1 };
     let reciente = chip == Chip::R8852bt;
 
     // El árbitro, en modo Realtek y con las patillas hacia dentro.
@@ -69,11 +69,18 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
     // Las respuestas de envío y las balizas del wifi van por delante.
     r.poner32(0xda30, 1 << 3);
     r.poner32(0xda10, 1 << 8);
-    for cadena in 0..2 {
+    for cadena in 0..banda_base::cadenas(chip) {
         rf_escribir(r, chip, cadena, 0x02, TODO_RF, 0)?;
     }
     // Grupos 0 (espectro ensanchado), 2 (envío) y 3 (recepción).
-    if compartida {
+    if chip == Chip::R8851b {
+        // Con una cadena, los grupos se numeran 0 (ensanchado), 1 (envío) y 2
+        // (recepción), más tres si la antena es compartida.
+        let base = if compartida { 3 } else { 0 };
+        mascara_de_envio(r, chip, 0, base, 0x5ff)?;
+        mascara_de_envio(r, chip, 0, base + 2, 0x5df)?;
+        mascara_de_envio(r, chip, 0, base + 1, if compartida { 0x55f } else { 0x5ff })?;
+    } else if compartida {
         mascara_de_envio(r, chip, 0, 0, 0x5ff)?;
         mascara_de_envio(r, chip, 1, 0, 0x5ff)?;
         mascara_de_envio(r, chip, 0, 2, 0x5ff)?;
