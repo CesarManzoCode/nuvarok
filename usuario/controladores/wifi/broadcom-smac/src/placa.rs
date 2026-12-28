@@ -312,7 +312,8 @@ impl Comun {
 /// Deja el gestor de energía de un chip AI como necesita la Wi-Fi: recursos,
 /// sin reloj lento en las esperas y los arreglos de cada chip.
 pub fn iniciar_pmu(t: &Tarjeta, chip: &Chip) -> Result<(), Fallo> {
-    if chip.sb || chip.capacidades & CC_CAPACIDAD_PMU == 0 {
+    // De las de plano de fondo antiguo, solo la BCM4312 lo necesita.
+    if (chip.sb && chip.id != 0x4312) || chip.capacidades & CC_CAPACIDAD_PMU == 0 {
         return Ok(());
     }
     let Some(cc) = chip.nucleo(nucleo::COMUN) else { return Ok(()) };
@@ -328,6 +329,7 @@ pub fn iniciar_pmu(t: &Tarjeta, chip: &Chip) -> Result<(), Fallo> {
         t.a_nucleo(cc, PMU_CHIPCTL_DATO, (v & deja) | pone)
     };
     match chip.id {
+        0x4312 => t.a_nucleo(cc, PMU_RECURSOS_MINIMOS, 0x0CBB)?,
         0x4313 => {
             t.a_nucleo(cc, PMU_RECURSOS_MINIMOS, 0x200D)?;
             t.a_nucleo(cc, PMU_RECURSOS_MAXIMOS, 0xFFFF)?;
