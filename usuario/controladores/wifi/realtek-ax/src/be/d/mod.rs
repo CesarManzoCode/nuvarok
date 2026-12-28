@@ -8,6 +8,7 @@
 
 mod carga;
 pub mod encendido;
+pub mod enlace;
 
 use alloc::format;
 use alloc::string::String;
@@ -64,7 +65,7 @@ pub fn sin_radio(r: &mut Regs<Bus>, archivo: &Archivo, fabrica: &Fabrica, corte:
     let variante = silicio(r);
     let resultado = variante.and_then(|s| -> Result<(Silicio, String), Fallo> {
         let imagen = imagen(archivo, s, vs, corte)?;
-        let cargado = carga::cargar(r, s, corte, &imagen);
+        let cargado = carga::cargar(r, corte, &imagen);
         // Se apaga haya ido como haya ido.
         carga::parar(r);
         let apagado = encendido::apagar(r);

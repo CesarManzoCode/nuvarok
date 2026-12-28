@@ -207,6 +207,15 @@ impl Descriptor {
 /// las cuatro de acceso en dos canales.
 pub fn canal_de(chip: Chip, via: Via, cola: u8) -> u8 {
     let dos = via == Via::Usb && matches!(chip, Chip::R8852a | Chip::R8852c);
+    // El 8922D junta las colas de acceso de dos en dos y manda la alta con la
+    // gestión.
+    if chip == Chip::R8922d {
+        return match cola {
+            COLA_GESTION | COLA_ALTA => CANAL_GESTION,
+            0 | 1 => 0,
+            _ => 2,
+        };
+    }
     match cola {
         COLA_GESTION => CANAL_GESTION,
         COLA_ALTA if dos => CANAL_GESTION,
