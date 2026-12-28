@@ -206,6 +206,15 @@ el borrado de la línea no se anuncian) y, al final, presencia y muestras.
 `audio::apagar` deshace. No guarda estado: qué extremo usa cada codificador lo
 lee de la gráfica. Un DVI (sin HDMI ni flujo DisplayPort) devuelve error.
 
+**La puerta de la gráfica** (`puerta_grafica.rs`; 2026-12-28, escrito, sin compilar ni probar):
+con las gráficas de Intel, `PUERTA_GRAFICA` entrega el canal de [video](video.md) que da
+`sistema`. Se pide la corriente del audio al abrirlo y antes de reanudar las tarjetas, se suelta
+después de suspenderlas, y el reloj de pantalla se le pasa a la tarjeta que saca de él el reloj
+de su enlace. Si a una tarjeta le faltaba el códec de la gráfica, una vez por arranque o
+despertar, sin flujos abiertos, lo despierta y vuelve a enumerar. Cada aviso de conexión hace
+revisar las salidas. Sin puerta o si `video` muere, todo sigue como sin ella. No la admite la
+conexión que solo puede tocar.
+
 Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
 del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.
 
@@ -384,6 +393,9 @@ declaración `ctl-sonido-<nombre>.md`.
   sigue en el genérico o, con su módulo cargado, por el mismo camino.
 - **Ahorro de energía del controlador**: contesta que no está soportado; apagar
   algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
+- **Puerta de la gráfica**: la tarjeta del DSP de Intel no vuelve a enumerar el códec de la
+  gráfica. Un controlador de Haswell o Broadwell que no arrancó por estar apagado su pozo solo
+  se vuelve a intentar con los reintentos del gestor (sin probar).
 - **Cambiar de formato una salida abierta** (un monitor que cambia sus
   capacidades mientras suena): la mezcla sigue en el formato con que se abrió.
 

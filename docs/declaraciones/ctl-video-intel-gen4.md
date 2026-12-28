@@ -53,6 +53,9 @@ de Intel está en [intel-pantalla](intel-pantalla.md).
 - Panel con su secuencia de encendido y brillo; autorrefresco (PSR) del panel eDP en
   Haswell y Broadwell; EDID por GMBUS o AUX; conexión en caliente mirando cada medio
   segundo; sonido y paquetes por HDMI y DisplayPort.
+- En Haswell y Broadwell el códec va en el pozo de la pantalla: se enciende antes del audio, y la
+  puerta del sonido de [video](video.md) da la conexión, el ELD y el reloj de pantalla
+  ([I-134](../investigacion/externa/I-134.md); 2026-12-28, sin compilar ni probar).
 - Apaga el FBC que deje el firmware.
 
 ### Motores
@@ -149,6 +152,7 @@ Cada punto dice con qué contesta el módulo.
 - MST: el sonido de un monitor detrás de un concentrador no se elige y no se habla I²C
   con él («hablar por I²C con un monitor detrás de un concentrador MST»).
 - No hay interrupciones de pantalla: sin aviso de refresco vertical (`vsync` en falso).
+- El audio LPE de Valleyview y Cherryview (no va por un códec HDA) no está.
 
 **Energía**
 - En Cherryview la frecuencia máxima sale de la mínima de los fusibles de unidades.

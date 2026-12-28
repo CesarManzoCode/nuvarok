@@ -32,10 +32,10 @@ Ninguna zona protegida propia. El tope de 0 dB es de
 Sin compilar ni probar en ninguna máquina.
 
 ### Lo que falta
-- El aviso con el controlador de la gráfica de Intel (mantener su pozo de
-  potencia y recibir el ELD): no hay interfaz entre video y sonido para eso, ni
-  controlador de gráfica de Intel que la dé. Se usan los avisos y el ELD del
-  propio códec.
+- El ELD que manda la gráfica por la puerta de [sonido](sonido.md) solo
+  sirve de aviso: el que se usa es el del propio códec. La corriente la pide el
+  servicio, no este módulo (2026-12-28, sin compilar ni probar,
+  [I-134](../investigacion/externa/I-134.md)).
 - El flujo mudo que mantiene despierto el enlace.
 - Formatos comprimidos o de alta velocidad (no hay tipo de formato comprimido) y
   más de 48 kHz cuando piden otro multiplicador en la gráfica.
