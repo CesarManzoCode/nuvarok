@@ -8,18 +8,19 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::{modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use controlador::familias::wifi::{
-    Acceso, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
+    Acceso, Ancho, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
     EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, descarga, limite, recibida, sabe,
 };
 use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::connac::{self, COLA_GESTION, paquete};
-use mediatek_wifi::mcu::{CABECERA_EVENTO, Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, cmd};
+use mediatek_wifi::mcu::{self, CABECERA_EVENTO, Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, cmd};
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 use mediatek_wifi::{aire, bytes, tasas, trama};
 
 use crate::ordenes::{self, id};
+use crate::radar::{self, Vigilante};
 use crate::regs;
 use crate::tarjeta::{Salida, Tarjeta};
 
@@ -197,6 +198,8 @@ pub struct Chip {
     marcas: [Option<(u32, Option<u16>)>; 128],
     siguiente_marca: u8,
     pub eventos: Vec<Evento>,
+    /// El canal que se vigila por radares.
+    pub vigia: Option<radar::Vigia>,
     pub cuentas: Contadores,
     pub rearrancar: Option<String>,
     rearranques: u32,
@@ -229,6 +232,7 @@ impl Chip {
             marcas: [None; 128],
             siguiente_marca: 3,
             eventos: Vec::new(),
+            vigia: None,
             cuentas: Contadores::default(),
             rearrancar: None,
             rearranques: 0,
@@ -478,6 +482,9 @@ impl Chip {
     }
 
     pub fn apagar_radio(&mut self) -> Result<(), Fallo> {
+        if let Err(f) = self.dejar_de_vigilar() {
+            self.diario.avisar(format!("parar el detector de radar: {}", f));
+        }
         self.encendida = false;
         for n in 0..2u8 {
             if self.radios[usize::from(n)].is_some() {
@@ -489,6 +496,7 @@ impl Chip {
 
     /// Olvida todo lo puesto en el firmware (tras reiniciarlo).
     pub fn olvidar(&mut self) {
+        self.vigia = None;
         self.vifs = [None, None, None, None];
         self.pares.clear();
         self.contextos.clear();
@@ -530,7 +538,8 @@ impl Chip {
         let antenas = (1u8 << cadenas.clamp(1, 4)) - 1;
         Capacidades {
             reparto: Reparto::Equipo,
-            descarga: descarga::TASA,
+            descarga: descarga::TASA | if self.radio_de(Banda::G5).is_some() { descarga::RADAR } else { 0 },
+            radar_ancho_max: self.radio_de(Banda::G5).is_some().then_some(Ancho::M160),
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
             bandas,
             cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
@@ -748,8 +757,22 @@ impl Chip {
         }
     }
 
+    /// Un evento del MCU sin pedir: de ellos solo importa el del radar.
+    fn evento(&mut self, p: &[u8]) {
+        let generacion = Generacion::Connac2;
+        let Some(e) = mcu::leer_evento(generacion, p) else { return };
+        if e.eid != radar::EVENTO_EXTENDIDO || e.ext != radar::EXTENDIDO_RADAR {
+            return;
+        }
+        let Some(&rdd) = p.get(generacion.cabecera_evento()) else { return };
+        if let Some(mhz) = self.radar_visto(rdd) {
+            self.eventos.push(Evento::Radar { mhz });
+        }
+    }
+
     fn procesar(&mut self, p: &[u8], n: &mut Novedades) {
         match connac::clase(p) {
+            Some(paquete::EVENTO) => self.evento(p),
             Some(paquete::DATOS | paquete::DATOS_DEL_MCU) => self.recibir(p, n),
             Some(paquete::ESTADO_ENVIO) => self.estados(p, n),
             // Los eventos sin pedir (registro y temperatura) no cambian nada.
@@ -772,7 +795,10 @@ impl Chip {
         for p in &llegada.paquetes {
             self.procesar(p, &mut n);
         }
-        self.mcu.sueltos.clear();
+        // Los que llegaron mientras se esperaba la respuesta de una orden.
+        for p in core::mem::take(&mut self.mcu.sueltos) {
+            self.evento(&p);
+        }
         n.hay_lugar = llegada.hay_lugar;
         self.cuentas.tx_errores = self.cuentas.tx_errores.saturating_add(llegada.fallidas);
         if let Some(c) = llegada.grave {
@@ -819,6 +845,14 @@ impl Chip {
     /// Lo que vence con el tiempo.
     fn vigilar(&mut self) {
         let t = ahora();
+        match self.repasar_radar(t) {
+            Ok(Some(c)) => match self.sintonizar(&c, ordenes::CAMBIO_NORMAL) {
+                Ok(_) => self.eventos.push(Evento::CanalLibre { mhz: c.primario }),
+                Err(f) => self.diario.avisar(format!("volver al canal tras oír los radares: {}", f)),
+            },
+            Ok(None) => {}
+            Err(f) => self.diario.avisar(format!("vigilar radares: {}", f)),
+        }
         if self.permanencia.is_some_and(|(_, hasta)| t >= hasta) {
             self.dejar_de_permanecer();
         }
@@ -862,5 +896,38 @@ impl Chip {
             ));
         }
         v
+    }
+}
+
+impl Vigilante for Chip {
+    fn detector(&self) -> radar::Detector {
+        radar::Detector::Mt7915 { antenas: self.t.chip == 0x7915, dos_radios: self.radios.iter().all(Option::is_some) }
+    }
+
+    fn vigia(&mut self) -> &mut Option<radar::Vigia> {
+        &mut self.vigia
+    }
+
+    fn region_de_radar(&self) -> u8 {
+        self.region.as_ref().map_or(0, |r| r.radar)
+    }
+
+    fn orden_de_radar(&mut self, m: radar::Mando) -> Result<(), Fallo> {
+        match m {
+            radar::Mando::Extendida(orden, cuerpo) => self.ext(orden, &cuerpo),
+            radar::Mando::Unificada(..) => Err(Fallo::no_soportado("esa orden del detector de radar")),
+        }
+    }
+
+    fn canal_de_la_banda(&self, rdd: u8) -> Option<Canal> {
+        self.radios.get(usize::from(rdd)).copied().flatten().and_then(|r| r.canal)
+    }
+
+    fn punto_con_radar(&self) -> Option<(u8, Canal)> {
+        self.vifs.iter().enumerate().find_map(|(i, v)| {
+            let v = v.as_ref().filter(|v| v.modo == Modo::PuntoAcceso && v.bss)?;
+            let c = self.canal_de(i).filter(|c| radar::pide_vigilar(self.region.as_ref(), c))?;
+            Some((v.radio, c))
+        })
     }
 }

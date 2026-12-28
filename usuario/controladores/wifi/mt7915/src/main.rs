@@ -13,6 +13,7 @@ mod connac1;
 mod connac3;
 mod control;
 mod ordenes;
+mod radar;
 mod regs;
 mod tarjeta;
 

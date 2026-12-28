@@ -17,6 +17,7 @@ use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::trama;
 
+use crate::radar::{self, Vigilante};
 use crate::chip::{Chip, ESTACIONES, Par, Vif, ahora};
 use crate::ordenes::{self, id};
 use crate::tarjeta::Salida;
@@ -617,6 +618,19 @@ impl ControladorWifi for Chip {
             }
         }
         Ok(())
+    }
+
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if !radar::hay_region(self.region.as_ref()) {
+            return Err(Fallo::no_soportado("buscar radares sin saber la región"));
+        }
+        self.detener_busqueda(false);
+        let n = self.sintonizar(canal, radar::CAMBIO_RADAR)?;
+        self.empezar_a_vigilar(n, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
     }
 
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {

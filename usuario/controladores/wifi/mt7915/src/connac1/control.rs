@@ -8,7 +8,7 @@ use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
     Intento,
     Acceso, AccionBa, Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx,
-    Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, UsoClave, cambio,
+    Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, UsoClave, cambio, descarga,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
@@ -22,6 +22,7 @@ use super::mac::{self, COLA_BALIZA, COLA_GESTION};
 use super::ordenes::{self, id};
 use super::tarjeta::DatosEnvio;
 use crate::ordenes as comunes;
+use crate::radar::{self, Vigilante};
 
 /// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
 const JUNTA: u16 = 7935;
@@ -436,6 +437,22 @@ impl ControladorWifi for Chip {
             self.ext(chip::PROTECCION, &comunes::umbral_rts(0, self.rts))?;
         }
         Ok(())
+    }
+
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if !radar::hay_region(self.region.as_ref()) {
+            return Err(Fallo::no_soportado("buscar radares sin saber la región"));
+        }
+        if self.capacidades().descarga & descarga::RADAR == 0 {
+            return Err(Fallo::no_soportado("buscar radares con este chip"));
+        }
+        self.detener_busqueda(false);
+        self.sintonizar(canal, radar::CAMBIO_RADAR)?;
+        self.empezar_a_vigilar(0, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
     }
 
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
