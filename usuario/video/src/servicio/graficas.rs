@@ -19,6 +19,7 @@ use controlador::gestor::{Cambio, Nuevo};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::video::{ControladorVideo, Video};
 use controlador::modulo::{Diario, Familia};
+use controlador::remoto::gpio::PorAdministrador;
 use controlador::{AparatoModulo, Avisos, Candidato, Causa, Con, Contexto, Fallo, Firmware, FuenteFirmware, Identidad};
 use nv::interfaz::{Paquete, evento_aparato, modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
@@ -599,6 +600,12 @@ impl Servicio {
         if let Some(v) = &g.vigia {
             if let Err(e) = self.puerto.observar(v, BASE_RETIRO + u64::from(id), senales::RETIRADO, modo_espera::NIVEL) {
                 notas.push(format!("no se pudo vigilar el retiro de la gráfica: {} ({:?})", e.nombre(), e));
+            }
+        }
+        if c.quiere_gpio() {
+            match self.aparatos.conectar() {
+                Ok(a) => c.dar_gpio(Arc::new(PorAdministrador::nuevo(a))),
+                Err(e) => notas.push(format!("sin líneas GPIO: CONECTAR del administrador: {} ({:?})", e.nombre(), e)),
             }
         }
         g.lugar = Lugar::Lista(c);

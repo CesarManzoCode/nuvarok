@@ -96,6 +96,8 @@ Textos, plazos, y agregar versiones de bloques.
   `aplicar` y lo demás contestan `NoSoportado`.
 - Video comprimido (VCN): `NoSoportado`.
 - Mostrar memoria de otra gráfica: `NoSoportado`.
+- El ISP de cámara (ISP4): `isp.rs` está escrito y sin enganchar (ver
+  [ctl-camara-isp4](ctl-camara-isp4.md)).
 
 ## Pruebas
 Las de cada parte, por `ControladorVideo::probar`, en la sección «video» de

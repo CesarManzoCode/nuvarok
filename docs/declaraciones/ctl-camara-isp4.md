@@ -32,7 +32,12 @@ Módulo de la familia `camara` para la cámara integrada de los equipos AMD con 
 
 ## Lo que falta
 - El controlador de video de AMD no implementa todavía `con_puerta_isp`: `video` contesta
-  que no hay ISP.
+  que no hay ISP. La parte de la gráfica está escrita en `controladores/video/amdgpu/src/isp.rs`
+  y sin enganchar. Para engancharla: que el módulo maneje un chip con ISP4 (hoy solo Cezanne,
+  que no lo tiene), lo incluya, sume el firmware y su pieza del PSP (16), deje fijar memoria
+  ajena para DMA e implemente `quiere_gpio`, `dar_gpio` y `con_puerta_isp`.
+- La ruta del controlador de la línea del sensor se da por `\_SB.GPIO`, sin comprobar en un
+  equipo con ISP4.
 - Si `video` se reinicia, o el equipo arranca sin `sistema`, no hay quien dé la puerta.
 - El firmware se consulta cada 5 ms en vez de atender sus interrupciones.
 - Controles de imagen (brillo, exposición): no hay órdenes conocidas para ellos.
