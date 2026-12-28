@@ -37,6 +37,12 @@ const BUZON_13_0_5: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e
 /// Mensajes de la SMU de Raven, Picasso y Raven 2 para el motor de video.
 const RAVEN_APAGAR_VIDEO: u32 = 0x0b;
 const RAVEN_ENCENDER_VIDEO: u32 = 0x0c;
+/// Y para que el motor gráfico se apague solo (GFXOFF), o no.
+const RAVEN_PERMITIR_GFXOFF: u32 = 0x07;
+const RAVEN_NEGAR_GFXOFF: u32 = 0x08;
+/// `PWR_MISC_CNTL_STATUS` (el bloque PWR empieza 0x200 palabras después de
+/// SMUIO): en los bits 2:1, con 2 el motor gráfico está encendido.
+const RAVEN_GFXOFF_ESTADO: Reg = Reg(Bloque::Smuio, 0, 0x200 + 0x183);
 
 /// El buzón por el que se le habla a cada procesador de energía.
 pub(crate) const fn buzon_de(mp1_version: Version) -> Buzon {
@@ -203,7 +209,14 @@ impl Energia {
                 let (si, no) = ordenes.gfxoff;
                 hablar(regs, *buzon, "GFXOFF", if permitir { si } else { no }, 0).map(drop)
             }
-            Fuente::Raven => Err(Falla::nueva("no soportado: GFXOFF de Raven")),
+            Fuente::Raven => {
+                let orden = if permitir { RAVEN_PERMITIR_GFXOFF } else { RAVEN_NEGAR_GFXOFF };
+                hablar(regs, buzon(0), "GFXOFF", orden, 0)?;
+                if !permitir {
+                    RAVEN_GFXOFF_ESTADO.esperar(regs, "motor gráfico fuera de GFXOFF", 6, 2 << 1, 500_000)?;
+                }
+                Ok(())
+            }
         }
     }
 

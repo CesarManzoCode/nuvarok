@@ -461,13 +461,14 @@ fn preparar_energia(e: &mut Equipo) {
         return;
     }
     let protegida = descubrimiento::memoria_de_video(&e.regs).is_ok_and(|v| encendido::tablas_protegidas(&e.regs, v));
-    let funciones = encendido::preparar(&encendido::Placa {
+    let funciones = encendido::preparar(encendido::Placa {
         mp1: p.mp1,
         gc: p.gc,
         identidad: &general.identidad,
         // RCC_DEV0_EPF0_STRAP0, ATI_REV_ID.
         revision_chip: e.regs.leer(Bloque::Nbif, 2, 0) >> 24 & 0xf,
-        atom: e.atom.as_ref(),
+        atom: e.atom.as_mut(),
+        regs: &*e.regs,
         microcodigo: e.microcodigo.iter().find(|m| m.nombre == "smc").map(|m| m.datos.as_slice()),
         protegida,
     });

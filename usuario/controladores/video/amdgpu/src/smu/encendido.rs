@@ -9,8 +9,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::energia::{Buzon, VERSION, buzon_de};
+use super::familias::FUNCIONES_POR_MITADES;
 use super::tarjeta::gobierno_del_ventilador;
 use super::v12::hablar;
+use super::vega::{self, Vega};
 use crate::atom::Atom;
 use crate::base::aparato::Identidad;
 use crate::base::chips::Version;
@@ -88,7 +90,13 @@ enum Familia {
 
 /// Lo que se sabe de la tarjeta antes de hablar con el procesador.
 #[derive(Clone, Debug)]
-pub struct Preparado {
+pub enum Preparado {
+    Navi(Navi),
+    Vega(Vega),
+}
+
+#[derive(Clone, Debug)]
+pub struct Navi {
     familia: Familia,
     mp1: Version,
     gc: Version,
@@ -107,7 +115,9 @@ pub struct Placa<'a> {
     pub identidad: &'a Identidad,
     /// La revisión interna del chip.
     pub revision_chip: u32,
-    pub atom: Option<&'a Atom>,
+    /// Vega 10 ejecuta órdenes del BIOS para sus divisores de reloj.
+    pub atom: Option<&'a mut Atom>,
+    pub regs: &'a dyn Registros,
     /// El archivo entero del microcódigo del procesador de energía.
     pub microcodigo: Option<&'a [u8]>,
     pub protegida: bool,
@@ -177,7 +187,7 @@ const NAVI2: Armado = Armado { en: 802, largo: 1668, placa: (1344, 1636) };
 const NAVI24: Armado = Armado { en: 802, largo: 1888, placa: (1564, 1856) };
 
 fn armar(p: &Placa<'_>, familia: Familia) -> R<(Vec<u8>, u64, u32)> {
-    let atom = p.atom.ok_or_else(|| Falla::nueva("tabla de potencia: no hay BIOS de video"))?;
+    let atom = p.atom.as_deref().ok_or_else(|| Falla::nueva("tabla de potencia: no hay BIOS de video"))?;
     let firmware = atom.tabla_datos(DATOS_FIRMWARE)?;
     let capacidades = u32_en(firmware.bytes, 16)?;
     let numero = if firmware.contenido >= 3 { u32_en(firmware.bytes, 60)? } else { 0 };
@@ -301,7 +311,12 @@ fn permitidas(familia: Familia, p: &Placa<'_>, corriente_por_pin: bool) -> u64 {
 }
 
 /// Lee del BIOS lo que hace falta. Se llama antes de arrancar los motores.
-pub fn preparar(p: &Placa<'_>) -> R<Preparado> {
+pub fn preparar(mut p: Placa<'_>) -> R<Preparado> {
+    if matches!(p.mp1, (9, 0, _) | (11, 0, 2)) {
+        let atom = p.atom.take().ok_or_else(|| Falla::nueva("tabla de potencia: no hay BIOS de video"))?;
+        return vega::preparar(p.mp1, p.gc, p.identidad, atom, p.regs).map(Preparado::Vega);
+    }
+    let p = &p;
     let familia = match p.mp1 {
         (11, 0, 0 | 5 | 9) => Familia::Navi1,
         (11, 0, 7 | 11 | 12 | 13) => Familia::Navi2,
@@ -322,7 +337,7 @@ pub fn preparar(p: &Placa<'_>) -> R<Preparado> {
             let placa = if p.protegida {
                 Vec::new()
             } else {
-                let atom = p.atom.ok_or_else(|| Falla::nueva("tabla de potencia: no hay BIOS de video"))?;
+                let atom = p.atom.as_deref().ok_or_else(|| Falla::nueva("tabla de potencia: no hay BIOS de video"))?;
                 tramo(atom.tabla_datos(DATOS_PLACA)?.bytes, 4, 488)?.to_vec()
             };
             tabla = Tabla::Propia { combinada: 4804, potencia: 832, largo: 3972, placa_en: 3484, placa };
@@ -330,10 +345,21 @@ pub fn preparar(p: &Placa<'_>) -> R<Preparado> {
         }
         Familia::Navi4 => funciones = permitidas(familia, p, false),
     }
-    Ok(Preparado { familia, mp1: p.mp1, gc: p.gc, tabla, funciones, protegida: p.protegida, capacidades_firmware })
+    let navi = Navi { familia, mp1: p.mp1, gc: p.gc, tabla, funciones, protegida: p.protegida, capacidades_firmware };
+    Ok(Preparado::Navi(navi))
 }
 
 impl Preparado {
+    /// Sube la tabla y enciende las funciones. `bufer` mide `LARGO_BUFER`.
+    pub fn encender(&self, regs: &dyn Registros, hdp: &dyn Generacion, bufer: &dyn Bufer) -> R<String> {
+        match self {
+            Preparado::Navi(n) => n.encender(regs, hdp, bufer),
+            Preparado::Vega(v) => v.encender(regs, hdp, bufer),
+        }
+    }
+}
+
+impl Navi {
     fn mensajes(&self) -> Mensajes {
         match self.familia {
             Familia::Navi1 => Mensajes { calibrar: 0x3a, reloj_maximo: 0x1f, minimo_obligado: 0x1c, reloj_pantalla: 5 },
@@ -354,11 +380,10 @@ impl Preparado {
         }
     }
 
-    /// Sube la tabla y enciende las funciones. `bufer` mide `LARGO_BUFER`.
-    pub fn encender(&self, regs: &dyn Registros, hdp: &dyn Generacion, bufer: &dyn Bufer) -> R<String> {
+    fn encender(&self, regs: &dyn Registros, hdp: &dyn Generacion, bufer: &dyn Bufer) -> R<String> {
         self.seguir(regs, hdp, bufer).map_err(|f| {
             // A medias, que al menos el ventilador lo lleve el procesador.
-            match gobierno_del_ventilador(regs, buzon_de(self.mp1), self.ventilador(), true) {
+            match gobierno_del_ventilador(regs, buzon_de(self.mp1), FUNCIONES_POR_MITADES, self.ventilador(), true) {
                 Ok(()) => Falla::nueva(format!("{f}; el ventilador queda automático")),
                 Err(g) => Falla::nueva(format!("{f}; el ventilador sigue como lo dejó el BIOS ({g})")),
             }

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use controlador::familias::video::{Medidas, Perfil};
 
 use super::energia::{Buzon, TABLA_MEDIDAS_LARGO, VERSION, buzon_de};
-use super::familias::{Campo, Familia, Frecuencias, Termico, familia};
+use super::familias::{Campo, Familia, Frecuencias, Funciones, Termico, familia};
 use super::v12::hablar;
 use super::video::CorrienteVideo;
 use crate::base::chips::Version;
@@ -26,18 +26,37 @@ const CRITICA: i32 = 95_000;
 const MODO_PWM: u32 = 0x3800;
 const MODO_FIJO: u32 = 1 << 11;
 
-/// Desde Navi 1x, encender o apagar funciones sueltas del procesador de energía:
-/// la mitad baja y la alta de la máscara.
-const ENCENDER_FUNCION: [u32; 2] = [0x08, 0x09];
-const APAGAR_FUNCION: [u32; 2] = [0x0a, 0x0b];
+/// Enciende o apaga funciones sueltas del procesador de energía.
+pub(super) fn conmutar_funciones(
+    regs: &dyn Registros,
+    buzon: Buzon,
+    funciones: Funciones,
+    que: &str,
+    mascara: u64,
+    encender: bool,
+) -> R<()> {
+    match funciones {
+        Funciones::Entera { encender: subir, apagar } => {
+            hablar(regs, buzon, que, if encender { subir } else { apagar }, mascara as u32).map(drop)
+        }
+        Funciones::Mitades { encender: subir, apagar } => {
+            let [baja, alta] = if encender { subir } else { apagar };
+            hablar(regs, buzon, que, baja, mascara as u32)?;
+            hablar(regs, buzon, que, alta, (mascara >> 32) as u32).map(drop)
+        }
+    }
+}
 
 /// Quién lleva el ventilador donde hay esa función: el procesador de energía
 /// (automático) o los registros del bloque térmico.
-pub(super) fn gobierno_del_ventilador(regs: &dyn Registros, buzon: Buzon, funcion: u8, procesador: bool) -> R<()> {
-    let mascara = 1u64 << funcion;
-    let [baja, alta] = if procesador { ENCENDER_FUNCION } else { APAGAR_FUNCION };
-    hablar(regs, buzon, "ventilador del procesador de energía", baja, mascara as u32)?;
-    hablar(regs, buzon, "ventilador del procesador de energía", alta, (mascara >> 32) as u32).map(drop)
+pub(super) fn gobierno_del_ventilador(
+    regs: &dyn Registros,
+    buzon: Buzon,
+    funciones: Funciones,
+    funcion: u8,
+    procesador: bool,
+) -> R<()> {
+    conmutar_funciones(regs, buzon, funciones, "ventilador del procesador de energía", 1u64 << funcion, procesador)
 }
 
 /// Cómo se gobierna el ventilador.
@@ -133,7 +152,9 @@ impl Tarjeta {
     /// esa función no hay nada que pasar.
     fn del_procesador(&self, regs: &dyn Registros, si: bool) -> R<()> {
         match (&self.smu, self.familia.mensajes.ventilador) {
-            (Some(s), Some(funcion)) => gobierno_del_ventilador(regs, s.buzon, funcion, si),
+            (Some(s), Some(funcion)) => {
+                gobierno_del_ventilador(regs, s.buzon, self.familia.mensajes.funciones, funcion, si)
+            }
             _ => Ok(()),
         }
     }
@@ -199,9 +220,13 @@ impl Tarjeta {
     }
 
     pub(super) fn video(&self) -> CorrienteVideo {
-        match (&self.smu, self.familia.mensajes.video) {
+        let m = self.familia.mensajes;
+        match (&self.smu, m.video) {
             (Some(s), Some((encender, apagar, argumento))) => {
                 CorrienteVideo::Buzon { buzon: s.buzon, encender, apagar, argumento }
+            }
+            (Some(s), None) if m.video_funciones != 0 => {
+                CorrienteVideo::Funciones { buzon: s.buzon, funciones: m.funciones, mascara: m.video_funciones }
             }
             _ => CorrienteVideo::Ninguna,
         }

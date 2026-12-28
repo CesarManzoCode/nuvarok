@@ -14,6 +14,17 @@ pub struct Frecuencias {
     pub maximo: u32,
 }
 
+/// Los mensajes para encender y apagar funciones sueltas del procesador de
+/// energía: la máscara entera en uno (Vega 10) o por mitades, baja y alta.
+#[derive(Clone, Copy)]
+pub enum Funciones {
+    Entera { encender: u32, apagar: u32 },
+    Mitades { encender: [u32; 2], apagar: [u32; 2] },
+}
+
+pub const FUNCIONES_ENTERAS: Funciones = Funciones::Entera { encender: 0x04, apagar: 0x05 };
+pub const FUNCIONES_POR_MITADES: Funciones = Funciones::Mitades { encender: [0x08, 0x09], apagar: [0x0a, 0x0b] };
+
 /// Los mensajes de una generación. `None`: esa generación no lo tiene.
 pub struct Mensajes {
     pub alta: u32,
@@ -35,6 +46,9 @@ pub struct Mensajes {
     pub video: Option<(u32, u32, u32)>,
     /// Encender y apagar el JPEG.
     pub jpeg: Option<(u32, u32)>,
+    pub funciones: Funciones,
+    /// Donde el video se enciende con funciones (UVD y VCE): su máscara.
+    pub video_funciones: u64,
     /// La función del procesador que gobierna solo el ventilador.
     pub ventilador: Option<u8>,
 }
@@ -49,6 +63,9 @@ impl Mensajes {
         }
     }
 }
+
+/// Las funciones de los relojes de UVD y de VCE, en todas las Vega.
+const UVD_Y_VCE: u64 = 1 << 4 | 1 << 5;
 
 /// Máscaras de carga desde Vega 12: por defecto 0, 3D 1, ahorro 2.
 const CARGAS: [u32; 3] = [1 << 2, 1 << 0, 1 << 1];
@@ -68,7 +85,9 @@ const VEGA10: Mensajes = Mensajes {
     descargar: 0x4b,
     video: None,
     jpeg: None,
-    ventilador: None,
+    funciones: FUNCIONES_ENTERAS,
+    video_funciones: UVD_Y_VCE,
+    ventilador: Some(25),
 };
 
 const VEGA12: Mensajes = Mensajes {
@@ -86,7 +105,9 @@ const VEGA12: Mensajes = Mensajes {
     descargar: 0x40,
     video: None,
     jpeg: None,
-    ventilador: None,
+    funciones: FUNCIONES_POR_MITADES,
+    video_funciones: UVD_Y_VCE,
+    ventilador: Some(24),
 };
 
 const VEGA20: Mensajes = Mensajes { salir_baco: Some(0x58), ..VEGA12 };
@@ -107,6 +128,8 @@ const NAVI1: Mensajes = Mensajes {
     descargar: 0x32,
     video: Some((0x2b, 0x2c, 1)),
     jpeg: Some((0x2d, 0x2e)),
+    funciones: FUNCIONES_POR_MITADES,
+    video_funciones: 0,
     ventilador: Some(32),
 };
 
@@ -126,6 +149,8 @@ const MODERNOS: Mensajes = Mensajes {
     descargar: 0x2e,
     video: Some((0x2a, 0x2b, 0)),
     jpeg: Some((0x2c, 0x2d)),
+    funciones: FUNCIONES_POR_MITADES,
+    video_funciones: 0,
     ventilador: Some(30),
 };
 

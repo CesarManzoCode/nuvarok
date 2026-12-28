@@ -1,6 +1,8 @@
 //! Encender y apagar el motor de video, o su parte JPEG, por el procesador de
 //! energía. Vienen apagados: sin el mensaje sus registros no contestan.
 
+use super::familias::Funciones;
+use super::tarjeta::conmutar_funciones;
 use crate::gpu::registros::Reg;
 use crate::interfaz::{R, Registros};
 use crate::smu::v12::{Mensaje, hablar, mandar};
@@ -12,6 +14,8 @@ pub enum CorrienteVideo {
     /// El JPEG de esas mismas integradas.
     JpegV12,
     Buzon { buzon: (Reg, Reg, Reg), encender: u32, apagar: u32, argumento: u32 },
+    /// En Vega, los relojes de UVD y VCE son funciones que se encienden.
+    Funciones { buzon: (Reg, Reg, Reg), funciones: Funciones, mascara: u64 },
     /// Ese procesador de energía no lo gobierna desde aquí: queda como lo dejó
     /// el firmware.
     Ninguna,
@@ -28,6 +32,9 @@ impl CorrienteVideo {
                 } else {
                     hablar(regs, buzon, "apagar el video", apagar, 0).map(drop)
                 }
+            }
+            CorrienteVideo::Funciones { buzon, funciones, mascara } => {
+                conmutar_funciones(regs, buzon, funciones, "relojes del video", mascara, encender)
             }
             CorrienteVideo::Ninguna => Ok(()),
         }
