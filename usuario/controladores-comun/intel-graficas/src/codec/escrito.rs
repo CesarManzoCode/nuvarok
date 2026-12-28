@@ -46,9 +46,25 @@ impl Escrito {
     /// `rbsp_trailing_bits`.
     pub fn cerrar(&mut self) {
         self.u(1, 1);
+        self.alinear();
+    }
+
+    /// Ceros hasta el siguiente byte.
+    pub fn alinear(&mut self) {
         while self.bits % 8 != 0 {
             self.u(0, 1);
         }
+    }
+
+    /// Añade otro escrito; este ha de acabar en un byte entero.
+    pub fn seguir(&mut self, otro: &Escrito) {
+        self.bytes.extend_from_slice(&otro.bytes);
+        self.bits += otro.bits;
+    }
+
+    /// Los bytes escritos.
+    pub fn largo(&self) -> usize {
+        self.bytes.len()
     }
 
     /// Los bits que lleva la última palabra, de 1 a 32.

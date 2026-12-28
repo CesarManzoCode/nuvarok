@@ -13,7 +13,7 @@ use super::superficie::Forma;
 use crate::memoria::Bufer;
 
 const MI_STORE_REGISTER_MEM: u32 = 0x24 << 23 | 2;
-const MI_FLUSH_DW: u32 = 0x26 << 23;
+pub(crate) const MI_FLUSH_DW: u32 = 0x26 << 23;
 /// Vacía la caché de la tubería de video.
 const INVALIDAR_VIDEO: u32 = 1 << 7;
 
@@ -38,6 +38,10 @@ pub(crate) const MFX_HECHO: u32 = 1 << 17 | 1 << 4 | 1 << 3 | 1 << 1;
 
 /// Lo mismo tras HCP: MFX y VDEnc hechos, VDEnc y HCP vaciados.
 pub(crate) const HCP_VACIADO: u32 = 1 << 17 | 1 << 16 | 1 << 4 | 1 << 3 | 1 << 1;
+
+/// Tras AVP: VDEnc hecho y vaciado, y el intérprete libre; luego, solo este.
+pub(crate) const VDENC_VACIADO: u32 = 1 << 17 | 1 << 4 | 1 << 1;
+pub(crate) const INTERPRETE_LIBRE: u32 = 1 << 4;
 
 /// En `VDENC_PIPE_BUF_ADDR_STATE`, dónde va el histograma de los pesos dentro
 /// de las estadísticas, y el sitio.
@@ -69,8 +73,12 @@ pub(crate) const fn largo_de_modo(version: u32) -> usize {
 /// Sin pesos: cada referencia vale uno.
 pub(crate) fn pesos_neutros(l: &mut Lote, version: u32) {
     let o = l.orden(WEIGHTSOFFSETS_STATE, if version < DG2 { 3 } else { 7 });
-    o[1] = 1 << 16 | 1;
-    o[2] = 1 << 16 | 1;
+    o[1..3].fill(1 << 16 | 1);
+}
+
+/// Lo mismo en AV1, que tiene además los de la crominancia.
+pub(crate) fn pesos_neutros_av1(l: &mut Lote) {
+    l.orden(WEIGHTSOFFSETS_STATE, 7)[1..].fill(1 << 16 | 1);
 }
 
 /// `VDENC_WALKER_STATE` (DG2 y posteriores), en bloques: dónde empieza la

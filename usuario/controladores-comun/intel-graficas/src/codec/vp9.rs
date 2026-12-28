@@ -69,6 +69,22 @@ pub(crate) struct Vp9 {
     filas: [Option<Bufer>; 8],
 }
 
+/// El menor índice de cuantizador de VP9 y AV1 cuyo paso llega al del
+/// cuantizador `qp` de H.264, que se dobla cada 6 puntos. Los dos últimos no se
+/// usan: el controlador de Intel no los calcula bien en AV1.
+pub(super) fn indice_de(qp: u32) -> u32 {
+    // El paso de H.264 en las unidades de la tabla, un octavo, por dos.
+    const PASOS: [u32; 6] = [10, 11, 13, 14, 16, 18];
+    let paso = PASOS[(qp % 6) as usize] << (qp / 6).min(9);
+    AC_8[..254].iter().position(|&ac| 2 * u32::from(ac) >= paso).unwrap_or(253) as u32
+}
+
+/// El paso de la continua de un índice.
+pub(super) fn paso_de_continua(indice: u32, diez_bits: bool) -> u32 {
+    let tabla = if diez_bits { &DC_10 } else { &DC_8 };
+    u32::from(tabla[indice.min(255) as usize])
+}
+
 fn contexto_nuevo() -> [u8; PROBABILIDADES] {
     let mut c = [0; PROBABILIDADES];
     for (d, &o) in c.iter_mut().zip(&CONTEXTO) {
