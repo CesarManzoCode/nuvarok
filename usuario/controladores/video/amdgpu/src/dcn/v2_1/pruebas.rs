@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::registros::*;
-use super::{calculo, medir_reloj, salida, Cuadro, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva, PLAZO_CUADRO_US};
+use super::{calculo, medir_reloj, salida, Colores, Cuadro, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva, PLAZO_CUADRO_US};
 use crate::atom::Atom;
 use pantalla::edid::Edid;
 use crate::interfaz::{Bufer, Clase, FormatoPixel, MemoriaVideo, Modo, Registros, Superficie, R};
@@ -95,14 +95,15 @@ impl Banco<'_> {
             ancho: 256,
             alto: 128,
             alfa: 255,
+            recta: false,
         };
         let mut sumas = Vec::new();
         for (x, ancho, alto, alfa) in [(100, 256, 128, 255), (300, 256, 128, 255), (100, 500, 250, 255), (100, 160, 80, 255), (-90, 256, 128, 128)] {
             plano = Plano { x, ancho, alto, alfa, ..plano };
-            m.plano(self.regs, s, Some(&plano))?;
+            m.plano(self.regs, s, 0, Some(&plano))?;
             sumas.push(self.suma(m, s)?);
         }
-        m.plano(self.regs, s, None)?;
+        m.plano(self.regs, s, 0, None)?;
         let despues = self.suma(m, s)?;
         for (i, a) in sumas.iter().enumerate() {
             Self::distintas("segundo plano contra solo fondo", *a, antes)?;
@@ -163,7 +164,7 @@ impl Banco<'_> {
         let edid = Edid::leer(&m.leer_edid(self.regs, s.conector)?)?;
         // Un modo que nadie declara se rechaza sin tocar la pantalla.
         let raro = Modo { reloj_khz: original.reloj_khz + 1_230, ..original };
-        if m.fijar_modo(self.regs, atom, s.conector, &raro, &fondo.s, Some(&edid)).is_ok() {
+        if m.fijar_modo(self.regs, atom, s.conector, &raro, &fondo.s, Some(&edid), &Colores::default()).is_ok() {
             return Err(falla!("aceptó un modo que el monitor no declara: {:?}", raro));
         }
         if m.modo_de(s)? != original {
@@ -178,7 +179,7 @@ impl Banco<'_> {
                 continue;
             }
             probados.push(modo);
-            let nueva = m.fijar_modo(self.regs, atom, s.conector, &modo, &fondo.s, Some(&edid))?;
+            let nueva = m.fijar_modo(self.regs, atom, s.conector, &modo, &fondo.s, Some(&edid), &Colores::default())?;
             let medido = medir_reloj(Puerto::nuevo(self.regs), nueva.otg, modo.h_total, modo.v_total)?;
             if medido.abs_diff(modo.reloj_khz) > modo.reloj_khz / 200 {
                 return Err(falla!("{}x{}: se pidieron {} kHz y salen {}", modo.ancho, modo.alto, modo.reloj_khz, medido));

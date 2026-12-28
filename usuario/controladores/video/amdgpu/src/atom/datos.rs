@@ -386,9 +386,10 @@ impl Atom {
         let t = self.tabla_datos(indice::PANTALLA)?;
         let (formato, contenido) = (t.formato, t.contenido);
         let i = tabla_minima(t, "de pantalla", 4, 52)?;
-        if !(2..=3).contains(&contenido) {
+        // De la 4.1 a la 4.5 lo que se lee aquí está en el mismo lugar.
+        if !(1..=5).contains(&contenido) {
             return Err(Falla::nueva(alloc::format!(
-                "BIOS de video: la tabla de pantalla es de la revisión 4.{}; se conocen la 4.2 y la 4.3",
+                "BIOS de video: la tabla de pantalla es de la revisión 4.{}; se conocen de la 4.1 a la 4.5",
                 contenido
             )));
         }

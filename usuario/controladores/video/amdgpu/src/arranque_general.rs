@@ -121,9 +121,10 @@ pub fn arrancar(
         },
     )?;
     let con_pantalla = vista.is_some();
-    let con_cursor = vista.as_ref().is_some_and(Vista::con_cursor);
     if let Some(vista) = vista {
-        regs.poner_vista(vista);
+        // Las tarjetas que no lo dicen llevan uno de 100 MHz.
+        let cristal_khz = atom.pantalla().map(|i| i.referencia_pantalla_khz).ok().filter(|&k| k != 0).unwrap_or(100_000);
+        regs.poner_vista(vista, cristal_khz);
     }
     let regs = Rc::new(regs);
 
@@ -143,17 +144,25 @@ pub fn arrancar(
     let pantalla = if con_pantalla {
         etapas.anotar(
             "pantalla",
-            Pantalla::tomar_del_firmware(&*regs, &mut atom, con_cursor).and_then(|p| match (p.estado_actual(), p.modo_actual()) {
-                (Some((m, s)), _) => {
-                    let detalle = format!("el firmware muestra {}×{} desde {:#x}; se usa ese modo", m.ancho, m.alto, s.direccion);
-                    Ok((Some(p), detalle))
+            Pantalla::tomar_general(&*regs, &mut atom).and_then(|(p, motivo)| {
+                let como = match motivo {
+                    Some(f) => format!("; solo con la señal del firmware: {}", f),
+                    None => String::new(),
+                };
+                match (p.estado_actual(), p.modo_actual()) {
+                    (Some((m, s)), _) => {
+                        let detalle = format!("el firmware muestra {}×{} desde {:#x}{}", m.ancho, m.alto, s.direccion, como);
+                        Ok((Some(p), detalle))
+                    }
+                    (None, _) if !p.solo_firmware() => {
+                        Ok((Some(p), String::from("el firmware no dejó ninguna imagen que se entienda; se puede encender")))
+                    }
+                    (None, None) => Ok((None, format!("ninguna salida encendida: se usa sin pantalla{}", como))),
+                    (None, Some(m)) => Err(Falla::nueva(format!(
+                        "el firmware muestra {}×{} con una imagen que no se sabe describir: se le deja{}",
+                        m.ancho, m.alto, como
+                    ))),
                 }
-                // Encender una salida pide poner un modo, que aquí no se puede.
-                (None, None) => Ok((None, String::from("ninguna salida encendida: se usa sin pantalla"))),
-                (None, Some(m)) => Err(Falla::nueva(format!(
-                    "el firmware muestra {}×{} con una imagen que no se sabe describir: se le deja",
-                    m.ancho, m.alto
-                ))),
             }),
         )?
     } else {

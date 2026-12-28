@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use super::registros::*;
+use super::{doce, uno};
 use crate::atom::TipoConector;
 use crate::interfaz::R;
 
@@ -31,19 +32,33 @@ pub struct Conexion {
     pub hdmi_6g: bool,
     /// Velocidad máxima de DP, en múltiplos de 270 MHz.
     pub dp_maxima: u8,
+    /// Las velocidades de 128b/132b que da el transmisor, con los bits con que
+    /// las dice un monitor: 1 son 10 Gb/s, 2 son 20 y 4 son 13,5.
+    pub altas: u8,
+    /// La velocidad de enlace HDMI 2.1 más alta que da; 0, ninguna.
+    pub frl: u8,
 }
 
 impl Conexion {
     pub fn es_dp(&self) -> bool {
-        matches!(self.tipo, TipoConector::DisplayPort | TipoConector::Edp)
+        matches!(self.tipo, TipoConector::DisplayPort | TipoConector::Edp | TipoConector::UsbC)
     }
 
     fn par(&self) -> R<usize> {
         self.linea.ok_or_else(|| falla!("el conector {:?} no tiene línea de datos con el monitor", self.tipo))
     }
 
-    /// Hay algo enchufado. Sin pin de presencia se supone que sí.
+    pub fn es_panel(&self) -> bool {
+        self.tipo == TipoConector::Edp
+    }
+
+    /// Hay algo enchufado. Un panel está siempre, aunque sin energía no conteste.
     pub fn presente(&self, p: Puerto) -> bool {
+        self.es_panel() || self.responde(p)
+    }
+
+    /// El pin de presencia está arriba; sin pin se supone que sí.
+    pub fn responde(&self, p: Puerto) -> bool {
         let Some(i) = self.presencia else { return true };
         let control = inst(HPD_CONTROL, PASO_HPD, i);
         if p.l(control) & 1 << 28 == 0 {
@@ -51,6 +66,38 @@ impl Conexion {
             p.pausa(20_000);
         }
         p.l(inst(HPD_ESTADO, PASO_HPD, i)) & HPD_PRESENTE != 0
+    }
+
+    /// Pide (o deja de pedir) que la gráfica avise cuando algo se enchufa, se
+    /// quita o llama.
+    pub fn avisar(&self, p: Puerto, si: bool) {
+        let Some(i) = self.presencia else { return };
+        let r = inst(HPD_AVISO, PASO_HPD, i);
+        if !si {
+            p.c(r, 1 << 16 | 1 << 24, 0);
+            return;
+        }
+        // Enciende el pin, si no lo estaba.
+        self.responde(p);
+        self.esperar_lo_contrario(p, i);
+        p.c(r, 1 << 16 | 1 << 24, 1 << 16 | 1 << 24);
+    }
+
+    /// Da por recibidos los avisos y deja puesto el del cambio contrario.
+    fn esperar_lo_contrario(&self, p: Puerto, i: usize) {
+        let hay = p.l(inst(HPD_ESTADO, PASO_HPD, i)) & 1 << 4 != 0;
+        p.c(inst(HPD_AVISO, PASO_HPD, i), 1 | 1 << 8 | 1 << 20, 1 | u32::from(!hay) << 8 | 1 << 20);
+    }
+
+    /// Si avisó de que cambió la presencia, y si el monitor llamó.
+    pub fn atender(&self, p: Puerto) -> (bool, bool) {
+        let Some(i) = self.presencia else { return (false, false) };
+        let v = p.l(inst(HPD_ESTADO, PASO_HPD, i));
+        let (cambio, llamada) = (v & 1 != 0, v & 1 << 8 != 0);
+        if cambio || llamada {
+            self.esperar_lo_contrario(p, i);
+        }
+        (cambio, llamada)
     }
 
     /// Pone los pines del par a hablar I2C o AUX.
@@ -82,7 +129,7 @@ impl Conexion {
 
     /// Hasta 3 escrituras seguidas de una lectura opcional, por I2C, en una
     /// sola transacción (sin soltar el bus entre medio).
-    fn i2c(&self, p: Puerto, escrituras: &[(u8, &[u8])], lectura: Option<(u8, &mut [u8])>) -> R<()> {
+    pub fn i2c(&self, p: Puerto, escrituras: &[(u8, &[u8])], lectura: Option<(u8, &mut [u8])>) -> R<()> {
         let n = self.pines(p, true)?;
         p.c(I2C_CONTROL, 1 << 1, 0);
         let linea = inst(I2C_LINEA, PASO_I2C_LINEA, n);
@@ -167,24 +214,13 @@ impl Conexion {
     /// monitor; 0/1 (y 4/5 sin soltar) I2C por AUX. Reintenta lo que la norma
     /// manda reintentar; devuelve lo leído.
     fn aux(&self, p: Puerto, orden: u8, dir: u32, escribe: &[u8], leer: usize) -> R<Vec<u8>> {
-        let n = self.pines(p, false)?;
-        let a = |r| inst(r, PASO_AUX, n);
-        let arbitro = a(AUX_ARBITRO);
         let mut ultimo = falla!("AUX sin intentos");
         // La norma pide al menos 7 intentos ante espera o silencio.
+        let n = self.pines(p, false)?;
         for _ in 0..16 {
-            if p.l(a(AUX_CONTROL)) & 1 == 0 {
-                p.c(a(AUX_CONTROL), 1 | 1 << 4, 1 | 1 << 4);
-                p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 1 << 5, 1_000)?;
-                p.c(a(AUX_CONTROL), 1 << 4, 0);
-                p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 0, 1_000)?;
-                p.e(a(AUX_TX), 0x21c7a);
-                p.e(a(AUX_RX), 0x103d_1110);
-            }
-            p.c(arbitro, 1 << 16, 1 << 16);
-            p.espera("tomar el canal AUX", arbitro, 3 << 2, 1 << 2, 10_000)?;
+            Self::tomar_aux(p, n)?;
             let r = Self::aux_una(p, n, orden, dir, escribe, leer);
-            p.c(arbitro, 1 << 17, 1 << 17);
+            p.c(inst(AUX_ARBITRO, PASO_AUX, n), 1 << 17, 1 << 17);
             match r {
                 Ok((0, bytes)) => return Ok(bytes),
                 // 1 y 4: el monitor dice que no.
@@ -197,6 +233,52 @@ impl Conexion {
             p.pausa(500);
         }
         Err(ultimo)
+    }
+
+    /// Despierta el canal AUX `n`, si dormía, y lo toma.
+    fn tomar_aux(p: Puerto, n: usize) -> R<()> {
+        let a = |r| inst(r, PASO_AUX, n);
+        if p.l(a(AUX_CONTROL)) & 1 == 0 {
+            p.c(a(AUX_CONTROL), 1 | 1 << 4, 1 | 1 << 4);
+            p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 1 << 5, 1_000)?;
+            p.c(a(AUX_CONTROL), 1 << 4, 0);
+            p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 0, 1_000)?;
+            if uno::es(p) || doce::es(p) {
+                // Sus tiempos los deja el BIOS de video; solo la ventana de
+                // recepción, que ahí es la más ancha con 0.
+                p.c(a(AUX_RX), 7 << 8, 0);
+            } else {
+                p.e(a(AUX_TX), 0x21c7a);
+                p.e(a(AUX_RX), 0x103d_1110);
+            }
+        }
+        let arbitro = a(AUX_ARBITRO);
+        p.c(arbitro, 1 << 16, 1 << 16);
+        p.espera("tomar el canal AUX", arbitro, 3 << 2, 1 << 2, 10_000).map(drop)
+    }
+
+    /// Una transacción sin reintentar: la respuesta de 4 bits y lo leído.
+    pub fn aux_sola(&self, p: Puerto, orden: u8, dir: u32, escribe: &[u8], leer: usize) -> R<(u8, Vec<u8>)> {
+        let n = self.pines(p, false)?;
+        Self::tomar_aux(p, n)?;
+        let r = Self::aux_una(p, n, orden, dir, escribe, leer);
+        p.c(inst(AUX_ARBITRO, PASO_AUX, n), 1 << 17, 1 << 17);
+        r
+    }
+
+    /// Cuántos pares le tocan a DisplayPort en un USB-C, o por qué ninguno.
+    pub fn pares_usb_c(&self, p: Puerto) -> R<u8> {
+        // Desde la 3.1.2 solo lo sabe el firmware de la pantalla: si el monitor
+        // contesta por AUX hay modo alterno, y los pares los dice el entrenamiento.
+        // En la 1.0 y en DCE 12 tampoco se ve desde aquí.
+        if self.tipo != TipoConector::UsbC || p.g.desde((3, 1, 2)) || uno::es(p) || doce::es(p) {
+            return Ok(4);
+        }
+        let v = p.l(inst(FISICO_CONTROL6, PASO_FISICO, self.fisico));
+        if v & FISICO_USBC_SIN_DP != 0 {
+            return Err(falla!("el puerto USB-C no está en modo DisplayPort: {:#x}", v));
+        }
+        Ok(if v & FISICO_USBC_CUATRO != 0 { 4 } else { 2 })
     }
 
     fn aux_una(p: Puerto, n: usize, orden: u8, dir: u32, escribe: &[u8], leer: usize) -> R<(u8, Vec<u8>)> {
@@ -342,6 +424,15 @@ impl Conexion {
         self.i2c(p, &[(SCDC, &[2, 1])], None)?;
         self.i2c(p, &[(SCDC, &[0x20, if rapido { 3 } else { 0 }])], None)?;
         Ok(true)
+    }
+
+    /// Lee registros de control del monitor desde `reg`.
+    pub fn control_leer(&self, p: Puerto, reg: u8, hacia: &mut [u8]) -> R<()> {
+        self.i2c(p, &[(SCDC, &[reg])], Some((SCDC, hacia)))
+    }
+
+    pub fn control_escribir(&self, p: Puerto, reg: u8, valor: u8) -> R<()> {
+        self.i2c(p, &[(SCDC, &[reg, valor])], None)
     }
 
     /// El monitor confirma que entiende la señal aleatorizada.

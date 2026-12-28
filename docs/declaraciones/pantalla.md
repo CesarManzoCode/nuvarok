@@ -28,6 +28,8 @@ registros: el módulo pone tres piezas y la biblioteca hace el resto. Investigac
 | `mst` | recorrer concentradores, EDID remoto, reparto de ranuras | su tabla de ranuras y el ACT |
 
 - Todo lo que contesta un monitor se comprueba: un dato imposible es un `Fallo`.
+- El EDID dice entre qué frecuencias se mueve un monitor HDMI: `Cta::freesync` (bloque de AMD) y `HdmiForum::vrr` (HDMI 2.1).
+- `dsc::{MODELO, FACTOR_DE_BORDE, DESVIO_OBJETIVO}` son públicas: el módulo que programa un compresor las escribe en él.
 - `enlace::entrenar` prueba los enlaces que alcanzan y, si ninguno anda, dice cómo terminó
   cada uno y deja el transmisor apagado.
 - El orden para encender un monitor por MST está al principio de `mst.rs`.
@@ -44,7 +46,8 @@ Las esperas y los reintentos de AUX son los que hacen andar a monitores lentos.
 ### Lo que falta
 - La Cezanne sigue con su propio AUX y su propio encendido (`dcn/v2_1`): esta parte no se ha
   probado con ningún monitor, ni compilado.
-- Enlaces de 128b/132b (UHBR), repetidores en el cable (LTTPR), HDCP y HDMI 2.1 (FRL).
+- Enlaces de 128b/132b (UHBR), repetidores en el cable (LTTPR), HDCP y HDMI 2.1 (FRL). Los de AMD, en
+  [video-pantalla](video-pantalla.md), son propios de ese módulo.
 
 ## Pruebas
 `edid::probar`. `canal_aux`, `enlace`, `dsc`, `mst` y `panel` no tienen.

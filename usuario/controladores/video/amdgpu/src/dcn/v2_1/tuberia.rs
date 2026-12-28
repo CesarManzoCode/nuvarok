@@ -4,7 +4,9 @@
 use alloc::vec::Vec;
 
 use super::calculo::{self, Cuadro, Encaje, Marcas, Relojes, Sincronia, Tiempos, UNO};
+use super::flujo;
 use super::registros::*;
+use super::{doce, uno};
 use crate::interfaz::{FormatoPixel, Superficie, R};
 
 /// Un plano pedido: qué parte de qué superficie y dónde se ve.
@@ -18,12 +20,14 @@ pub struct Plano {
     pub alto: u32,
     /// Opacidad de todo el plano: 255 lo deja como es.
     pub alfa: u8,
+    /// Su color no viene multiplicado por el alfa de cada píxel.
+    pub recta: bool,
 }
 
 impl Plano {
     /// La superficie entera a pantalla completa.
     pub fn completo(s: &Superficie, ancho: u32, alto: u32) -> Plano {
-        Plano { superficie: *s, origen: Cuadro { x: 0, y: 0, ancho: s.ancho, alto: s.alto }, x: 0, y: 0, ancho, alto, alfa: 255 }
+        Plano { superficie: *s, origen: Cuadro { x: 0, y: 0, ancho: s.ancho, alto: s.alto }, x: 0, y: 0, ancho, alto, alfa: 255, recta: false }
     }
 }
 
@@ -41,9 +45,12 @@ pub struct Destino<'a> {
 
 /// La superficie cabe en la memoria de video y el lector la puede leer.
 pub fn revisar_superficie(p: Puerto, s: &Superficie) -> R<()> {
-    // En unidades de 16 MiB; el tope incluye su última unidad.
-    let base = u64::from(p.l(FB_BASE) & 0xff_ffff) << 24;
-    let tope = (u64::from(p.l(FB_TOPE) & 0xff_ffff) + 1) << 24;
+    // En unidades de 16 MiB; el tope incluye su última unidad. La DCE 12 no
+    // los tiene: ahí cuenta lo que cabe en su registro de dirección.
+    let (base, tope) = match doce::es(p) {
+        true => (0, 1 << 40),
+        false => (u64::from(p.l(FB_BASE) & 0xff_ffff) << 24, (u64::from(p.l(FB_TOPE) & 0xff_ffff) + 1) << 24),
+    };
     let largo = u64::from(s.paso) * u64::from(s.alto);
     let cabe = s.direccion >= base && s.direccion.checked_add(largo).is_some_and(|f| f <= tope);
     let forma = s.ancho > 0 && s.alto > 0 && s.paso % 256 == 0 && s.paso / 4 >= s.ancho && s.paso / 4 <= 0x4000 && s.direccion % 256 == 0;
@@ -56,12 +63,77 @@ pub fn revisar_superficie(p: Puerto, s: &Superficie) -> R<()> {
     Ok(())
 }
 
-/// Da energía y reloj a la tubería `i`. Lo que comparte con las demás
-/// (apertura de memoria, disposición) se toma de `modelo`, la que el firmware
-/// dejó andando.
-pub fn energizar(p: Puerto, i: usize, modelo: Option<usize>) -> R<()> {
+/// Lo que todas las tuberías comparten: apertura de memoria, disposición y
+/// forma de pedir.
+#[derive(Clone, Copy, Debug)]
+pub struct Compartido {
+    /// La tubería de la que se copió, que ya lo tiene.
+    de: Option<usize>,
+    registros: [(u32, u32); 5],
+    /// La apertura en la DCN 1.0, que la guarda en otros registros.
+    apertura: Option<uno::Apertura>,
+    pedir: u32,
+}
+
+const COMPARTIDOS: [u32; 5] = [HUBP_DISPOSICION, HUBP_APERTURA_BAJA, HUBP_APERTURA_ALTA, HUBP_TLB, HUBP_VMID];
+
+impl Compartido {
+    /// De la tubería `i`, que el firmware dejó andando.
+    pub fn tomar(p: Puerto, i: usize) -> Compartido {
+        Compartido {
+            de: Some(i),
+            registros: COMPARTIDOS.map(|r| (r, p.l(inst(r, PASO_HUBP, i)))),
+            apertura: uno::es(p).then(|| uno::Apertura::tomar(p, i)),
+            pedir: p.l(inst(HUBP_CONTROL, PASO_HUBP, i)) & 7 << 13,
+        }
+    }
+
+    /// Sin ninguna andando: la memoria de video entera, sin traducir.
+    pub fn propio(p: Puerto) -> Compartido {
+        // La apertura va en unidades de 256 KiB; la memoria de video, de 16 MiB.
+        let baja = (p.l(FB_BASE) & 0xff_ffff) << 6;
+        let alta = (p.l(FB_TOPE) & 0xff_ffff) << 6 | 0x3f;
+        let valores = [0, baja, alta, 1 | 3 << 3, 0];
+        Compartido {
+            de: None,
+            registros: core::array::from_fn(|k| (COMPARTIDOS[k], valores[k])),
+            apertura: uno::es(p).then(|| uno::Apertura::propia(p.l(FB_BASE) & 0xff_ffff, p.l(FB_TOPE) & 0xff_ffff)),
+            pedir: 0,
+        }
+    }
+
+    /// Ninguna tubería lo conserva: se perdió la energía.
+    pub fn olvidar(&mut self) {
+        self.de = None;
+    }
+}
+
+/// Da energía y reloj a la tubería `i`. Lo que comparte con las demás se toma
+/// de `modelo`.
+pub fn energizar(p: Puerto, i: usize, modelo: Option<&Compartido>) -> R<()> {
+    if doce::es(p) {
+        return doce::energizar(p, i);
+    }
     let permiso = p.l(PETICION_IP);
-    for dominio in [2 * i, 2 * i + 1] {
+    // Desde la 3.1 hay uno por tubería; antes, dos.
+    let uno = p.g.propio(|x| x.dominio).filter(|_| p.g.desde((3, 1, 2)));
+    if let Some(dominio) = uno {
+        if p.lx(dominio, 1, i) >> 30 != 0 {
+            p.c(PETICION_IP, 1, 1);
+            p.cx(dominio, 0, i, 1 << 8, 0);
+            let r = p.esperax("encender una tubería", dominio, 1, i, 3 << 30, 0, 1_000);
+            p.e(PETICION_IP, permiso);
+            r?;
+        }
+        // La memoria intermedia se reparte: con pedidos sin tope una sola
+        // tubería la tomaría toda.
+        if let Some(control) = p.g.control_de_tuberia() {
+            p.cx(control, 0, i, 1 << 10, 0);
+        }
+        flujo::repartir_intermedia(p, i)?;
+    }
+    let pares = if uno.is_some() { 0..0 } else { 2 * i..2 * i + 2 };
+    for dominio in pares {
         let estado = inst(DOMINIO_ESTADO, 2, dominio);
         if p.l(estado) >> 30 != 0 {
             p.c(PETICION_IP, 1, 1);
@@ -74,20 +146,53 @@ pub fn energizar(p: Puerto, i: usize, modelo: Option<usize>) -> R<()> {
     let h = |r| inst(r, PASO_HUBP, i);
     p.c(h(HUBP_RELOJ), 1, 1);
     p.c(inst(DPP_CONTROL, PASO_DPP, i), 1 << 4, 1 << 4);
-    p.e(h(HUBP_AJUSTE_DB), 1 << 8);
-    p.e(h(HUBP_AJUSTE), 1 << 26);
-    if let Some(m) = modelo.filter(|&m| m != i) {
-        for r in [HUBP_DISPOSICION, HUBP_APERTURA_BAJA, HUBP_APERTURA_ALTA, HUBP_TLB, HUBP_VMID] {
-            p.e(h(r), p.l(inst(r, PASO_HUBP, m)));
+    if uno::es(p) {
+        uno::reloj_entero(p, i);
+    } else {
+        p.e(h(HUBP_AJUSTE_DB), 1 << 8);
+        p.e(h(HUBP_AJUSTE), 1 << 26);
+    }
+    if let Some(m) = modelo.filter(|m| m.de != Some(i)) {
+        for (r, v) in m.registros {
+            p.e(h(r), v);
         }
-        let modo_ttu = p.l(inst(HUBP_CONTROL, PASO_HUBP, m));
-        p.c(h(HUBP_CONTROL), 7 << 13, modo_ttu);
+        if let Some(a) = &m.apertura {
+            a.poner(p, i);
+        }
+        p.c(h(HUBP_CONTROL), 7 << 13, m.pedir);
     }
     Ok(())
 }
 
+/// El último cambio de dirección todavía no entró.
+pub fn cambio_pendiente(p: Puerto, i: usize) -> bool {
+    if doce::es(p) {
+        return doce::cambio_pendiente(p, i);
+    }
+    p.l(inst(HUBP_CAMBIO, PASO_HUBP, i)) & CAMBIO_PENDIENTE != 0
+}
+
+/// Cambia solo los bytes de una línea a la siguiente.
+pub fn paso(p: Puerto, i: usize, bytes: u32) {
+    if doce::es(p) {
+        return doce::paso(p, i, bytes);
+    }
+    p.c(inst(HUBP_PASO, PASO_HUBP, i), 0x3fff, bytes / 4 - 1);
+}
+
+/// Si un plano ya encajado se puede leer a tiempo.
+pub fn revisar_plazos(p: Puerto, e: &Encaje, d: &Destino) -> R<()> {
+    if doce::es(p) {
+        return doce::revisar(p, e, d.tiempos);
+    }
+    calculo::plazos(e, d.tiempos, d.relojes, d.sincronia, d.marcas, d.cursor).map(drop)
+}
+
 /// Escribe la dirección: el cambio se toma con la escritura de la parte baja.
 pub fn direccion(p: Puerto, i: usize, dir: u64, inmediato: bool) {
+    if doce::es(p) {
+        return doce::direccion(p, i, dir, inmediato);
+    }
     let h = |r| inst(r, PASO_HUBP, i);
     p.c(h(HUBP_CAMBIO), CAMBIO_INMEDIATO, if inmediato { CAMBIO_INMEDIATO } else { 0 });
     p.e(h(HUBP_DIR_ALTA), (dir >> 32) as u32 & 0xffff);
@@ -104,6 +209,9 @@ fn formato(f: FormatoPixel) -> u32 {
 /// Programa toda la tubería `i` para `plano`, ya encajado. Con la salida
 /// bloqueada, para que entre entera en un solo cuadro.
 pub fn programar(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) -> R<()> {
+    if doce::es(p) {
+        return doce::programar(p, i, plano, e, d);
+    }
     let plazos = calculo::plazos(e, d.tiempos, d.relojes, d.sincronia, d.marcas, d.cursor)?;
     let s = &plano.superficie;
     let h = |r| inst(r, PASO_HUBP, i);
@@ -138,7 +246,9 @@ pub fn programar(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) ->
 
     direccion(p, i, s.direccion, false);
     let mut control = (d.otg as u32) << 4;
-    if d.sincronia.tras_sinc {
+    if uno::es(p) {
+        uno::tras_sincronia(p, i, d.sincronia, d.tiempos.h_total, d.tiempos.v_activo);
+    } else if d.sincronia.tras_sinc {
         control |= HUBP_VREADY_TRAS_SINC;
     }
     p.c(h(HUBP_CONTROL), HUBP_BORRAR | HUBP_APAGADO | 0xf << 4 | HUBP_VREADY_TRAS_SINC | HUBP_TTU_APAGADO | HUBP_AGOTADO_LIMPIAR, control);
@@ -164,6 +274,18 @@ fn programar_dpp(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) {
         p.e(g(r), 0);
     }
     p.e(g(COLOR_HDR), 0x1f000);
+    if p.g.desde((3, 0, 0)) {
+        // Lo que desde la 3.0 va entre el formato y el escalador, sin usar.
+        for r in [SIN_ALFA, ANTES_GAMA, CON_ALFA] {
+            p.ex(r, 0, i, 0);
+        }
+        let control = if p.g.version.0 == 4 { Sitio(2, 0xd67, PASO_DPP) } else { Sitio(2, 0xd20, PASO_DPP) };
+        p.ex(control, 0, i, 0);
+    }
+
+    if uno::es(p) {
+        uno::colores(p, i);
+    }
 
     p.e(g(ESC_AUTO), 0);
     p.e(g(ESC_CONTROL), 0);
@@ -217,6 +339,10 @@ pub fn cargar_filtro(p: Puerto, i: usize, tipo: u32, eje: &calculo::Eje) {
 
 /// Deja de leer memoria: borra la tubería y espera que terminen sus pedidos.
 pub fn vaciar(p: Puerto, i: usize) -> R<()> {
+    if doce::es(p) {
+        doce::vaciar(p, i);
+        return Ok(());
+    }
     let h = |r| inst(r, PASO_HUBP, i);
     if p.l(h(HUBP_RELOJ)) & 1 == 0 {
         return Ok(());
@@ -229,16 +355,20 @@ pub fn vaciar(p: Puerto, i: usize) -> R<()> {
 
 /// Quita el reloj a una tubería ya vaciada y fuera de la mezcla.
 pub fn apagar(p: Puerto, i: usize) {
+    if doce::es(p) {
+        // Devuelve su memoria cuando ya no corren sus tiempos (`doce::detener`).
+        return;
+    }
     p.c(inst(HUBP_CONTROL, PASO_HUBP, i), HUBP_APAGADO, HUBP_APAGADO);
     p.c(inst(HUBP_RELOJ, PASO_HUBP, i), 1, 0);
     p.c(inst(DPP_CONTROL, PASO_DPP, i), 1 << 4, 0);
 }
 
 /// Conecta a la salida `opp` las tuberías de `capas` (de abajo hacia arriba)
-/// con su opacidad y si traen alfa por píxel.
-pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool)]) {
+/// con su opacidad, si traen alfa por píxel y si su color viene sin multiplicar.
+pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool, bool)]) {
     let mut debajo = MPCC_NADIE;
-    for &(i, alfa, por_pixel) in capas {
+    for &(i, alfa, por_pixel, recta) in capas {
         let m = |r| inst(r, PASO_MPCC, i);
         let primera = debajo == MPCC_NADIE;
         // Alfa: 0 por píxel, 1 por píxel y global a la vez, 2 solo global.
@@ -251,7 +381,7 @@ pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool)]) {
         // Color ya multiplicado por su alfa solo si el alfa viene en el píxel.
         let control = if primera { 2 } else { 3 }
             | clase << 4
-            | u32::from(por_pixel && !primera) << 6
+            | u32::from(por_pixel && !primera && !recta) << 6
             | 4 << 8
             | opaco << 16
             | if clase == 1 { opaco << 24 } else { 0xff << 24 };
@@ -284,15 +414,20 @@ pub fn sacar(p: Puerto, i: usize) {
 /// Las tuberías que alimentan una salida, de abajo hacia arriba, según el aparato.
 pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
     let mut orden = Vec::new();
+    if doce::es(p) {
+        // Cada salida tiene la suya.
+        orden.extend(doce::lee(p, opp).then_some(opp));
+        return orden;
+    }
     let mut m = p.l(inst(MPC_SALIDA, PASO_MPC_SALIDA, opp)) & 0xf;
     // Cada mezclador se mira una vez: el firmware deja en `MPCC_ABAJO` un 0
     // que no usa, y seguirlo daría vueltas sobre la misma tubería.
-    for _ in 0..TUBERIAS {
-        if m as usize >= TUBERIAS {
+    for _ in 0..p.g.tuberias {
+        if m as usize >= p.g.tuberias {
             break;
         }
         let arriba = p.l(inst(MPCC_ARRIBA, PASO_MPCC, m as usize)) & 0xf;
-        if (arriba as usize) < TUBERIAS && !orden.contains(&(arriba as usize)) {
+        if (arriba as usize) < p.g.tuberias && !orden.contains(&(arriba as usize)) {
             orden.insert(0, arriba as usize);
         }
         if p.l(inst(MPCC_CONTROL, PASO_MPCC, m as usize)) & 3 != MPCC_MEZCLA {
@@ -305,6 +440,9 @@ pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
 
 /// Borra el aviso de «se quedó sin datos»: cuenta lo que pase desde aquí.
 pub fn olvidar_agotada(p: Puerto, i: usize) {
+    if doce::es(p) {
+        return doce::olvidar_agotada(p, i);
+    }
     let control = inst(HUBP_CONTROL, PASO_HUBP, i);
     p.c(control, HUBP_AGOTADO_LIMPIAR, HUBP_AGOTADO_LIMPIAR);
     p.c(control, HUBP_AGOTADO_LIMPIAR, 0);
@@ -312,11 +450,17 @@ pub fn olvidar_agotada(p: Puerto, i: usize) {
 
 /// Los bits de «se quedó sin datos» de una tubería.
 pub fn agotada(p: Puerto, i: usize) -> bool {
+    if doce::es(p) {
+        return doce::agotada(p, i);
+    }
     p.l(inst(HUBP_CONTROL, PASO_HUBP, i)) & HUBP_AGOTADO != 0
 }
 
 /// Lo que esa tubería está leyendo, si es una superficie lineal de las conocidas.
 pub fn superficie(p: Puerto, i: usize) -> Option<Superficie> {
+    if doce::es(p) {
+        return doce::superficie(p, i);
+    }
     let h = |r| p.l(inst(r, PASO_HUBP, i));
     let tamano = h(HUBP_VISTA_TAMANO);
     let formato = match h(HUBP_FORMATO) & 0x7f {

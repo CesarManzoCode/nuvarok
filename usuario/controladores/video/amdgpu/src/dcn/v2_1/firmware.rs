@@ -3,7 +3,6 @@
 //! leen las tuberías; los plazos, los relojes y la mezcla siguen siendo los
 //! del firmware, que valen porque la superficie tiene la misma forma.
 
-use super::foto::FotoTuberia;
 use super::registros::*;
 use super::tuberia::{self, Plano};
 use super::{ImagenCursor, MotorPantalla, SalidaActiva, iguales, salida};
@@ -24,30 +23,11 @@ impl MotorPantalla {
         let mut m = MotorPantalla::tomar(regs, atom)?;
         let p = Puerto::nuevo(regs);
         for c in &mut m.cabezas {
-            let Some(foto) = c.foto.as_mut() else { continue };
-            // La salida puede juntar dos mitades, cada una con sus tuberías.
-            let origen = p.l(inst(OPTC_ORIGEN, PASO_ODM, c.camino.otg));
-            match origen & 3 {
-                0 => {}
-                1 => {
-                    let otra = (origen >> 12 & 0xf) as usize;
-                    if otra >= TUBERIAS {
-                        return Err(falla!("la salida {} junta dos mitades y la segunda no se entiende: {:#x}", c.camino.otg, origen));
-                    }
-                    for i in tuberia::conectadas(p, otra) {
-                        if !foto.tuberias.iter().any(|t| t.cual == i) {
-                            foto.tuberias.push(FotoTuberia::tomar(p, i));
-                        }
-                    }
-                    c.base = None;
-                }
-                _ => return Err(falla!("la salida {} junta más de dos partes: {:#x}", c.camino.otg, origen)),
-            }
             if c.base.is_some() {
                 continue;
             }
-            let cuales: alloc::vec::Vec<usize> = foto.tuberias.iter().map(|t| t.cual).collect();
-            let s = repartida(p, &cuales).ok_or_else(|| {
+            let cuales = c.tuberias();
+            let s = c.vista.ok_or_else(|| {
                 falla!(
                     "la salida {} muestra por las tuberías {:?} algo que no es una superficie lineal de 32 bits: formato {:x?}, mosaico {:x?}",
                     c.camino.otg,
@@ -56,7 +36,7 @@ impl MotorPantalla {
                     cuales.iter().map(|&i| p.l(inst(HUBP_MOSAICO, PASO_HUBP, i))).collect::<alloc::vec::Vec<_>>()
                 )
             })?;
-            c.base = Some((cuales[0], Plano::completo(&s, c.camino.modo.ancho, c.camino.modo.alto)));
+            c.base = cuales.first().map(|&t| (t, Plano::completo(&s, c.camino.modo.ancho, c.camino.modo.alto)));
         }
         m.firmware = m.cabezas.clone();
         Ok(m)
@@ -112,7 +92,7 @@ impl MotorPantalla {
         }
         for &t in &cuales {
             if s.paso != antes.paso {
-                p.c(inst(HUBP_PASO, PASO_HUBP, t), 0x3fff, s.paso / 4 - 1);
+                tuberia::paso(p, t, s.paso);
             }
             tuberia::direccion(p, t, s.direccion, !en_vsync && cuales.len() == 1);
         }
@@ -130,7 +110,7 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let i = self.indice(activa)?;
         if let Some(k) = imagen {
-            k.revisar()?;
+            k.revisar(p)?;
             if k.ancho > LADO_CURSOR || k.alto > LADO_CURSOR {
                 return Err(falla!("no soportado: un puntero de {}x{} en esta generación; hasta {}", k.ancho, k.alto, LADO_CURSOR));
             }
@@ -162,7 +142,7 @@ impl MotorPantalla {
 
 /// La superficie que varias tuberías leen por partes: la misma dirección, paso
 /// y formato, y entre todas la cubren desde la esquina.
-fn repartida(p: Puerto, cuales: &[usize]) -> Option<Superficie> {
+pub(super) fn repartida(p: Puerto, cuales: &[usize]) -> Option<Superficie> {
     let h = |i: usize, r| p.l(inst(r, PASO_HUBP, i));
     let &primera = cuales.first()?;
     let comun = [HUBP_DIR_BAJA, HUBP_DIR_ALTA, HUBP_PASO, HUBP_FORMATO, HUBP_MOSAICO, HUBP_SUPERFICIE, HUBP_RETORNO];

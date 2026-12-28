@@ -45,6 +45,10 @@ el resto del manejador. Lo aprendido del formato está en
   las llamadas entre tablas, las esperas y la E/S indirecta. Los códigos de
   repetir, guardar y reponer registro no tienen formato conocido y son un
   error, no se saltan.
+- **Iniciar una tarjeta** (`iniciar_tarjeta`): la tabla de encendido, tras perder la energía.
+- **Transmisor:** con la revisión 1.7 dice además qué enlace de alta velocidad lo alimenta (`hpo`; las anteriores no lo
+  miran), y conoce la señal HDMI 2.1 (`ModoSenal::Frl`) y las acciones de luz del panel.
+- **Datos de pantalla** 4.1 a 4.5: relojes de referencia y si el BIOS puede poner los tiempos (`enciende_pantallas`).
 - **Nunca queda en un ciclo:** como máximo 4 000 000 de instrucciones, 5 s y
   16 tablas anidadas. El error trae las últimas 24 instrucciones con los
   registros que leyeron y escribieron (D-035).

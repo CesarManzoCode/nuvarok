@@ -14,13 +14,11 @@ use crate::gfx::v9::dibujo::{Forma, Grafica};
 use pantalla::edid::Edid;
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
 use crate::dcn::v2_1::firmware::LADO_CURSOR as LADO_FIRMWARE;
-use crate::dcn::v2_1::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
+use crate::dcn::v2_1::{Colores, Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Novedad, Plano, SalidaActiva};
 use crate::motor::motores::Motores;
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
-/// Lado máximo del puntero con el motor de pantalla entero.
-const LADO_ENTERO: u32 = 256;
 
 fn tipo(t: TipoAtom) -> TipoConector {
     match t {
@@ -35,27 +33,37 @@ fn tipo(t: TipoAtom) -> TipoConector {
     }
 }
 
-/// El motor de pantalla y si solo se usa la señal que dejó el firmware (todas
-/// las generaciones menos la DCN 2.1, que se maneja entera). Lo último dice si
-/// con esa señal se puede usar el puntero por hardware.
-pub struct Pantalla(MotorPantalla, bool, bool);
+/// El motor de pantalla y si solo se usa la señal que dejó el firmware (cuando
+/// el BIOS no trae las órdenes que se conocen o la pantalla no se deja tomar
+/// entera). Lo último es el lado máximo del puntero, si lo dibuja la gráfica.
+pub struct Pantalla(MotorPantalla, bool, Option<u32>);
 
 impl Pantalla {
     pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
-        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false, true))
+        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false, Some(MotorPantalla::cursor_maximo(regs))))
     }
 
-    /// Para las generaciones que se ven por `dcn::vista`; `cursor` dice si esa
-    /// vista sabe manejar el puntero.
-    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom, cursor: bool) -> R<Pantalla> {
+    /// Con la señal que dejó el firmware, sin poder cambiarla.
+    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
         let motor = MotorPantalla::tomar_del_firmware(regs, atom)?;
-        let cursor = cursor && motor.admite_cursor();
+        let cursor = motor.admite_cursor().then_some(LADO_FIRMWARE);
         Ok(Pantalla(motor, true, cursor))
+    }
+
+    /// Para las demás gráficas: con el motor entero si su BIOS lo permite; si
+    /// no, con la señal del firmware, y entonces dice por qué.
+    pub fn tomar_general(regs: &dyn Registros, atom: &mut Atom) -> R<(Pantalla, Option<Falla>)> {
+        // La DCE 12 no tiene otra forma de poner sus tiempos y su reloj.
+        let tiempos = regs.generacion().version.0 == 12;
+        match atom.enciende_pantallas(tiempos).and_then(|()| Pantalla::tomar(regs, atom)) {
+            Ok(p) => Ok((p, None)),
+            Err(motivo) => Ok((Pantalla::tomar_del_firmware(regs, atom)?, Some(motivo))),
+        }
     }
 
     /// Lado máximo del puntero, si lo dibuja la gráfica.
     pub fn lado_cursor(&self) -> Option<u32> {
-        self.2.then_some(if self.1 { LADO_FIRMWARE } else { LADO_ENTERO })
+        self.2
     }
 
     /// Solo se usa la señal del firmware: sin otros modos, planos, curva de
@@ -77,12 +85,33 @@ impl Pantalla {
         self.0
             .conectores(regs)
             .iter()
-            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: None, brillo: false })
+            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: c.rama.as_ref().map(|r| (r.0 as u32, r.1.clone())), brillo: !self.1 && c.tipo == TipoAtom::Edp })
             .collect()
+    }
+
+    /// Busca concentradores con varios monitores y sigue sus cambios.
+    pub fn mirar_redes(&mut self, regs: &dyn Registros, atom: &mut Atom) -> Novedad {
+        if self.1 { Novedad::default() } else { self.0.mirar_redes(regs, atom) }
     }
 
     pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {
         self.0.leer_edid(regs, conector)
+    }
+
+    /// Brillo de un panel fijo, de 0 a 65535.
+    pub fn brillo(&self, regs: &dyn Registros, conector: usize) -> R<u16> {
+        self.entera("el brillo")?;
+        self.0.brillo(regs, conector)
+    }
+
+    pub fn fijar_brillo(&self, regs: &dyn Registros, conector: usize, brillo: u16) -> R<()> {
+        self.entera("el brillo")?;
+        self.0.fijar_brillo(regs, conector, brillo)
+    }
+
+    /// Habla con el monitor por su I²C; `direccion` es de 7 bits.
+    pub fn i2c(&self, regs: &dyn Registros, conector: usize, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> R<()> {
+        self.0.i2c_monitor(regs, conector, direccion, escribir, leer)
     }
 
     pub fn estado_actual(&self) -> Option<(Modo, Superficie)> {
@@ -107,8 +136,12 @@ impl Pantalla {
         self.0.salidas()
     }
 
-    pub fn salidas_maximas(&self) -> usize {
-        self.0.salidas_maximas()
+    pub fn salidas_maximas(&self, regs: &dyn Registros) -> usize {
+        self.0.salidas_maximas(regs)
+    }
+
+    pub fn planos_maximos(&self, regs: &dyn Registros) -> usize {
+        self.0.planos_maximos(regs)
     }
 
     pub fn imagen_de(&self, salida: &SalidaActiva) -> Option<Superficie> {
@@ -127,13 +160,26 @@ impl Pantalla {
         modo: &Modo,
         superficie: &Superficie,
         monitor: Option<&Edid>,
+        colores: &Colores,
     ) -> R<SalidaActiva> {
         if self.1 {
             let salida = self.0.salida_con_modo(conector, modo)?;
-            self.cambiar_superficie(regs, &salida, superficie, true)?;
+            self.cambiar_superficie(regs, &salida, superficie, true, true)?;
             return Ok(salida);
         }
-        self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor)
+        self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor, colores)
+    }
+
+    /// Si `fijar_modo` con esto podría hacerse, sin tocar la pantalla.
+    pub fn revisar_modo(&self, regs: &dyn Registros, conector: usize, modo: &Modo, monitor: &Edid, colores: &Colores) -> R<()> {
+        if self.1 {
+            return if colores.bits <= 8 && *colores == (Colores { bits: colores.bits, ..Colores::default() }) {
+                Ok(())
+            } else {
+                self.entera("más de 8 bits por color, HDR u otra colorimetría")
+            };
+        }
+        self.0.revisar_modo(regs, conector, modo, monitor, colores)
     }
 
     /// Espera a que el último cambio de superficie haya entrado: hasta
@@ -148,27 +194,38 @@ impl Pantalla {
         Ok(())
     }
 
-    /// Cambia la superficie; con `en_vsync` vuelve cuando ya está en pantalla.
-    pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
+    /// Cambia la superficie, en el blanqueo con `en_vsync`; con `esperar`
+    /// vuelve cuando ya está en pantalla.
+    pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool, esperar: bool) -> R<()> {
         if self.1 {
             self.0.mostrar(regs, salida, s, en_vsync)?;
         } else {
             self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
         }
-        if en_vsync {
+        if esperar {
             self.esperar_vsync(regs, salida)?;
             self.terminar_cambio(regs, salida)?;
         }
         Ok(())
     }
 
-    /// Pone una superficie encima de la imagen, o quita el segundo plano.
-    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<(&Superficie, Zona2d, EnPantalla, u8)>) -> R<()> {
+    /// El último cambio de superficie todavía no se ve.
+    pub fn cambio_pendiente(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
+        self.0.cambio_pendiente(regs, salida)
+    }
+
+    /// Una superficie así entra con solo cambiar la dirección.
+    pub fn misma_forma(&self, salida: &SalidaActiva, s: &Superficie) -> R<bool> {
+        self.0.misma_forma(salida, s)
+    }
+
+    /// Pone una superficie encima de la imagen, en su nivel, o quita ese plano.
+    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, nivel: u8, plano: Option<(&Superficie, Zona2d, EnPantalla, u8, bool)>) -> R<()> {
         if plano.is_none() && self.1 {
             return Ok(());
         }
         self.entera("un plano superpuesto")?;
-        let plano = plano.map(|(s, z, d, alfa)| Plano {
+        let plano = plano.map(|(s, z, d, alfa, recta)| Plano {
             superficie: *s,
             origen: Recorte { x: z.x, y: z.y, ancho: z.ancho, alto: z.alto },
             x: d.x,
@@ -176,17 +233,18 @@ impl Pantalla {
             ancho: d.ancho,
             alto: d.alto,
             alfa,
+            recta,
         });
-        self.0.plano(regs, salida, plano.as_ref())
+        self.0.plano(regs, salida, nivel, plano.as_ref())
     }
 
     /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
     /// que señala; `None` lo quita.
     pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<(&Superficie, &FormaCursor)>) -> R<()> {
-        if forma.is_none() && !self.2 {
+        if forma.is_none() && self.2.is_none() {
             return Ok(());
         }
-        if self.1 && !self.2 {
+        if self.1 && self.2.is_none() {
             self.entera("el puntero por hardware")?;
         }
         let imagen = forma
@@ -207,6 +265,44 @@ impl Pantalla {
         }
         self.entera("la curva de color")?;
         self.0.gama(regs, salida, curva)
+    }
+
+    pub fn matriz(&mut self, regs: &dyn Registros, salida: &SalidaActiva, matriz: Option<&[i64; 9]>) -> R<()> {
+        if matriz.is_none() && self.1 {
+            return Ok(());
+        }
+        self.entera("la matriz de color")?;
+        self.0.matriz(regs, salida, matriz)
+    }
+
+    pub fn admite_variable(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
+        self.entera("la frecuencia variable")?;
+        self.0.admite_variable(regs, salida)
+    }
+
+    pub fn variable(&mut self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
+        if !si && self.1 {
+            return Ok(());
+        }
+        self.entera("la frecuencia variable")?;
+        self.0.variable(regs, salida, si)
+    }
+
+    /// Pide o deja de pedir una interrupción cuando cambia lo enchufado.
+    pub fn avisar_conectores(&self, regs: &dyn Registros, si: bool) {
+        if !self.1 {
+            self.0.avisar_conectores(regs, si);
+        }
+    }
+
+    /// Si cambió lo enchufado, y qué conectores llaman.
+    pub fn atender_conectores(&self, regs: &dyn Registros) -> (bool, Vec<usize>) {
+        if self.1 { (false, Vec::new()) } else { self.0.atender_conectores(regs) }
+    }
+
+    /// Atiende a un monitor DisplayPort que llama; dice qué hizo.
+    pub fn atender_llamada(&mut self, regs: &dyn Registros, atom: &mut Atom, conector: usize) -> R<Option<String>> {
+        self.0.atender_llamada(regs, atom, conector)
     }
 
     pub fn esperar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
@@ -230,6 +326,12 @@ impl Pantalla {
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
         self.entera("apagar una pantalla")?;
         self.0.apagar(regs, atom, salida)
+    }
+
+    /// Tras perder la energía: lo del firmware si volvió a encender, o la
+    /// pantalla preparada y encendida de nuevo desde aquí.
+    pub fn despertar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
+        self.0.despertar(regs, atom)
     }
 
     pub fn restaurar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
