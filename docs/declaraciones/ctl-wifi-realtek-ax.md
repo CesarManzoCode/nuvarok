@@ -27,9 +27,11 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
   (la estación unida duerme entre balizas cuando no envía nada).
 - Potencia de envío por tasa, con los límites de la región y del usuario.
 - Calibraciones: RCK y DACK al encender (con ADDCK en los que la usan); en cada canal la
-  continua de recepción e IQK en los cinco chips, el lazo de potencia (TSSI) en todos
-  menos el 8852A y la predistorsión (DPK) en el 8852B y el 8852BT.
-- En marcha: ganancia automática (DIG) y, donde hay DPK, su corrección por temperatura.
+  continua de recepción, IQK, el lazo de potencia (TSSI) y la predistorsión (DPK) en los
+  cinco chips. La predistorsión no se aplica donde la fuente la salta: placas 8852A con
+  amplificador externo en la banda y el primer corte del 8852C en 5 y 6 GHz.
+- En marcha: ganancia automática (DIG) y la corrección de la predistorsión por
+  temperatura.
 - Con el Bluetooth del mismo chip, el árbitro de hardware reparte la antena.
 - Si el firmware avisa de que se cayó, se apaga y se enciende entero. Suspender apaga el
   chip y reanudar lo vuelve a encender en el canal que tenía.
@@ -43,15 +45,13 @@ firmas: un largo mal calculado hace que el chip rechace la imagen. La sintonía 
 calibraciones paran el planificador de envío y lo reanudan aunque algo falle en medio. Las
 tablas de radio se cargan escribiendo en el chip y además mandándoselas al firmware. Las
 calibraciones de envío (IQK, TSSI, DPK) escriben en los mismos registros que la sintonía:
-cada una guarda lo que toca y lo devuelve.
+cada una guarda lo que toca y lo devuelve. Hay tres motores de DPK: el del 8852A, el del
+8852B y 8852BT, y el que comparten el 8851B y el 8852C.
 
 `tssi_tablas.rs` son datos del fabricante sacados de la fuente con un programa; no se
 editan a mano.
 
 ### Lo que falta
-- DPK del 8852A, el 8852C y el 8851B: envían sin predistorsión, con peor señal en las
-  tasas altas a potencia alta.
-- TSSI del 8852A: su potencia de envío queda sin lazo.
 - El alineado fino del TSSI, que se hace enviando tramas de prueba, en todos.
 - El reinicio por niveles de error del chip (SER): hoy, ante una caída, se rearranca
   entero.
