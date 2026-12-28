@@ -13,17 +13,22 @@ use crate::reg;
 const ESTADO_MEDIO: u8 = 0x01;
 const MODO_ENERGIA: u8 = 0x20;
 const PUERTO_POR_DEFECTO: u8 = 0x2c;
+const AVISO_DE_BUSQUEDA: u8 = 0x59;
 const INFO_TASAS: u8 = 0x40;
 const INFO_TASAS_ALTAS: u8 = 0x46;
 const INFO_GENERAL: u16 = 0x0d;
 const CALIBRAR_IQ: u16 = 0x0e;
 const INFO_PHY: u16 = 0x11;
+const PAQUETE_PARA_FIRMWARE: u16 = 0x0c;
+const BUSQUEDA: u16 = 0x19;
 
 const C2H_INFORME_ENVIO: u8 = 0x03;
 const C2H_BT: u8 = 0x09;
 const C2H_TASA: u8 = 0x0c;
 const C2H_AMPLIADO: u8 = 0xff;
 const C2H_INFORME_AMPLIADO: u8 = 0x0f;
+const C2H_FIN_DE_BUSQUEDA: u8 = 0x03;
+const C2H_CAMBIO_DE_CANAL: u8 = 0x22;
 
 /// Por dónde va la conversación con el firmware.
 #[derive(Default)]
@@ -39,6 +44,10 @@ pub enum Mensaje {
     Entrega { numero: u16, bien: bool },
     Tasa { macid: u8, tasa: u8, gi_corto: bool, ancho: u8 },
     Bluetooth(Vec<u8>),
+    /// Terminó la búsqueda del firmware.
+    FinDeBusqueda { bien: bool },
+    /// Buscando, el firmware va a pasar a un canal (`llego` falso) o ya está.
+    CambioDeCanal { canal: u8, llego: bool },
     Otro(u8),
 }
 
@@ -48,6 +57,8 @@ pub fn interpretar(c2h: &[u8]) -> Option<Mensaje> {
     Some(match id {
         C2H_INFORME_ENVIO => Mensaje::Entrega { numero: u16::from(en(8)? & 0xfc), bien: en(2)? & 0xc0 == 0 },
         C2H_AMPLIADO if en(2)? == C2H_INFORME_AMPLIADO => Mensaje::Entrega { numero: u16::from(en(10)? & 0xfc), bien: en(11)? & 0xc0 == 0 },
+        C2H_AMPLIADO if en(2)? == C2H_FIN_DE_BUSQUEDA => Mensaje::FinDeBusqueda { bien: en(4)? == 0 },
+        C2H_AMPLIADO if en(2)? == C2H_CAMBIO_DE_CANAL && en(5)? <= 1 => Mensaje::CambioDeCanal { canal: en(4)?, llego: en(5)? == 1 },
         C2H_TASA => Mensaje::Tasa { tasa: en(2)? & 0x7f, gi_corto: en(2)? & 0x80 != 0, macid: en(3)?, ancho: en(8).unwrap_or(0) },
         C2H_BT => Mensaje::Bluetooth(c2h.get(2..)?.to_vec()),
         n => Mensaje::Otro(n),
@@ -111,6 +122,28 @@ pub fn presentar(e: &mut Equipo, rfe: u8, flujos: usize) -> Result<(), Fallo> {
         _ => (4, 1),
     };
     paquete(e, INFO_PHY, &[rfe, tipo, e.corte, antenas | (antenas << 4), 0, 0, 0, 0])
+}
+
+/// Avisa de que empieza o termina una búsqueda.
+pub fn aviso_de_busqueda(e: &mut Equipo, empieza: bool) -> Result<(), Fallo> {
+    casilla(e, [AVISO_DE_BUSQUEDA, u8::from(empieza), 0, 0, 0, 0, 0, 0])
+}
+
+/// Dónde quedó, contado desde la primera página reservada, una sonda de `largo`
+/// bytes con su descriptor.
+pub fn sonda_de_busqueda(e: &mut Equipo, pagina: u8, largo: u16) -> Result<(), Fallo> {
+    let l = largo.to_le_bytes();
+    // El identificador 0 es el de las sondas.
+    paquete(e, PAQUETE_PARA_FIRMWARE, &[l[0], l[1], 0, pagina])
+}
+
+/// Empieza o detiene la búsqueda del firmware.
+pub fn buscar_por_chip(e: &mut Equipo, palabras: [u32; 4]) -> Result<(), Fallo> {
+    let mut cuerpo = [0u8; 24];
+    for (d, p) in cuerpo.chunks_exact_mut(4).zip(palabras) {
+        d.copy_from_slice(&p.to_le_bytes());
+    }
+    paquete(e, BUSQUEDA, &cuerpo)
 }
 
 /// Calibración del equilibrio I/Q, que hace el firmware.

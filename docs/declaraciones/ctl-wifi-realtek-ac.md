@@ -43,7 +43,9 @@ oye menos de la mitad de las balizas abre la recepción del todo.
 Energía: conectado, ahorro LPS; encendida pero sin ningún canal puesto (sin conexión ni
 búsqueda, red propia o monitor) durante 3 segundos, el chip se apaga entero y vuelve a
 encenderse solo, con la interfaz, el filtro y las antenas como estaban, en cuanto algo lo
-necesite. Por PCIe se mira el interruptor de radio del equipo (`W_DISABLE#`, GPIO 9) y se
+necesite. El servicio puede poner un tope en dBm a la potencia de todas las tasas. Con el
+firmware del 8822C la búsqueda la hace el chip: recorre los canales, sondea y vuelve al de
+la conexión entre uno y otro, con los datos retenidos mientras está fuera. Por PCIe se mira el interruptor de radio del equipo (`W_DISABLE#`, GPIO 9) y se
 avisa al servicio cuando cambia; por USB y SDIO no hay interruptor.
 
 Convivencia con Bluetooth en las placas que lo declaran (8822B, 8822C, 8821C, 8723D,
@@ -61,11 +63,13 @@ placa mal leída se cargan ganancias de otra.
 
 ### Lo que falta
 - Elegir las antenas a mano fuera de 8822B y 8822C.
+- La búsqueda por el chip pregunta por dos nombres como mucho (el de cualquiera y una red
+  oculta): las demás redes ocultas guardadas no se sondean en esa búsqueda. No se hace
+  siendo punto de acceso.
 - Formación de haces.
 - De la convivencia con Bluetooth: el ritmo especial para mandos de juego (identificarlos),
   el modo sin reparto y la potencia recortada de las placas con dos antenas, el nivel de
   ruido en CCK al elegir tabla y el alargue del turno del wifi cuando el acuse cae a CCK.
-- Fijar la potencia a mano y escaneo por el chip.
 - El interruptor de radio se lee como en los Realtek PCIe anteriores y posteriores a
   estos; en estos chips no está comprobado con hardware.
 

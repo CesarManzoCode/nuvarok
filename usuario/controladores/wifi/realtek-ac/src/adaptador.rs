@@ -16,6 +16,7 @@ use controlador::Contexto;
 use realtek_wifi::{Cola, Regs, Via};
 
 use crate::bluetooth::{self, Bluetooth};
+use crate::busqueda::{self, EnCurso};
 use crate::canal::Sintonia;
 use crate::chip::{self, Chip, Parametros};
 use crate::claves::{self, Claves};
@@ -35,6 +36,8 @@ const MACIDS: u8 = 32;
 
 /// Segundos sin canal puesto antes de apagar el chip.
 const ESPERA_DE_REPOSO: u8 = 3;
+/// Segundos que se le dan al firmware para terminar de buscar.
+const PACIENCIA_DE_BUSQUEDA: u8 = 25;
 
 struct Puesta {
     estacion: Estacion,
@@ -69,6 +72,10 @@ pub struct Modulo {
     mhz: u16,
     calibrar_pendiente: bool,
     recorriendo: bool,
+    /// La búsqueda que hace el firmware.
+    busqueda: Option<EnCurso>,
+    /// El fin de una búsqueda por avisar: (interfaz, cancelada).
+    fin_de_busqueda: Option<(u8, bool)>,
     seguimiento: Seguimiento,
     dinamico: Dinamico,
     bt: Bluetooth,
@@ -190,6 +197,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         mhz: 2412,
         calibrar_pendiente: false,
         recorriendo: false,
+        busqueda: None,
+        fin_de_busqueda: None,
         seguimiento: Seguimiento::default(),
         dinamico: Dinamico::default(),
         bt: Bluetooth::default(),
@@ -386,6 +395,10 @@ impl Modulo {
         self.pendientes.clear();
         self.informes.clear();
         self.dormido = false;
+        if let Some(b) = self.busqueda.take() {
+            self.fin_de_busqueda = Some((b.interfaz, true));
+            self.recorriendo = false;
+        }
         r
     }
 
@@ -421,6 +434,8 @@ impl Modulo {
 
     fn sintonizar(&mut self, canal: &Canal) -> Result<(), Fallo> {
         let s = Sintonia::de(canal, self.e.par.bandas_5)?;
+        // Un canal nuevo corta la búsqueda que hubiera.
+        self.abandonar_busqueda();
         self.salir_del_ahorro()?;
         let cambio_de_banda = s.g5 != self.sintonia.g5;
         match self.e.chip() {
@@ -445,6 +460,76 @@ impl Modulo {
         self.calibrar_pendiente = true;
         self.repartir_con_bt();
         self.poner_potencias()
+    }
+
+    fn abandonar_busqueda(&mut self) {
+        let Some(con_casa) = self.busqueda.as_ref().map(|b| b.casa.is_some()) else {
+            return;
+        };
+        let r = busqueda::parar(&mut self.e, con_casa);
+        self.anotar_fallo("dejar de buscar", r);
+        self.terminar_busqueda(true);
+    }
+
+    /// Devuelve la radio, el filtro y la dirección a como estaban.
+    fn terminar_busqueda(&mut self, cancelada: bool) {
+        let Some(b) = self.busqueda.take() else { return };
+        self.fin_de_busqueda = Some((b.interfaz, cancelada));
+        let r = self.aplicar_filtro();
+        self.anotar_fallo("volver a filtrar", r);
+        if let Some(i) = self.interfaz {
+            self.escribir_direccion(reg::MAC_ADDR, i.mac);
+        }
+        if busqueda::avisa_al_firmware(&self.e, &self.micro) {
+            let r = ordenes::aviso_de_busqueda(&mut self.e, false);
+            self.anotar_fallo("avisar del fin de la búsqueda", r);
+        }
+        self.recorriendo(b.interfaz, false);
+        self.mhz = b.casa.map_or(b.mhz_antes, |c| c.1);
+        if b.g5 != self.sintonia.g5 {
+            let r = coex::banda(&mut self.e, &self.radio.efuse, self.sintonia.g5);
+            self.anotar_fallo("volver a la banda", r);
+        }
+        let puesto = self.activo.and_then(|id| self.contextos.iter().find(|c| c.0 == id)).map(|c| c.1);
+        let r = match (b.casa, puesto) {
+            // Con conexión el firmware ya volvió a su canal.
+            (Some(_), _) => self.poner_potencias(),
+            (None, Some(canal)) => self.sintonizar(&canal),
+            (None, None) => Ok(()),
+        };
+        self.anotar_fallo("volver de buscar", r);
+    }
+
+    fn avisar_fin_de_busqueda(&mut self, n: &mut Novedades) {
+        if let Some((interfaz, cancelada)) = self.fin_de_busqueda.take() {
+            // Lo que se retuvo por estar fuera del canal ya puede salir.
+            n.hay_lugar = 0x0f;
+            n.eventos.push(Evento::FinBusqueda { interfaz, cancelada });
+        }
+    }
+
+    fn cambio_de_canal(&mut self, canal: u8, llego: bool, n: &mut Novedades) {
+        let Some(b) = &mut self.busqueda else { return };
+        let g5 = canal > 14;
+        let en_casa = b.casa.filter(|c| c.0.central == canal).map(|c| c.1);
+        if llego {
+            b.fuera = b.casa.is_some() && en_casa.is_none();
+            if let Some(mhz) = en_casa.or_else(|| mhz_de(if g5 { Banda::G5 } else { Banda::G2 }, canal)) {
+                self.mhz = mhz;
+            }
+            if en_casa.is_some() {
+                n.hay_lugar = 0x0f;
+            }
+            return;
+        }
+        if en_casa.is_none() {
+            b.fuera = b.casa.is_some();
+        }
+        if b.g5 != g5 {
+            b.g5 = g5;
+            let r = coex::banda(&mut self.e, &self.radio.efuse, g5);
+            self.anotar_fallo("cambiar de banda al buscar", r);
+        }
     }
 
     /// Lo que el reparto con el Bluetooth necesita saber del wifi.
@@ -601,6 +686,10 @@ impl Modulo {
         if monitor || self.filtro.todos_los_grupos {
             v |= reg::RCR_AM;
         }
+        // Buscando se oyen las balizas de todos.
+        if self.busqueda.is_some() {
+            v &= !reg::RCR_CBSSID_BCN;
+        }
         self.e.regs.e32(reg::RCR, v);
         let control = if monitor || self.filtro.control { 0xffff } else { self.mapa_control };
         self.e.regs.e16(reg::RXFLTMAP1, control);
@@ -685,6 +774,8 @@ impl Modulo {
                     p.codigo_tx = Some(tasa);
                 }
             }
+            Some(Mensaje::CambioDeCanal { canal, llego }) => self.cambio_de_canal(canal, llego, n),
+            Some(Mensaje::FinDeBusqueda { bien }) => self.terminar_busqueda(!bien),
             Some(Mensaje::Bluetooth(datos)) => match self.bt.mensaje(&mut self.e, &datos) {
                 Ok(cambio) => self.bt_cambio |= cambio,
                 Err(f) => self.e.anotar(f.texto),
@@ -904,9 +995,12 @@ impl ControladorWifi for Modulo {
         if self.e.par.bandas_5 {
             bandas.push(self.capacidades_de_banda(Banda::G5));
         }
+        let busca = busqueda::la_admite(&self.e, &self.micro);
         Capacidades {
             reparto: Reparto::Equipo,
-            descarga: descarga::TASA | descarga::AHORRO | descarga::BALIZA,
+            descarga: descarga::TASA | descarga::AHORRO | descarga::BALIZA | if busca { descarga::BUSQUEDA } else { 0 },
+            nombres_por_busqueda: if busca { busqueda::NOMBRES as u8 } else { 0 },
+            extra_busqueda: if busca { busqueda::extra_maximo(&self.e, &self.micro) } else { 0 },
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR,
             bandas,
             cifrados: alloc::vec![Cifrado::Wep40, Cifrado::Wep104, Cifrado::Tkip, Cifrado::Ccmp128],
@@ -956,6 +1050,7 @@ impl ControladorWifi for Modulo {
 
     fn atender(&mut self, numero: u32, paquete: &Paquete) -> Novedades {
         let mut n = Novedades::default();
+        self.avisar_fin_de_busqueda(&mut n);
         if !self.encendido || self.suspendido || self.en_reposo {
             return n;
         }
@@ -970,11 +1065,13 @@ impl ControladorWifi for Modulo {
         if core::mem::take(&mut self.bt_cambio) {
             self.repartir_con_bt();
         }
+        self.avisar_fin_de_busqueda(&mut n);
         n
     }
 
     fn revisar(&mut self) -> Novedades {
         let mut n = Novedades::default();
+        self.avisar_fin_de_busqueda(&mut n);
         if self.ausente || self.suspendido {
             return n;
         }
@@ -1022,6 +1119,14 @@ impl ControladorWifi for Modulo {
         }
         for p in &mut self.estaciones {
             p.medidas.sin_actividad_ms = p.medidas.sin_actividad_ms.saturating_add(1000);
+        }
+        if let Some(b) = &mut self.busqueda {
+            b.segundos = b.segundos.saturating_add(1);
+            if b.segundos >= PACIENCIA_DE_BUSQUEDA {
+                self.e.anotar(String::from("el firmware no terminó de buscar"));
+                self.abandonar_busqueda();
+                self.avisar_fin_de_busqueda(&mut n);
+            }
         }
         let trafico = core::mem::take(&mut self.trafico);
         let asociada = self.interfaz.is_some_and(|i| i.modo == Modo::Estacion) && self.enlace.asociado;
@@ -1071,6 +1176,10 @@ impl ControladorWifi for Modulo {
         if let Err(f) = self.despertar() {
             self.e.anotar(f.texto);
             return Err(ErrorTx::Ausente);
+        }
+        // Fuera del canal de la conexión los datos esperan.
+        if self.busqueda.as_ref().is_some_and(|b| b.fuera) && envio.datos[0] & 0x0c == 0x08 {
+            return Err(ErrorTx::ColaLlena);
         }
         self.salir_del_ahorro().map_err(|_| ErrorTx::Ausente)?;
         let puesta = match envio.estacion {
@@ -1206,6 +1315,16 @@ impl ControladorWifi for Modulo {
         Ok(())
     }
 
+    fn fijar_potencia(&mut self, _interfaz: u8, dbm: i8) -> Result<(), Fallo> {
+        self.radio.potencias.no_pasar_de(dbm);
+        // Sin canal puesto se aplica al sintonizar.
+        if !self.encendido || self.en_reposo || self.activo.is_none() {
+            return Ok(());
+        }
+        self.salir_del_ahorro()?;
+        self.poner_potencias()
+    }
+
     fn fijar_antenas(&mut self, tx: u8, rx: u8) -> Result<(), Fallo> {
         let todas = (1u8 << self.radio.flujos) - 1;
         if tx == 0 || rx == 0 || (tx | rx) & !todas != 0 {
@@ -1239,6 +1358,55 @@ impl ControladorWifi for Modulo {
         let alto = self.e.regs.l32(reg::TSFTR + 4);
         self.e.regs.comprobar("leer el reloj de la red").ok()?;
         Some(u64::from(alto) << 32 | u64::from(bajo))
+    }
+
+    fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
+        self.exigir_encendido()?;
+        if !busqueda::la_admite(&self.e, &self.micro) {
+            return Err(Fallo::no_soportado("buscar por su cuenta"));
+        }
+        let Some(i) = self.interfaz.filter(|i| i.id == que.interfaz) else {
+            return Err(sin_interfaz());
+        };
+        if i.modo == Modo::PuntoAcceso {
+            return Err(Fallo::no_soportado("buscar siendo punto de acceso"));
+        }
+        if self.busqueda.is_some() {
+            return Err(Fallo::nuevo(Causa::Lleno, "ya se está buscando"));
+        }
+        self.despertar()?;
+        let asociado = i.modo == Modo::Estacion && self.enlace.asociado;
+        let casa = asociado.then_some((self.sintonia, self.mhz));
+        self.recorriendo(que.interfaz, true);
+        self.busqueda = Some(EnCurso {
+            interfaz: que.interfaz,
+            casa,
+            mhz_antes: self.mhz,
+            fuera: false,
+            g5: self.sintonia.g5,
+            segundos: 0,
+        });
+        self.escribir_direccion(reg::MAC_ADDR, que.mac);
+        let mut r = self.aplicar_filtro();
+        if r.is_ok() && busqueda::avisa_al_firmware(&self.e, &self.micro) {
+            r = ordenes::aviso_de_busqueda(&mut self.e, true);
+        }
+        if r.is_ok() {
+            r = busqueda::pedir(&mut self.e, &self.micro, que, casa.map(|c| c.0));
+        }
+        if r.is_err() {
+            self.terminar_busqueda(true);
+            // El error se devuelve: no hay búsqueda cuyo fin avisar.
+            self.fin_de_busqueda = None;
+        }
+        r
+    }
+
+    fn cancelar_busqueda(&mut self, interfaz: u8) -> Result<(), Fallo> {
+        if self.busqueda.as_ref().is_some_and(|b| b.interfaz == interfaz) {
+            self.abandonar_busqueda();
+        }
+        Ok(())
     }
 
     fn recorriendo(&mut self, _interfaz: u8, si: bool) {

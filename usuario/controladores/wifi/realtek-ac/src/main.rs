@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod adaptador;
 mod bluetooth;
+mod busqueda;
 mod canal;
 mod chip;
 mod claves;
