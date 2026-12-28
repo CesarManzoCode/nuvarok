@@ -12,7 +12,7 @@ use crate::broadcom::Broadcom;
 use crate::d11::*;
 use crate::dma::{Anillos, COLAS};
 use crate::firmware::Formato;
-use crate::fisica::FisicaG;
+use crate::fisica::Fisica;
 use crate::pio::Pio;
 use crate::placa;
 use crate::sprom::placa_con;
@@ -34,7 +34,7 @@ const PRE_TBTT_US: u16 = 250;
 
 /// El núcleo andando y lo que solo existe mientras anda.
 pub struct Marcha {
-    pub fisica: FisicaG,
+    pub fisica: Fisica,
     pub transporte: Transporte,
     pub formato: Formato,
     pub claves: Claves,
@@ -78,7 +78,7 @@ impl Broadcom {
             d.t.a_nucleo(d.radio, placa::SB_IMCFGLO, (v & !0x77) | 0x3)?;
         }
 
-        let mut fisica = FisicaG::nueva(d, self.placa_g.clone())?;
+        let mut fisica = self.placa_fisica.crear(d)?;
         fisica.preparar(d)?;
 
         d.w32(MACCTL, MAC_IHR | MAC_SHM | MAC_MODO_G | MAC_INFRA);
@@ -137,7 +137,7 @@ impl Broadcom {
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MINIMA, 0x000F);
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MAXIMA, 0x03FF);
         d.escribir_compartida(shm::TIPO_FISICA, 2);
-        d.escribir_compartida(shm::VERSION_FISICA, u16::from(fisica.rev));
+        d.escribir_compartida(shm::VERSION_FISICA, fisica.rev());
 
         // El reloj lento vuelve a ser del chip salvo que la placa no lo admita.
         self.comun.reloj(&d.t, banderas_de_placa & placa_con::SIN_RELOJ_LENTO != 0)?;
@@ -148,9 +148,7 @@ impl Broadcom {
         } else {
             Transporte::Dma(Anillos::nuevos(d, formato.inicio_recepcion())?)
         };
-        // El sintetizador necesita más aviso antes de cada baliza en la radio 8.
-        let despertar = if fisica.radio_rev == 8 { 2400 } else { 500 };
-        d.escribir_compartida(shm::DESPERTAR_SINTETIZADOR, despertar);
+        d.escribir_compartida(shm::DESPERTAR_SINTETIZADOR, fisica.despertar_sintetizador());
         d.direcciones(&self.sprom.mac, &[0; 6]);
         let claves = Claves::nuevas(d);
         self.marcha = Some(Marcha {
@@ -187,22 +185,10 @@ impl Broadcom {
         Ok(())
     }
 
-    fn poner_banderas_iniciales(&self, fisica: &FisicaG) -> Result<(), Fallo> {
+    fn poner_banderas_iniciales(&self, fisica: &Fisica) -> Result<(), Fallo> {
         let d = &self.d;
         let placa = self.sprom.banderas;
-        let mut v = d.banderas() | anfitrion::SIM_G;
-        if fisica.rev == 1 {
-            v |= anfitrion::FILTRO_DC_G;
-        }
-        if placa & placa_con::AMPLIFICADOR != 0 {
-            v |= anfitrion::SUBIR_OFDM;
-        }
-        if fisica.radio_rev == 6 {
-            v |= anfitrion::TSSI_4318;
-        }
-        if fisica.radio_rev < 6 {
-            v |= anfitrion::RECALCULAR_VCO;
-        }
+        let mut v = d.banderas() | fisica.banderas_de_anfitrion(placa);
         if placa & placa_con::SIN_RELOJ_LENTO != 0 {
             v |= anfitrion::SIN_RELOJ_LENTO;
         }

@@ -182,6 +182,23 @@ const TMS_RELOJ: u32 = 0x0001_0000;
 const TMS_FORZAR: u32 = 0x0002_0000;
 const TMS_RELOJ_FISICA: u32 = 0x0004_0000;
 const TMS_RESET_FISICA: u32 = 0x0008_0000;
+/// El ancho del reloj de la capa física (bits 6 y 7).
+pub const TMS_ANCHO: u32 = 0x00C0_0000;
+pub const TMS_ANCHO_20: u32 = 0x0040_0000;
+pub const TMS_ANCHO_40: u32 = 0x0080_0000;
+
+/// El registro de relojes del núcleo (bus AI) y sus bits.
+const RELOJ_ESTADO: usize = 0x1E0;
+const CCS_FORCEHT: u32 = 0x0000_0002;
+const CCS_PIDE_HT: u32 = 0x0000_0010;
+const CCS_PIDE_PLL_NUCLEO: u32 = 0x0000_0100;
+const CCS_PIDE_PLL_FISICA: u32 = 0x0000_0200;
+const CCS_HTAVAIL: u32 = 0x0002_0000;
+const CCS_HAY_PLL_NUCLEO: u32 = 0x0100_0000;
+const CCS_HAY_PLL_FISICA: u32 = 0x0200_0000;
+const CC_CHIPCTL_DIRECCION: u32 = 0x650;
+const CC_CHIPCTL_DATO: u32 = 0x654;
+const TIPO_N: u16 = crate::firmware::TIPO_N;
 pub const TMS_RELOJ_MAC_FISICA: u32 = 0x0010_0000;
 pub const TMS_MODO_G: u32 = 0x2000_0000;
 const SB_IMSTATE: u32 = 0xF90;
@@ -200,11 +217,14 @@ pub struct D11 {
     seguidas: Cell<u8>,
     /// Se vio que el chip ya no está en el bus.
     pub perdido: Cell<bool>,
+    /// La capa física que lleva y su revisión, desde que se miran.
+    pub tipo_fisica: Cell<u16>,
+    pub rev_fisica: Cell<u16>,
 }
 
 impl D11 {
     pub fn nuevo(t: Tarjeta, chip: Chip, radio: Nucleo) -> D11 {
-        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false) }
+        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false), tipo_fisica: Cell::new(0), rev_fisica: Cell::new(0) }
     }
 
     pub fn rev(&self) -> u8 {
@@ -535,13 +555,25 @@ impl D11 {
 
     // --- Reinicios ---
 
+    // Los bits propios del núcleo se nombran como en TMSLOW; en el bus AI son
+    // los mismos en IOCTL, sin desplazar, y el reset va aparte.
     fn tmslow(&self) -> Result<u32, Fallo> {
-        self.t.de_nucleo(self.radio, placa::SB_TMSLOW)
+        if self.chip.sb {
+            return self.t.de_nucleo(self.radio, placa::SB_TMSLOW);
+        }
+        let v = self.chip.marcas(&self.t, self.radio);
+        self.t.volver()?;
+        Ok(v? << 16)
     }
 
     fn poner_tmslow(&self, v: u32) -> Result<(), Fallo> {
-        self.t.a_nucleo(self.radio, placa::SB_TMSLOW, v)?;
-        self.tmslow().map(drop)
+        if self.chip.sb {
+            self.t.a_nucleo(self.radio, placa::SB_TMSLOW, v)?;
+            return self.tmslow().map(drop);
+        }
+        let r = self.chip.poner_marcas(&self.t, self.radio, v >> 16);
+        self.t.volver()?;
+        r
     }
 
     pub fn marcas_del_nucleo(&self, deja: u32, pone: u32) -> Result<(), Fallo> {
@@ -550,7 +582,50 @@ impl D11 {
     }
 
     pub fn tmshigh(&self) -> Result<u32, Fallo> {
-        self.t.de_nucleo(self.radio, placa::SB_TMSHIGH)
+        if self.chip.sb {
+            return self.t.de_nucleo(self.radio, placa::SB_TMSHIGH);
+        }
+        let v = self.chip.estado(&self.t, self.radio);
+        self.t.volver()?;
+        Ok(v? << 16)
+    }
+
+    /// Pide (o suelta) el reloj rápido por el registro de relojes del núcleo, en
+    /// los chips con gestor de energía del bus AI.
+    pub fn reloj_del_nucleo(&self, rapido: bool) -> Result<(), Fallo> {
+        if self.chip.sb {
+            return Ok(());
+        }
+        if !rapido {
+            self.ms32(RELOJ_ESTADO, !CCS_FORCEHT, 0);
+            return Ok(());
+        }
+        self.ms32(RELOJ_ESTADO, !0, CCS_FORCEHT);
+        espera::pausa_us(64);
+        if !espera::hasta(15_000, || self.r32(RELOJ_ESTADO) & CCS_HTAVAIL != 0) {
+            return Err(Fallo::plazo(&alloc::format!(
+                "el reloj rápido del núcleo 802.11 no llega (clk_ctl_st {:#010x})",
+                self.r32(RELOJ_ESTADO)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Pide los PLL del núcleo y de la capa física (bus AI).
+    fn pll_de_la_fisica(&self) -> Result<(), Fallo> {
+        let (pide, hay) = if self.chip.id == 0x4313 {
+            (CCS_PIDE_HT | CCS_PIDE_PLL_NUCLEO | CCS_PIDE_PLL_FISICA, CCS_HTAVAIL)
+        } else {
+            (CCS_PIDE_PLL_NUCLEO | CCS_PIDE_PLL_FISICA, CCS_HAY_PLL_NUCLEO | CCS_HAY_PLL_FISICA)
+        };
+        self.ms32(RELOJ_ESTADO, !0, pide);
+        if !espera::hasta(100_000, || self.r32(RELOJ_ESTADO) & hay == hay) {
+            return Err(Fallo::plazo(&alloc::format!(
+                "los PLL de la capa física no arrancan (clk_ctl_st {:#010x})",
+                self.r32(RELOJ_ESTADO)
+            )));
+        }
+        Ok(())
     }
 
     /// Apaga el núcleo entero.
@@ -565,8 +640,14 @@ impl D11 {
         // Tras un reinicio la MAC está detenida: detenerla no espera a nadie
         // hasta que quien la puso en marcha la suelte.
         self.detenida.set(1);
+        if !self.chip.sb {
+            return self.reiniciar_nucleo_ai(modo_g);
+        }
         self.apagar_nucleo()?;
-        let marcas = TMS_RELOJ_FISICA | TMS_RESET_FISICA | if modo_g { TMS_MODO_G } else { 0 };
+        let mut marcas = TMS_RELOJ_FISICA | TMS_RESET_FISICA | if modo_g { TMS_MODO_G } else { 0 };
+        if self.tipo_fisica.get() == TIPO_N {
+            marcas |= TMS_ANCHO_20;
+        }
         self.poner_tmslow(TMS_RESET | TMS_RELOJ | TMS_FORZAR | marcas)?;
         if self.tmshigh()? & 1 != 0 {
             self.t.a_nucleo(self.radio, placa::SB_TMSHIGH, 0)?;
@@ -595,6 +676,56 @@ impl D11 {
         Ok(())
     }
 
+    /// El reinicio en el bus AI: la envoltura del núcleo, el reset de la capa
+    /// física y los PLL.
+    fn reiniciar_nucleo_ai(&self, modo_g: bool) -> Result<(), Fallo> {
+        let activo = self.chip.activo(&self.t, self.radio);
+        self.t.volver()?;
+        if activo? {
+            self.reloj_del_nucleo(true)?;
+        }
+        let marcas = (TMS_RELOJ_FISICA | if modo_g { TMS_MODO_G } else { 0 }) >> 16;
+        let r = self.chip.reiniciar(&self.t, self.radio, marcas, marcas, marcas);
+        self.t.volver()?;
+        r?;
+        if self.ausente() {
+            return Err(Fallo::ausente("la tarjeta Broadcom"));
+        }
+        self.w32(MACCTL, MAC_IHR | MAC_DESPIERTA);
+        self.reloj_del_nucleo(true)?;
+        // La secuencia de reset de la capa física; las N de revisión 3 y 4
+        // reinician además su PLL.
+        if self.tipo_fisica.get() == TIPO_N && matches!(self.rev_fisica.get(), 3 | 4) {
+            self.marcas_del_nucleo(!TMS_ANCHO, TMS_ANCHO_20)?;
+            espera::pausa_us(1);
+            self.reiniciar_pll_de_la_fisica()?;
+            self.marcas_del_nucleo(!0, TMS_RESET_FISICA | TMS_RELOJ_FISICA)?;
+        } else {
+            self.marcas_del_nucleo(!TMS_ANCHO, TMS_RESET_FISICA | TMS_RELOJ_FISICA | TMS_ANCHO_20)?;
+        }
+        espera::pausa_us(2);
+        self.marcas_del_nucleo(!TMS_RESET_FISICA, TMS_FORZAR)?;
+        espera::pausa_us(1);
+        self.marcas_del_nucleo(!TMS_FORZAR, 0)?;
+        espera::pausa_us(1);
+        self.pll_de_la_fisica()?;
+        let v = (self.r32(MACCTL) & !MAC_MODO_G) | if modo_g { MAC_MODO_G } else { 0 } | MAC_IHR;
+        self.w32(MACCTL, v);
+        Ok(())
+    }
+
+    /// El PLL de la capa física, por el registro de control del chip.
+    fn reiniciar_pll_de_la_fisica(&self) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        self.t.a_nucleo(cc, CC_CHIPCTL_DIRECCION, 0)?;
+        for v in [0, 4, 0] {
+            let antes = self.t.de_nucleo(cc, CC_CHIPCTL_DATO)? & !4;
+            self.t.a_nucleo(cc, CC_CHIPCTL_DATO, antes | v)?;
+            espera::pausa_us(1);
+        }
+        Ok(())
+    }
+
     pub fn analogica(&self, encendida: bool) {
         self.w16(FISICA_0, if encendida { 0 } else { 0xF4 });
     }
@@ -620,7 +751,7 @@ impl D11 {
 
     /// Borra la memoria, carga el microcódigo (y el del cifrado) y lo arranca.
     /// Contesta su versión, parche, fecha y hora.
-    pub fn cargar_microcodigo(&self, micro: &[u8], pcm: Option<&[u8]>) -> Result<[u16; 4], Fallo> {
+    pub fn cargar_microcodigo(&self, micro: &[u8], al_reves: bool, pcm: Option<&[u8]>) -> Result<[u16; 4], Fallo> {
         self.ms32(MACCTL, !0, MAC_PSM_A_CERO);
         for d in 0..64 {
             self.poner_shm16(SHM_BORRADOR, d, 0);
@@ -630,7 +761,8 @@ impl D11 {
         }
         self.apuntar(SHM_MICROCODIGO | SHM_AUTOINC_ESCRIBIR, 0);
         for p in micro.chunks_exact(4) {
-            self.w32(SHM_DATO, u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+            let p = [p[0], p[1], p[2], p[3]];
+            self.w32(SHM_DATO, if al_reves { u32::from_le_bytes(p) } else { u32::from_be_bytes(p) });
             espera::pausa_us(10);
         }
         if let Some(pcm) = pcm {

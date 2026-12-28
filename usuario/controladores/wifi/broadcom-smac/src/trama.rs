@@ -21,10 +21,27 @@ const RTS_PREAMBULO_CORTO_RESPALDO: u32 = 0x8000_0000;
 const RTS_PREAMBULO_CORTO: u32 = 0x4000_0000;
 const RESPALDO_PREAMBULO_CORTO: u32 = 0x2000_0000;
 
+/// Dónde va una trama dentro de un A-MPDU (bits 9 y 10).
+const AGREGADO_SHIFT: u32 = 9;
+
 // Palabra de la capa física.
 const FISICA_OFDM: u16 = 0x0001;
+const FISICA_HT: u16 = 0x0002;
 const FISICA_CORTO: u16 = 0x0010;
 const FISICA_ANTENA_AUTO: u16 = 0x00C0;
+const ANTENAS_SHIFT: u16 = 6;
+
+// Segunda palabra de la capa física (las N en adelante): el ancho en los bits 0
+// a 2, el modo de cadenas en 3 a 5 y la modulación en el byte alto.
+const ANCHO_20: u16 = 2;
+const MODO_SHIFT: u16 = 3;
+const MODO_SISO: u16 = 0;
+const MODO_CDD: u16 = 1;
+const MODO_SDM: u16 = 3;
+
+/// Bit del cuarto byte del PLCP de HT que dice que es un A-MPDU.
+const PLCP_AGREGADO: u8 = 0x08;
+const PLCP_GI_CORTO: u8 = 0x80;
 
 // Clases de codificación de las demás tasas.
 const EXTRA_RESPALDO_OFDM: u8 = 0x01;
@@ -33,6 +50,89 @@ const EXTRA_RTS_RESPALDO_OFDM: u8 = 0x10;
 
 pub fn es_ofdm(x100k: u16) -> bool {
     !matches!(x100k, 10 | 20 | 55 | 110)
+}
+
+/// A qué tasa sale una trama.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rapidez {
+    /// Las de 802.11b y g, en unidades de 100 kbit/s.
+    Legada(u16),
+    /// HT a 20 MHz: el MCS y si va con intervalo de guarda corto.
+    Mcs { mcs: u8, corto: bool },
+}
+
+/// Cuánto rinde cada MCS de un flujo a 20 MHz, en kbit/s.
+const MCS_KBPS: [u32; 8] = [6500, 13000, 19500, 26000, 39000, 52000, 58500, 65000];
+/// La modulación y el código de cada uno, como los pide la capa física.
+const MCS_MODULACION: [u8; 8] = [0x00, 0x08, 0x0A, 0x10, 0x12, 0x19, 0x1A, 0x1C];
+
+impl Rapidez {
+    pub fn kbps(self) -> u32 {
+        match self {
+            Rapidez::Legada(x) => u32::from(x) * 100,
+            Rapidez::Mcs { mcs, corto } => {
+                let base = MCS_KBPS[usize::from(mcs & 7)] * (u32::from(mcs / 8) + 1);
+                if corto { base * 10 / 9 } else { base }
+            }
+        }
+    }
+
+    /// La legada a cuyo paso va la respuesta del otro y la protección.
+    pub fn legada_equivalente(self) -> u16 {
+        match self {
+            Rapidez::Legada(x) => x,
+            Rapidez::Mcs { mcs, .. } => [60, 120, 180, 240, 360, 480, 540, 540][usize::from(mcs & 7)],
+        }
+    }
+
+    fn es_ofdm(self) -> bool {
+        match self {
+            Rapidez::Legada(x) => es_ofdm(x),
+            Rapidez::Mcs { .. } => true,
+        }
+    }
+
+    /// El byte que el envío lleva como tasa principal: el código del PLCP o el
+    /// MCS.
+    fn codigo(self) -> u8 {
+        match self {
+            Rapidez::Legada(x) => codigo(x),
+            Rapidez::Mcs { mcs, .. } => mcs,
+        }
+    }
+
+    /// El modo de cadenas con `cadenas` antenas de envío (un bit cada una).
+    fn modo(self, cadenas: u8) -> u16 {
+        match self {
+            Rapidez::Legada(x) if !es_ofdm(x) => MODO_SISO,
+            Rapidez::Mcs { mcs, .. } if mcs >= 8 => MODO_SDM,
+            _ if cadenas.count_ones() > 1 => MODO_CDD,
+            _ => MODO_SISO,
+        }
+    }
+
+    /// La segunda palabra de la capa física.
+    fn fisica1(self, cadenas: u8, lcn: bool) -> u16 {
+        let modo = if lcn { MODO_SISO } else { self.modo(cadenas) };
+        let modulacion = match self {
+            Rapidez::Mcs { mcs, .. } => MCS_MODULACION[usize::from(mcs & 7)] | (mcs / 8) << 6,
+            Rapidez::Legada(x) => match x {
+                20 => 0x08,
+                55 => 0x10,
+                110 => 0x18,
+                90 => 0x02,
+                120 => 0x08,
+                180 => 0x0A,
+                240 => 0x10,
+                360 => 0x12,
+                480 => 0x19,
+                540 => 0x1A,
+                _ => 0x00,
+            },
+        };
+        // Las CCK de la LCN van como las legadas, sin tabla propia.
+        ANCHO_20 | modo << MODO_SHIFT | u16::from(modulacion) << 8
+    }
 }
 
 /// El código de una tasa en el PLCP.
@@ -97,6 +197,25 @@ pub fn respaldo(x100k: u16) -> u16 {
     }
 }
 
+/// El PLCP de una trama a la tasa que sea. `agregado`: `bytes` es el largo de
+/// todo un A-MPDU.
+pub fn plcp_de(bytes: usize, r: Rapidez, agregado: bool) -> [u8; 6] {
+    match r {
+        Rapidez::Legada(x) => plcp(bytes, x),
+        Rapidez::Mcs { mcs, corto } => {
+            let l = (bytes.min(0xFFFF) as u16).to_le_bytes();
+            let mut cuarto = 0x07;
+            if agregado {
+                cuarto |= PLCP_AGREGADO;
+            }
+            if corto {
+                cuarto |= PLCP_GI_CORTO;
+            }
+            [mcs, l[0], l[1], cuarto, 0, 0]
+        }
+    }
+}
+
 /// Los 6 bytes del PLCP de una trama de `bytes` (con su FCS).
 pub fn plcp(bytes: usize, x100k: u16) -> [u8; 6] {
     let mut p = [0u8; 6];
@@ -127,6 +246,29 @@ fn en_el_aire(bytes: usize, x100k: u16, corto: bool) -> u32 {
         let preambulo = if corto && x100k != 10 { 96 } else { 192 };
         preambulo + (bytes * 80).div_ceil(u32::from(x100k.max(10)))
     }
+}
+
+/// Microsegundos en el aire a la tasa que sea.
+fn dura_en_el_aire(bytes: usize, r: Rapidez, corto: bool) -> u32 {
+    match r {
+        Rapidez::Legada(x) => en_el_aire(bytes, x, corto),
+        Rapidez::Mcs { mcs, corto } => {
+            // Preámbulo mixto: 20 µs de la parte vieja, HT-SIG, HT-STF y un
+            // HT-LTF por flujo; símbolos de 4 µs (3,6 con guarda corta).
+            let preambulo = 32 + 4 * (u32::from(mcs / 8) + 1);
+            let por_simbolo = Rapidez::Mcs { mcs, corto: false }.kbps() * 4 / 1000;
+            let simbolos = (16 + 6 + 8 * bytes as u32).div_ceil(por_simbolo.max(1));
+            preambulo + if corto { (simbolos * 36).div_ceil(10) } else { 4 * simbolos } + 6
+        }
+    }
+}
+
+/// El largo que dice la señal vieja delante de una trama HT en modo mixto: el de
+/// una de 6 Mbit/s que dure lo mismo.
+fn largo_de_senal(bytes: usize, mcs: u8) -> u16 {
+    let kbps = Rapidez::Mcs { mcs, corto: false }.kbps();
+    let simbolos = ((16 + 8 * bytes as u32 + 6) * 1000).div_ceil(kbps * 4) + u32::from(mcs / 8) + 1 + 3;
+    a_u16(3 * simbolos - 3)
 }
 
 /// La tasa con que contesta el otro (ACK o CTS).
@@ -176,9 +318,24 @@ pub struct ClaveDeEnvio {
     pub final_: usize,
 }
 
+/// Lo de la radio que cambia la cabecera.
+#[derive(Clone, Copy)]
+pub struct Radio {
+    /// Capa física de 802.11n en adelante: lleva la segunda palabra.
+    pub n: bool,
+    pub lcn: bool,
+    /// Las antenas de envío, un bit cada una.
+    pub cadenas: u8,
+}
+
 pub struct Plan {
-    pub tasa: u16,
-    pub respaldo: u16,
+    pub radio: Radio,
+    pub tasa: Rapidez,
+    pub respaldo: Rapidez,
+    /// Su lugar en un A-MPDU: 1 la primera, 2 las del medio, 3 la última.
+    pub agregado: Option<u8>,
+    /// Bytes de todo el A-MPDU, solo en la primera.
+    pub total: Option<usize>,
     pub preambulo_corto: bool,
     pub rts: bool,
     pub cts: bool,
@@ -203,8 +360,10 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
     ra.copy_from_slice(&trama[4..10]);
     let grupo = ra[0] & 1 != 0;
     let acuse = p.acuse && !grupo;
-    let ack = |tasa: u16| en_el_aire(14, de_respuesta(tasa), p.preambulo_corto);
-    let dura = |tasa: u16| if acuse { a_u16(SIFS_US + ack(tasa)) } else { 0 };
+    // Un A-MPDU se contesta con un acuse por bloques de 32 bytes.
+    let largo_de_acuse = if p.agregado.is_some() { 32 } else { 14 };
+    let ack = |tasa: Rapidez| en_el_aire(largo_de_acuse, de_respuesta(tasa.legada_equivalente()), p.preambulo_corto);
+    let dura = |tasa: Rapidez| if acuse { a_u16(SIFS_US + ack(tasa)) } else { 0 };
 
     // La duración de la trama: la del acuse que la sigue. Las de control (el
     // `PS-Poll` lleva ahí el identificador) se dejan como vienen.
@@ -221,25 +380,48 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
     if acuse {
         mac_ctl |= ACUSE;
     }
-    if trama.get(22).is_none_or(|f| f & 0x0F == 0) {
+    let en_medio = matches!(p.agregado, Some(2 | 3)) && p.total.is_none();
+    if trama.get(22).is_none_or(|f| f & 0x0F == 0) && !en_medio {
         mac_ctl |= PRIMER_FRAGMENTO;
     }
-    let mut extra = 0u8;
-    if es_ofdm(p.respaldo) {
-        extra |= EXTRA_RESPALDO_OFDM;
+    if let Some(lugar) = p.agregado {
+        mac_ctl |= u32::from(lugar) << AGREGADO_SHIFT;
     }
-    if p.preambulo_corto {
+    // Las clases de codificación: 0 CCK, 1 OFDM, 2 HT.
+    let clase = |r: Rapidez| -> u8 {
+        match r {
+            Rapidez::Mcs { .. } => 2,
+            Rapidez::Legada(x) => u8::from(es_ofdm(x)),
+        }
+    };
+    let mut extra = clase(p.respaldo);
+    if p.preambulo_corto && matches!(p.respaldo, Rapidez::Legada(_)) {
         mac_ctl |= RESPALDO_PREAMBULO_CORTO;
     }
 
     h[4..6].copy_from_slice(&trama[0..2]);
-    let mut fisica = if es_ofdm(p.tasa) { FISICA_OFDM } else { 0 };
-    if p.preambulo_corto && !es_ofdm(p.tasa) && p.tasa != 10 {
+    let mut fisica = match p.tasa {
+        Rapidez::Mcs { .. } => FISICA_HT,
+        Rapidez::Legada(x) if es_ofdm(x) => FISICA_OFDM,
+        Rapidez::Legada(_) => 0,
+    };
+    if p.preambulo_corto && matches!(p.tasa, Rapidez::Legada(20 | 55 | 110)) {
         fisica |= FISICA_CORTO;
     }
-    fisica |= FISICA_ANTENA_AUTO;
+    fisica |= if p.radio.lcn {
+        0
+    } else if p.radio.n {
+        u16::from(p.radio.cadenas) << ANTENAS_SHIFT
+    } else {
+        FISICA_ANTENA_AUTO
+    };
     h[8..10].copy_from_slice(&fisica.to_le_bytes());
-    h[18] = codigo(p.tasa);
+    if p.radio.n {
+        let cadenas = p.radio.cadenas;
+        h[10..12].copy_from_slice(&p.tasa.fisica1(cadenas, p.radio.lcn).to_le_bytes());
+        h[12..14].copy_from_slice(&p.respaldo.fisica1(cadenas, p.radio.lcn).to_le_bytes());
+    }
+    h[18] = p.tasa.codigo();
     h[21] = p.canal;
     if let Some(c) = p.clave {
         mac_ctl |= u32::from(c.indice) << INDICE_CLAVE_SHIFT & 0x0FF0_0000;
@@ -248,8 +430,16 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
         h[22..22 + iv.len()].copy_from_slice(iv);
     }
     h[38..44].copy_from_slice(&ra);
-    h[54..60].copy_from_slice(&plcp(bytes, p.respaldo));
+    h[54..60].copy_from_slice(&plcp_de(bytes, p.respaldo, p.agregado.is_some()));
     h[60..62].copy_from_slice(&duracion_respaldo.to_le_bytes());
+    // El largo de la señal vieja en las HT, de todo el agregado en la primera.
+    let en_el_aire_van = p.total.unwrap_or(bytes);
+    if let Rapidez::Mcs { mcs, .. } = p.tasa {
+        h[62..64].copy_from_slice(&largo_de_senal(en_el_aire_van, mcs).to_le_bytes());
+    }
+    if let Rapidez::Mcs { mcs, .. } = p.respaldo {
+        h[64..66].copy_from_slice(&largo_de_senal(en_el_aire_van, mcs).to_le_bytes());
+    }
 
     // Dónde caen la cookie, el PLCP del RTS, el RTS y el PLCP principal.
     let (cookie_en, rts_plcp, rts_trama, plcp_en) = match formato {
@@ -258,15 +448,16 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
         Formato::V351 => (72, 76, 82, 100),
     };
     h[cookie_en..cookie_en + 2].copy_from_slice(&p.cookie.to_le_bytes());
-    h[plcp_en..plcp_en + 6].copy_from_slice(&plcp(bytes, p.tasa));
+    h[plcp_en..plcp_en + 6].copy_from_slice(&plcp_de(en_el_aire_van, p.tasa, p.total.is_some()));
 
     if (p.rts || p.cts) && !control {
         mac_ctl |= TRAMA_LARGA;
-        let basica = if es_ofdm(p.tasa) { 240 } else { 110.min(p.tasa.max(20)) };
+        let equivalente = p.tasa.legada_equivalente();
+        let basica = if p.tasa.es_ofdm() { 240 } else { 110.min(equivalente.max(20)) };
         let basica_respaldo = respaldo(basica);
         let de_control = |rate: u16| {
             // El CTS, los datos y su acuse, con sus separaciones.
-            let datos = en_el_aire(bytes, p.tasa, p.preambulo_corto);
+            let datos = dura_en_el_aire(en_el_aire_van, p.tasa, p.preambulo_corto);
             let resto = if acuse { SIFS_US + ack(p.tasa) } else { 0 };
             if p.rts {
                 a_u16(2 * SIFS_US + en_el_aire(14, de_respuesta(rate), p.preambulo_corto) + datos + resto)
@@ -298,6 +489,11 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
         h[46..52].copy_from_slice(&plcp(octetos, basica_respaldo));
         h[52..54].copy_from_slice(&de_control(basica_respaldo).to_le_bytes());
         h[19] = codigo(basica);
+        if p.radio.n {
+            let cadenas = p.radio.cadenas;
+            h[14..16].copy_from_slice(&Rapidez::Legada(basica).fisica1(cadenas, p.radio.lcn).to_le_bytes());
+            h[16..18].copy_from_slice(&Rapidez::Legada(basica_respaldo).fisica1(cadenas, p.radio.lcn).to_le_bytes());
+        }
         if es_ofdm(basica) {
             extra |= EXTRA_RTS_OFDM;
         }
@@ -317,11 +513,11 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
 pub struct Recibida<'a> {
     /// La trama 802.11, sin FCS.
     pub trama: &'a [u8],
-    pub tasa: Option<u16>,
-    /// El byte de RSSI y las dos condiciones que lo corrigen.
-    pub rssi: u8,
+    pub tasa: Option<Rapidez>,
+    /// Las palabras que el microcódigo anota de la capa física (las dos últimas,
+    /// solo desde la versión 598).
+    pub estado: [u16; 6],
     pub ofdm: bool,
-    pub tr: bool,
     pub canal: u8,
     pub fcs_mal: bool,
     pub descifrada: bool,
@@ -342,8 +538,12 @@ pub fn recibida<'a>(formato: Formato, cabecera: &[u8], datos: &'a [u8], con_rell
     let palabra = |d: usize| cabecera.get(d..d + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let (estado_en, reloj_en) = if formato == Formato::V598 { (16, 20) } else { (12, 16) };
     let mac = u32::from(palabra(estado_en)?) | u32::from(palabra(estado_en + 2)?) << 16;
-    let fisica0 = palabra(4)?;
-    let fisica3 = palabra(10)?;
+    let mut estado = [0u16; 6];
+    let cuantas = if formato == Formato::V598 { 6 } else { 4 };
+    for (i, p) in estado.iter_mut().enumerate().take(cuantas) {
+        *p = palabra(4 + 2 * i)?;
+    }
+    let fisica0 = estado[0];
     let reloj = palabra(reloj_en)?;
     let canal = palabra(reloj_en + 2)?;
     let relleno = if con_relleno && mac & MAC_RELLENO != 0 { 2 } else { 0 };
@@ -354,13 +554,19 @@ pub fn recibida<'a>(formato: Formato, cabecera: &[u8], datos: &'a [u8], con_rell
     if trama.len() < 10 {
         return None;
     }
-    let ofdm = fisica0 & 3 == 1;
+    let ofdm = fisica0 & 3 != 0;
+    let tasa = if fisica0 & 3 == 2 {
+        // HT-SIG: el MCS en los 7 bits bajos y el intervalo corto en el cuarto.
+        let corto = desde.get(3).is_some_and(|b| b & PLCP_GI_CORTO != 0);
+        Some(Rapidez::Mcs { mcs: primero & 0x7F, corto })
+    } else {
+        tasa_del_plcp(primero, ofdm).map(Rapidez::Legada)
+    };
     Some(Recibida {
         trama,
-        tasa: tasa_del_plcp(primero, ofdm),
-        rssi: *cabecera.get(6)?,
+        tasa,
+        estado,
         ofdm,
-        tr: fisica3 & 0x0400 != 0,
         canal: ((canal & 0x07F8) >> 3) as u8,
         fcs_mal: mac & MAC_FCS_MAL != 0,
         descifrada: mac & MAC_DESCIFRADO != 0 && mac & MAC_NO_DESCIFRADO == 0,
@@ -379,9 +585,17 @@ pub struct Estado {
     pub de_agregacion: bool,
     pub acusada: bool,
     pub dormia: bool,
+    /// Por qué el microcódigo la suprimió (0: no la suprimió).
+    pub motivo: u8,
 }
 
 impl Estado {
+    /// Si tiene sentido volver a mandar lo que no se acusó.
+    pub fn reintentable(&self) -> bool {
+        // Ni las suprimidas por canal equivocado ni las que vencieron.
+        !matches!(self.motivo, 4 | 5)
+    }
+
     pub fn de(v0: u32) -> Estado {
         let t = v0 as u16;
         let motivo = (t >> 2) & 7;
@@ -394,6 +608,7 @@ impl Estado {
             acusada: t & 0x0002 != 0,
             // Suprimida porque el destino avisó que dormía.
             dormia: motivo == 1,
+            motivo: motivo as u8,
         }
     }
 }

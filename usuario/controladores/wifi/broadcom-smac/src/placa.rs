@@ -45,6 +45,13 @@ const PCIE_DATO: u32 = 0x134;
 const CC_CAPACIDAD_ENERGIA: u32 = 1 << 18;
 const CC_CAPACIDAD_PMU: u32 = 1 << 28;
 const CC_CHIPCONTROL: u32 = 0x028;
+const PMU_CONTROL: u32 = 0x600;
+const PMU_CAPACIDADES: u32 = 0x604;
+const PMU_RECURSOS_MINIMOS: u32 = 0x618;
+const PMU_RECURSOS_MAXIMOS: u32 = 0x61C;
+const PMU_CHIPCTL_DIRECCION: u32 = 0x650;
+const PMU_CHIPCTL_DATO: u32 = 0x654;
+const PMU_SIN_ILP: u32 = 0x0000_0200;
 const CC_GPIO_CONTROL: u32 = 0x06C;
 const CC_PLL_ENCENDER: u32 = 0x0B0;
 const CC_FREF_ELEGIR: u32 = 0x0B4;
@@ -64,6 +71,8 @@ pub struct Tarjeta {
     /// La del núcleo 802.11, donde la ventana vuelve siempre.
     casa: Cell<u32>,
     pub pcie: bool,
+    /// Bus AI: no hay patillas de cristal en la configuración.
+    ai: Cell<bool>,
 }
 
 impl Placa for Tarjeta {
@@ -91,7 +100,13 @@ impl Tarjeta {
         let pcie = capacidades.buscar(id::PCIE)?.is_some();
         // Los últimos 4 KiB de un BAR de 8 KiB llevan la SPROM.
         let regs = Registros::bar(&aparato, 0, 0x2000)?;
-        Ok(Tarjeta { aparato, regs, base: Cell::new(u32::MAX), casa: Cell::new(u32::MAX), pcie })
+        Ok(Tarjeta { aparato, regs, base: Cell::new(u32::MAX), casa: Cell::new(u32::MAX), pcie, ai: Cell::new(false) })
+    }
+
+    /// Se vio que el chip es de bus AI: en él esos registros de la
+    /// configuración son otra cosa y no se tocan.
+    pub fn es_ai(&self) {
+        self.ai.set(true);
     }
 
     fn mover(&self, base: u32) -> Result<(), Fallo> {
@@ -153,6 +168,9 @@ impl Tarjeta {
 
     /// Enciende o apaga el cristal y el PLL de la tarjeta.
     pub fn cristal(&self, encender: bool) -> Result<(), Fallo> {
+        if self.ai.get() {
+            return Ok(());
+        }
         let entrada = self.configuracion(CFG_GPIO_ENTRADA)?;
         let mut salida = self.configuracion(CFG_GPIO_SALIDA)?;
         let habilita = self.configuracion(CFG_GPIO_HABILITA)? | GPIO_CRISTAL | GPIO_PLL;
@@ -210,7 +228,9 @@ impl Comun {
             }
         }
         c.reloj(t, true)?;
-        c.retardo = if c.capacidades & CC_CAPACIDAD_PMU != 0 {
+        c.retardo = if !chip.sb {
+            retardo_con_pmu(chip.id)
+        } else if c.capacidades & CC_CAPACIDAD_PMU != 0 {
             match chip.id {
                 0x4312 | 0x4322 | 0x4328 => 7000,
                 _ => 15000,
@@ -286,6 +306,54 @@ impl Comun {
             }
             t.a_nucleo(cc, CC_RELOJ_LENTO, v)
         }
+    }
+}
+
+/// Deja el gestor de energía de un chip AI como necesita la Wi-Fi: recursos,
+/// sin reloj lento en las esperas y los arreglos de cada chip.
+pub fn iniciar_pmu(t: &Tarjeta, chip: &Chip) -> Result<(), Fallo> {
+    if chip.sb || chip.capacidades & CC_CAPACIDAD_PMU == 0 {
+        return Ok(());
+    }
+    let Some(cc) = chip.nucleo(nucleo::COMUN) else { return Ok(()) };
+    let rev = t.de_nucleo(cc, PMU_CAPACIDADES)? & 0xFF;
+    let control = t.de_nucleo(cc, PMU_CONTROL)?;
+    let control = if rev == 1 { control & !PMU_SIN_ILP } else { control | PMU_SIN_ILP };
+    t.a_nucleo(cc, PMU_CONTROL, control)?;
+    // Los registros de control del chip, por dirección y dato.
+    let del_chip = |deja: u32, pone: u32| -> Result<(), Fallo> {
+        t.a_nucleo(cc, PMU_CHIPCTL_DIRECCION, 0)?;
+        t.de_nucleo(cc, PMU_CHIPCTL_DIRECCION)?;
+        let v = t.de_nucleo(cc, PMU_CHIPCTL_DATO)?;
+        t.a_nucleo(cc, PMU_CHIPCTL_DATO, (v & deja) | pone)
+    };
+    match chip.id {
+        0x4313 => {
+            t.a_nucleo(cc, PMU_RECURSOS_MINIMOS, 0x200D)?;
+            t.a_nucleo(cc, PMU_RECURSOS_MAXIMOS, 0xFFFF)?;
+            espera::pausa_ms(2);
+            del_chip(!0x7, 0x7)?;
+        }
+        // BCM43224 y 43421: más corriente en las patillas de los LED.
+        43224 | 43421 => {
+            if chip.rev == 0 {
+                let v = t.de_nucleo(cc, CC_CHIPCONTROL)?;
+                t.a_nucleo(cc, CC_CHIPCONTROL, v | 0x8000)?;
+                del_chip(!0x00F0_00F0, 0x00F0_00F0)?;
+            } else {
+                del_chip(!0xF0, 0xF0)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Los microsegundos que tarda el reloj rápido, que la MAC necesita saber.
+pub fn retardo_con_pmu(chip: u32) -> u16 {
+    match chip {
+        43224 | 43225 | 0x4313 => 3700,
+        _ => 15_000,
     }
 }
 
