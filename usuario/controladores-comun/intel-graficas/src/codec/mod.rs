@@ -21,6 +21,7 @@ mod mpeg2;
 mod sfc;
 mod superficie;
 mod tasa;
+mod vdenc;
 mod vp8;
 mod vp9;
 
@@ -259,11 +260,8 @@ impl Video {
         if self.chip.graficos >= 1200 {
             v.extend([lee(Norma::Av1, 8192, 8), lee(Norma::Av1, 8192, 10)]);
         }
-        // Las órdenes de VDEnc escritas son las de gen 9, 11 y 12.
-        if self.chip.graficos < 1250 {
-            let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
-            v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
-        }
+        let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
+        v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
         v
     }
 
