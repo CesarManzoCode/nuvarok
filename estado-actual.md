@@ -560,7 +560,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Intel Xe, Arc y Xe2: pantalla, dibujo y energía ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta; faltan el dibujo 3D, el reloj de memoria y la frecuencia variable ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
-  - [~] DisplayPort MST, eDP, brillo, frecuencia variable y HDR en AMD; falta YCbCr y 4:2:0 ([pantalla](docs/declaraciones/video-pantalla.md))
+  - [~] DisplayPort MST, eDP, brillo, frecuencia variable, HDR e YCbCr en AMD; falta 4:2:0 en las de DCN 3.0 en adelante ([pantalla](docs/declaraciones/video-pantalla.md))
   - [~] Decodificación AMD (H.264, HEVC, VP9, AV1, JPEG) y codificación H.264, HEVC y AV1 ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264 hasta DG1; en curso codificar HEVC, VP9 y AV1, y H.264 en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
@@ -601,7 +601,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 39. Cámaras, impresión y periféricos
   - [~] UVC, con su ventana, sus permisos y los programas de Linux por V4L2 ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
   - [~] MIPI Intel IPU3, IPU6 y IPU7, con enfoque y dos sensores a la vez en IPU6 y IPU7 ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
-  - [ ] MIPI AMD: el módulo está; falta su puerta en la gráfica ([isp4](docs/declaraciones/ctl-camara-isp4.md))
+  - [~] MIPI AMD con ISP 4.1.1 ([isp4](docs/declaraciones/ctl-camara-isp4.md))
   - [~] Impresoras USB, de red y por puerto paralelo (IPP, PCL, PostScript, ESC/POS), con PDF y PostScript dibujados por el sistema; falta la vista previa ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
   - [~] FTDI ([ftdi](docs/declaraciones/ctl-periferico-ftdi.md))
