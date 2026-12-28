@@ -1,7 +1,8 @@
-//! La interfaz de red de los chips cuyo canal se sabe sintonizar (los
-//! 802.11ax): encender y apagar, cambiar de canal, enviar y recibir, y ser
-//! estación o punto de acceso.
+//! La interfaz de red: encender y apagar, cambiar de canal, enviar y recibir,
+//! y ser estación o punto de acceso. El encendido y la sintonía son distintos
+//! en los 802.11ax y en los 802.11be.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -17,6 +18,8 @@ use controlador::familias::{Comun, Reanudacion};
 use realtek_wifi::{Regs, Via};
 
 use crate::anillos::{Entrega, Marca};
+use crate::be::rfk::{Apartados, Calibrador, Lazo};
+use crate::be::{self, phy};
 use crate::archivo::{Archivo, Imagen};
 use crate::capacidades::{self, Cadenas};
 use crate::chip::{Chip, Parametros};
@@ -27,11 +30,16 @@ use crate::efuse::Fabrica;
 use crate::envio;
 use crate::mac::FILTRO_RECEPCION;
 use crate::ordenes::Ordenes;
-use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega};
+use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, paquete_be};
 use crate::red::Firmware;
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
 use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac, puerto};
+
+/// 0: 2,4 GHz, 1: 5 y 2: 6.
+fn banda_de(s: &Sintonia) -> u8 {
+    if s.seis { 2 } else { u8::from(s.cinco) }
+}
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -39,7 +47,18 @@ const PRIMERO: Canal =
 
 struct Encendido {
     ordenes: Ordenes,
-    sintonizador: Sintonizador,
+    canalizador: Canalizador,
+}
+
+/// Lo que pone el canal, según la generación.
+enum Canalizador {
+    Ax(Sintonizador),
+    Be {
+        ganancias: Box<phy::Ganancias>,
+        lazo: Box<Lazo>,
+        /// La banda en que quedó ajustado el lazo de potencia.
+        banda: u8,
+    },
 }
 
 pub struct Radio {
@@ -77,6 +96,8 @@ pub struct Radio {
     por_contar: Vec<Entrega>,
     /// Categorías que se quedaron sin lugar, un bit por cada una.
     sin_lugar: u8,
+    /// Lo que llegó mientras se esperaba una calibración (802.11be).
+    apartados: Apartados,
 }
 
 impl Radio {
@@ -120,6 +141,7 @@ impl Radio {
             diario,
             por_contar: Vec::new(),
             sin_lugar: 0,
+            apartados: Apartados::default(),
         }
     }
 
@@ -134,6 +156,9 @@ impl Radio {
         let (chip, corte) = (self.par.chip, self.corte);
         if !self.tablas.completas() {
             return Err(Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae las tablas de potencia"));
+        }
+        if chip.es_be() {
+            return self.levantar_be();
         }
         let r = &mut self.regs;
         encendido::encender(r, chip, corte, None).con("encender el MAC")?;
@@ -184,9 +209,86 @@ impl Radio {
         potencia::poner(r, &self.tablas, &s, &pedido)?;
         self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
             .con("calibrar el canal")?;
-        aplicar_filtro(r, &self.filtro, None, false)?;
+        aplicar_filtro(r, false, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
-        Ok(Encendido { ordenes, sintonizador })
+        Ok(Encendido { ordenes, canalizador: Canalizador::Ax(sintonizador) })
+    }
+
+    /// El encendido de los 802.11be: dos imágenes de firmware (la del MAC y la
+    /// de la banda base) y las calibraciones a cargo de la primera.
+    fn levantar_be(&mut self) -> Result<Encendido, Fallo> {
+        let (chip, corte, par) = (self.par.chip, self.corte, self.par);
+        let lazo = Lazo::nuevo(&self.archivo, &self.fabrica).ok_or_else(|| {
+            Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae la deriva térmica de las dos cadenas")
+        })?;
+        let banda_base = self.archivo.banda_base_mcu(corte)?;
+        let r = &mut self.regs;
+        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+        be::descarga::cargar(r, par, corte, &self.imagen, &banda_base).con("cargar el firmware")?;
+        be::mac::preparar(r, corte).con("preparar el MAC")?;
+        let mut ordenes = Ordenes::default();
+        Firmware { r: &mut *r, par, ordenes: &mut ordenes }.preparar_acuses()?;
+        be::enlace::abrir(r)?;
+        ordenes.ajustar_descarga(r, par)?;
+        self.cadenas = Cadenas { tx: banda_base::cadenas(chip), rx: banda_base::cadenas(chip) };
+        let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
+            .con("encender la radio")?;
+        coexistencia::iniciar_be(r, self.fabrica.rfe, corte)?;
+        let s = Sintonia::de(&self.canal)?;
+        phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte).con("sintonizar el canal")?;
+        r.bus.escuchar().con("empezar a recibir")?;
+        let pedido = Pedido {
+            pais: self.pais,
+            primario_mhz: self.canal.primario,
+            permitidos: &self.permitidos,
+            del_usuario: self.potencia_del_usuario,
+            chip,
+            corte,
+        };
+        potencia::poner_be(r, &self.tablas, &s, &pedido)?;
+        aplicar_filtro(r, true, &self.filtro, None, false)?;
+        let mut calibrador = Calibrador {
+            par,
+            ordenes: &mut ordenes,
+            apartados: &mut self.apartados,
+            version: self.imagen.numero,
+            corte,
+        };
+        // Una calibración que no acaba no impide usar la radio: queda dicho.
+        let fallos = [calibrador.al_encender(r, &s), calibrador.en_el_canal(r, &s, &lazo)];
+        for f in fallos.into_iter().filter_map(Result::err) {
+            self.anotar(f.texto);
+        }
+        Ok(Encendido {
+            ordenes,
+            canalizador: Canalizador::Be { ganancias: Box::new(ganancias), lazo: Box::new(lazo), banda: banda_de(&s) },
+        })
+    }
+
+    /// Las calibraciones del canal puesto en los 802.11be. Al recorrer canales
+    /// solo se ajusta el lazo de potencia cuando cambia la banda.
+    fn calibrar_be(&mut self, s: &Sintonia) {
+        let Some(Encendido { ordenes, canalizador: Canalizador::Be { lazo, banda, .. } }) = &mut self.encendido else {
+            return;
+        };
+        let mut calibrador = Calibrador {
+            par: self.par,
+            ordenes,
+            apartados: &mut self.apartados,
+            version: self.imagen.numero,
+            corte: self.corte,
+        };
+        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s);
+        let hecho = if !self.recorriendo {
+            calibrador.en_el_canal(&mut self.regs, s, lazo)
+        } else if otra {
+            calibrador.al_recorrer(&mut self.regs, s, lazo)
+        } else {
+            Ok(())
+        };
+        if let Err(f) = hecho {
+            self.anotar(f.texto);
+        }
     }
 
     fn arrancar(&mut self) -> Result<(), Fallo> {
@@ -208,6 +310,7 @@ impl Radio {
         self.encendido = None;
         self.predistorsion = None;
         self.sin_lugar = 0;
+        self.apartados = Apartados::default();
         self.recorriendo = false;
         self.conexion.olvidar();
         self.regs.bus.abandonar(&mut self.por_contar);
@@ -224,14 +327,29 @@ impl Radio {
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
-        e.sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
+        match &e.canalizador {
+            Canalizador::Ax(sintonizador) => {
+                sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
+            }
+            Canalizador::Be { ganancias, .. } => {
+                phy::sintonizar(&mut self.regs, ganancias, &self.fabrica, &s, self.corte)?;
+            }
+        }
         self.canal = *canal;
         self.poner_potencia()?;
+        self.sin_calibrar = self.recorriendo;
+        self.calibrar_canal(&s)
+    }
+
+    fn calibrar_canal(&mut self, s: &Sintonia) -> Result<(), Fallo> {
+        if self.par.chip.es_be() {
+            self.calibrar_be(s);
+            return Ok(());
+        }
         let Some(e) = &mut self.encendido else {
             return Ok(());
         };
-        self.sin_calibrar = self.recorriendo;
-        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, !self.sin_calibrar)
+        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, !self.sin_calibrar)
             .con("calibrar el canal")?;
         Ok(())
     }
@@ -242,13 +360,8 @@ impl Radio {
             return Ok(());
         }
         let s = Sintonia::de(&self.canal)?;
-        let Some(e) = &mut self.encendido else {
-            return Ok(());
-        };
         self.sin_calibrar = false;
-        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
-            .con("calibrar el canal")?;
-        Ok(())
+        self.calibrar_canal(&s)
     }
 
     /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.
@@ -265,6 +378,9 @@ impl Radio {
             chip: self.par.chip,
             corte: self.corte,
         };
+        if self.par.chip.es_be() {
+            return potencia::poner_be(&mut self.regs, &self.tablas, &s, &pedido);
+        }
         potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }
 
@@ -305,7 +421,7 @@ impl Radio {
 
     fn filtro_del_chip(&mut self) -> Result<(), Fallo> {
         let modo = self.conexion.interfaz().map(|i| i.modo);
-        aplicar_filtro(&mut self.regs, &self.filtro, modo, self.recorriendo)
+        aplicar_filtro(&mut self.regs, self.par.chip.es_be(), &self.filtro, modo, self.recorriendo)
     }
 
     /// Convierte los avisos de entrega en lo que espera el servicio.
@@ -343,8 +459,33 @@ impl Radio {
         self.contar(n);
     }
 
+    /// Reparte lo recibido: lo que llega en `bloques` y lo que se apartó al
+    /// esperar una calibración.
+    fn repartir(&mut self, bloques: Vec<Vec<u8>>, n: &mut Novedades) {
+        let mut todos = core::mem::take(&mut self.apartados.bloques);
+        todos.extend(bloques);
+        self.por_contar.append(&mut self.apartados.entregas);
+        let mut pendientes = Vec::new();
+        for b in &todos {
+            self.bloque(b, &mut pendientes, n);
+        }
+        n.tramas.extend(pendientes.into_iter().map(|(_, t)| t));
+        self.contar(n);
+        for t in &n.tramas {
+            self.cuentas.rx_tramas += 1;
+            self.cuentas.rx_bytes += t.datos.len() as u64;
+            if t.marcas & recibida::FCS_MAL != 0 {
+                self.cuentas.rx_errores += 1;
+            }
+        }
+    }
+
     fn bloque(&mut self, bloque: &[u8], pendientes: &mut Vec<(u8, Trama)>, n: &mut Novedades) {
-        for p in Paquetes(bloque) {
+        // Los 802.11be traen un paquete por búfer.
+        let be = self.par.chip.es_be();
+        let unico = if be { paquete_be(bloque) } else { None };
+        let varios = (!be).then(|| Paquetes(bloque));
+        for p in unico.into_iter().chain(varios.into_iter().flatten()) {
             match p.tipo {
                 TRAMA => {
                     if let Some(mut t) = p.trama(self.canal.primario) {
@@ -377,7 +518,13 @@ impl Radio {
 }
 
 /// Qué se deja pasar: cada condición quitada es un tipo más de trama que llega.
-fn aplicar_filtro(r: &mut Regs<Bus>, filtro: &Filtro, modo: Option<Modo>, recorriendo: bool) -> Result<(), Fallo> {
+fn aplicar_filtro(
+    r: &mut Regs<Bus>,
+    be: bool,
+    filtro: &Filtro,
+    modo: Option<Modo>,
+    recorriendo: bool,
+) -> Result<(), Fallo> {
     // Coincidencia de la dirección propia, de difusión y de grupo, las dos de
     // la memoria de direcciones y la comprobación de balizas.
     const PROPIA: u32 = 1 << 1;
@@ -385,7 +532,7 @@ fn aplicar_filtro(r: &mut Regs<Bus>, filtro: &Filtro, modo: Option<Modo>, recorr
     const GRUPO: u32 = 1 << 3;
     const EN_MEMORIA: u32 = 1 << 4 | 1 << 5;
     const BALIZAS: u32 = 1 << 7;
-    let mut v = FILTRO_RECEPCION;
+    let (registro, mut v) = if be { (0x1_1420, be::mac::FILTRO) } else { (0xce20, FILTRO_RECEPCION) };
     if modo == Some(Modo::Monitor) {
         v &= !(PROPIA | DIFUSION | GRUPO | EN_MEMORIA | BALIZAS);
         v |= 1;
@@ -407,8 +554,8 @@ fn aplicar_filtro(r: &mut Regs<Bus>, filtro: &Filtro, modo: Option<Modo>, recorr
         v |= 1 << 11;
     }
     // Los bits 16 a 21 son el largo máximo, que se conserva.
-    let largo = r.l32(0xce20) & 0x003f_0000;
-    r.e32(0xce20, v & !0x003f_0000 | largo);
+    let largo = r.l32(registro) & 0x003f_0000;
+    r.e32(registro, v & !0x003f_0000 | largo);
     r.comprobar("poner el filtro de recepción")
 }
 
@@ -479,7 +626,7 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas, self.par.chip == Chip::R8852c)
+            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a))
         }
     }
 
@@ -516,19 +663,7 @@ impl ControladorWifi for Radio {
             }
             Err(f) => self.anotar(format!("recoger lo recibido: {}", f.texto)),
         }
-        let mut pendientes = Vec::new();
-        for b in &bloques {
-            self.bloque(b, &mut pendientes, &mut n);
-        }
-        n.tramas.extend(pendientes.into_iter().map(|(_, t)| t));
-        self.contar(&mut n);
-        for t in &n.tramas {
-            self.cuentas.rx_tramas += 1;
-            self.cuentas.rx_bytes += t.datos.len() as u64;
-            if t.marcas & recibida::FCS_MAL != 0 {
-                self.cuentas.rx_errores += 1;
-            }
-        }
+        self.repartir(bloques, &mut n);
         n
     }
 
@@ -546,11 +681,12 @@ impl ControladorWifi for Radio {
             return n;
         }
         let atascado = self.regs.bus.envejecer(&mut self.por_contar);
-        self.contar(&mut n);
+        self.repartir(Vec::new(), &mut n);
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
             self.anotar(format!("revisar la red: {}", f.texto));
         }
-        if self.encendido.is_some() && !self.recorriendo {
+        // Los 802.11be llevan estos seguimientos en el firmware.
+        if self.encendido.is_some() && !self.recorriendo && !self.par.chip.es_be() {
             let ancho = self.medio().ancho;
             calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil());
             if let Some(curva) = &self.predistorsion
