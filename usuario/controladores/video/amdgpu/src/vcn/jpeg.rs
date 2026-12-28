@@ -1,4 +1,5 @@
-//! Decodificador JPEG de VCN 2.0 a 5.0. No lleva microcódigo: un anillo
+//! Decodificador JPEG de VCN 1 a 5.0. El de VCN 1 va dentro del motor de video
+//! (`jpeg1`); lo que sigue es de 2.0 en adelante. No lleva microcódigo: un anillo
 //! propio (JRBC) ejecuta escrituras de registros. Entre versiones cambian
 //! dónde están los registros del aparato y cómo se le da energía y reloj
 //! (`Lugares`), y en VCN 5 cómo nombra el anillo los suyos (`Numeros`). Se enciende con el primer códec y se apaga con el
@@ -17,7 +18,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
 
-use super::flujo_jpeg;
+use super::{flujo_jpeg, jpeg1};
 use crate::base::chips::Version;
 use crate::base::memoria::Memorias;
 use crate::gpu::registros::{Reg, invalidar_hdp, limpiar, poner_bytes, poner32, sacar32};
@@ -170,9 +171,25 @@ const DE_VCN5: Lugares = Lugares {
     ..DE_VCN4
 };
 
-/// Los de la versión del bloque de video, si su JPEG se maneja. VCN 1 tiene
-/// otro anillo.
-pub fn lugares(version: Version) -> Option<&'static Lugares> {
+/// Cómo se maneja el JPEG de un chip.
+#[derive(Clone, Copy)]
+pub enum Forma {
+    /// Con anillo y energía propios, desde VCN 2.
+    Propio(&'static Lugares),
+    /// VCN 1: dentro del motor de video (`jpeg1`), con la base de su segmento 1.
+    DeVideo(u32),
+}
+
+/// La del bloque de video de esa versión, si su JPEG se maneja. `base`: la de
+/// su segmento 1.
+pub fn forma(version: Version, base: Option<u32>) -> Option<Forma> {
+    match version {
+        (1, 0, _) => base.map(Forma::DeVideo),
+        _ => lugares(version).map(Forma::Propio),
+    }
+}
+
+fn lugares(version: Version) -> Option<&'static Lugares> {
     match version {
         (2, 0, _) | (2, 2, _) | (3, 0, _) | (3, 1, _) => Some(&DE_VCN2),
         (4, 0, 0 | 2 | 4) => Some(&DE_VCN4),
@@ -332,17 +349,17 @@ const RELLENO: usize = 16;
 /// En el búfer de un cuadro, el flujo va después de la página de las órdenes.
 const LUGAR_FLUJO: usize = 4096;
 
-struct Ordenes(Vec<u32>);
+pub(super) struct Ordenes(pub(super) Vec<u32>);
 
 impl Ordenes {
-    fn paquete(&mut self, registro: u32, condicion: u32, clase: u32, valor: u32) {
+    pub(super) fn paquete(&mut self, registro: u32, condicion: u32, clase: u32, valor: u32) {
         self.0.push(registro & 0x3_ffff | condicion << 24 | clase << 28);
         self.0.push(valor);
     }
-    fn poner(&mut self, registro: u32, valor: u32) {
+    pub(super) fn poner(&mut self, registro: u32, valor: u32) {
         self.paquete(registro, 0, ESCRIBIR, valor);
     }
-    fn rellenar(&mut self) {
+    pub(super) fn rellenar(&mut self) {
         while self.0.len() % RELLENO != 0 {
             self.paquete(0, 0, NADA, 0);
         }
@@ -381,7 +398,7 @@ pub enum Como {
 }
 
 pub struct Jpeg {
-    lugares: &'static Lugares,
+    forma: Forma,
     corriente: CorrienteVideo,
     /// El reparto en baldosas se copia del motor gráfico 9; en los demás queda
     /// como lo dejó el firmware.
@@ -395,6 +412,8 @@ pub struct Jpeg {
     en_vuelo: Option<EnVuelo>,
     /// Lo que usaba un motor que no se dejó apagar.
     retenidos: Vec<EnVuelo>,
+    /// VCN 1 se colgó: hay que apagar el motor de video para reiniciarlo.
+    colgado: bool,
     resultados: BTreeMap<u64, Option<Falla>>,
     codecs: BTreeMap<u32, Codec>,
     siguiente: u32,
@@ -430,9 +449,9 @@ fn estado(regs: &dyn Registros, lugares: &Lugares) -> String {
 }
 
 impl Jpeg {
-    pub fn nuevo(memorias: &Memorias, lugares: &'static Lugares, corriente: CorrienteVideo, graficos9: bool) -> R<Jpeg> {
+    pub fn nuevo(memorias: &Memorias, forma: Forma, corriente: CorrienteVideo, graficos9: bool) -> R<Jpeg> {
         Ok(Jpeg {
-            lugares,
+            forma,
             corriente,
             graficos9,
             anillo: reservar(memorias, PALABRAS_ANILLO as usize * 4)?,
@@ -442,6 +461,7 @@ impl Jpeg {
             numero: 0,
             en_vuelo: None,
             retenidos: Vec::new(),
+            colgado: false,
             resultados: BTreeMap::new(),
             codecs: BTreeMap::new(),
             siguiente: 1,
@@ -457,10 +477,15 @@ impl Jpeg {
         if !self.retenidos.is_empty() {
             return Err(Falla::nueva("JPEG: el motor se colgó y no se dejó apagar"));
         }
-        self.dar_energia(regs)?;
-        let r = self.iniciar(regs);
+        let Forma::Propio(l) = self.forma else {
+            // Lo enciende el motor de video, y el anillo se programa en cada cuadro.
+            self.encendido = true;
+            return Ok(());
+        };
+        self.dar_energia(regs, l)?;
+        let r = self.iniciar(regs, l);
         self.encendido = r.is_ok();
-        r.map_err(|f| match self.detener(regs) {
+        r.map_err(|f| match self.detener(regs, l) {
             Ok(()) => f,
             Err(g) => Falla::nueva(format!("{}; y al apagarlo: {}", f, g)),
         })
@@ -468,9 +493,9 @@ impl Jpeg {
 
     /// Sin energía los demás registros del bloque no contestan: si esto falla
     /// no se toca ninguno.
-    fn dar_energia(&self, regs: &dyn Registros) -> R<()> {
+    fn dar_energia(&self, regs: &dyn Registros, l: &Lugares) -> R<()> {
         self.corriente.poner(regs, true)?;
-        if let Some((config, estado)) = self.lugares.regulador {
+        if let Some((config, estado)) = l.regulador {
             config.escribir(regs, DLDO_ENCENDER);
             estado.esperar(regs, "encendido del JPEG", DLDO_APAGADO, 0, PLAZO_ENCENDIDO_US)?;
         } else {
@@ -480,8 +505,7 @@ impl Jpeg {
         Ok(())
     }
 
-    fn iniciar(&mut self, regs: &dyn Registros) -> R<()> {
-        let l = self.lugares;
+    fn iniciar(&mut self, regs: &dyn Registros, l: &Lugares) -> R<()> {
         l.energia.cambiar(regs, ENERGIA_APAGADA, 0);
         l.reloj_control.cambiar(regs, l.reloj_andando.0, l.reloj_andando.1);
         l.reloj_cortes.cambiar(regs, l.cortes, 0);
@@ -509,8 +533,7 @@ impl Jpeg {
         Ok(())
     }
 
-    fn detener(&self, regs: &dyn Registros) -> R<()> {
-        let l = self.lugares;
+    fn detener(&self, regs: &dyn Registros, l: &Lugares) -> R<()> {
         l.jmi.cambiar(regs, JMI_REINICIO, JMI_REINICIO);
         l.reloj_control.cambiar(regs, l.reloj_parado.0, l.reloj_parado.1);
         l.reloj_cortes.cambiar(regs, l.cortes, l.cortes);
@@ -532,14 +555,48 @@ impl Jpeg {
             return Ok(());
         }
         self.encendido = false;
-        let r = self.detener(regs);
+        let r = match self.forma {
+            Forma::Propio(l) => self.detener(regs, l),
+            Forma::DeVideo(_) => Ok(()),
+        };
         if let Some(e) = self.en_vuelo.take() {
             self.anotar(e.trabajo, Some(Falla::nueva(format!("JPEG: {}", motivo))));
-            if r.is_err() {
+            // En VCN 1 lo que va a medias solo lo corta apagar el motor de video.
+            let dentro = matches!(self.forma, Forma::DeVideo(_));
+            self.colgado |= dentro;
+            if r.is_err() || dentro {
                 self.retenidos.push(e);
             }
         }
         r
+    }
+
+    /// Si va dentro del motor de video (VCN 1): ese motor tiene que estar en
+    /// marcha y no puede trabajar a la vez.
+    pub fn de_video(&self) -> bool {
+        matches!(self.forma, Forma::DeVideo(_))
+    }
+
+    /// Espera al cuadro en vuelo, si hay uno. Su fallo queda anotado en él.
+    pub fn vaciar(&mut self, regs: &dyn Registros, memorias: &Memorias) {
+        if let Some(trabajo) = self.en_vuelo.as_ref().map(|e| e.trabajo) {
+            let _ = self.esperar(regs, memorias, trabajo);
+        }
+    }
+
+    /// Si hay que apagar el motor de video para soltar lo que quedó a medias.
+    pub fn pide_reinicio(&self) -> bool {
+        self.colgado
+    }
+
+    /// El motor de video se apagó: ya no lee nada.
+    pub fn reiniciado(&mut self) {
+        self.colgado = false;
+        self.retenidos.clear();
+    }
+
+    pub fn sin_codecs(&self) -> bool {
+        self.codecs.is_empty()
     }
 
     // --- Códecs -----------------------------------------------------------------------------
@@ -595,30 +652,45 @@ impl Jpeg {
                 cuadro.ancho, cuadro.alto, destino.ancho, destino.alto
             )));
         }
-        if let Some(trabajo) = self.en_vuelo.as_ref().map(|e| e.trabajo) {
-            let _ = self.esperar(regs, memorias, trabajo);
-        }
+        self.vaciar(regs, memorias);
         self.encender(regs)?;
 
         // En múltiplos de 128 bytes; la reserva viene en cero.
         let largo = cuadro.datos.len().next_multiple_of(128);
         let flujo = reservar(memorias, LUGAR_FLUJO + largo)?;
         poner_bytes(&*flujo, LUGAR_FLUJO, &cuadro.datos);
-        let numeros = self.lugares.numeros;
-        let ib = ordenes(numeros, flujo.direccion() + LUGAR_FLUJO as u64, largo as u32 / 4, destino);
+        let comprimido = flujo.direccion() + LUGAR_FLUJO as u64;
+        let ib = match self.forma {
+            Forma::Propio(l) => ordenes(l.numeros, comprimido, largo as u32 / 4, destino),
+            Forma::DeVideo(base) => jpeg1::ordenes(base, comprimido, largo as u32 / 4, destino),
+        };
         for (i, p) in ib.iter().enumerate() {
             poner32(&*flujo, i * 4, *p);
         }
 
         self.numero = self.numero.wrapping_add(1).max(1);
         let valla = self.numero;
-        let vuelta = vuelta(numeros, self.anillo.direccion(), self.valla.direccion(), flujo.direccion(), ib.len() as u32, valla);
+        let (anillo, donde, ordenes, cuantas) =
+            (self.anillo.direccion(), self.valla.direccion(), flujo.direccion(), ib.len() as u32);
+        let vuelta = match self.forma {
+            Forma::Propio(l) => vuelta(l.numeros, anillo, donde, ordenes, cuantas, valla),
+            Forma::DeVideo(base) => {
+                // VCN 1 no dice cuánto mide su anillo: cada cuadro empieza en cero.
+                limpiar(&*self.anillo, 0, self.anillo.largo());
+                jpeg1::iniciar(regs, anillo, REPARTO_GRAFICO.leer(regs))?;
+                self.escritura = 0;
+                jpeg1::vuelta(base, anillo, donde, ordenes, cuantas, valla)
+            }
+        };
         for p in &vuelta {
             poner32(&*self.anillo, self.escritura as usize * 4, *p);
             self.escritura = (self.escritura + 1) % PALABRAS_ANILLO;
         }
         memorias.vaciar_hdp();
-        self.lugares.escritura.escribir(regs, self.escritura);
+        match self.forma {
+            Forma::Propio(l) => l.escritura.escribir(regs, self.escritura),
+            Forma::DeVideo(_) => jpeg1::avanzar(regs, self.escritura),
+        }
 
         let trabajo = DE_JPEG | u64::from(valla);
         self.en_vuelo = Some(EnVuelo {
@@ -654,7 +726,10 @@ impl Jpeg {
             return;
         }
         let errores = MOTOR_ERRORES.iter().fold(0u32, |m, (bit, _)| m | bit);
-        let mal = self.lugares.anillo_estado.leer(regs) & ANILLO_ERRORES != 0 || self.lugares.motor_estado.leer(regs) & errores != 0;
+        let mal = match self.forma {
+            Forma::Propio(l) => l.anillo_estado.leer(regs) & ANILLO_ERRORES != 0 || l.motor_estado.leer(regs) & errores != 0,
+            Forma::DeVideo(_) => jpeg1::mal(regs),
+        };
         if llego && !mal {
             self.en_vuelo = None;
             // El procesador va a leer lo que el motor escribió.
@@ -666,7 +741,11 @@ impl Jpeg {
             return;
         }
         let que = if llego { "el motor rechazó el cuadro" } else { "el cuadro no terminó a tiempo" };
-        let mut motivo = format!("{}: {}", que, estado(regs, self.lugares));
+        let dice = match self.forma {
+            Forma::Propio(l) => estado(regs, l),
+            Forma::DeVideo(_) => jpeg1::estado(regs),
+        };
+        let mut motivo = format!("{}: {}", que, dice);
         if let Err(f) = self.apagar(regs, &motivo) {
             motivo.push_str(&format!("; y no se dejó apagar: {}", f));
             self.anotar(trabajo, Some(Falla::nueva(format!("JPEG: {}", motivo))));

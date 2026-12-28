@@ -34,6 +34,10 @@ pub(crate) const fn buzon(segmento: usize) -> Buzon {
 /// La 13.0.5 usa C2PMSG 2, 34 y 33, en otro lugar.
 const BUZON_13_0_5: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
 
+/// Mensajes de la SMU de Raven, Picasso y Raven 2 para el motor de video.
+const RAVEN_APAGAR_VIDEO: u32 = 0x0b;
+const RAVEN_ENCENDER_VIDEO: u32 = 0x0c;
+
 /// El buzón por el que se le habla a cada procesador de energía.
 pub(crate) const fn buzon_de(mp1_version: Version) -> Buzon {
     match mp1_version {
@@ -150,7 +154,9 @@ impl Energia {
                 CorrienteVideo::Buzon { buzon: *buzon, encender: *encender, apagar: *apagar, argumento: 0 }
             }
             Fuente::Tarjeta(t) => t.video(),
-            Fuente::Raven => CorrienteVideo::Ninguna,
+            Fuente::Raven => {
+                CorrienteVideo::Buzon { buzon: buzon(0), encender: RAVEN_ENCENDER_VIDEO, apagar: RAVEN_APAGAR_VIDEO, argumento: 0 }
+            }
         }
     }
 

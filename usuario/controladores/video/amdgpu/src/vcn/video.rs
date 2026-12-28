@@ -377,6 +377,17 @@ impl Video {
         })
     }
 
+    /// En VCN 1 el JPEG va dentro del motor: lo enciende, con el video quieto.
+    pub fn prestar(&mut self, regs: &dyn Registros, memorias: &Memorias) -> R<()> {
+        self.vaciar(regs);
+        self.motor.encender(regs, memorias)
+    }
+
+    /// Devuelto el préstamo, sin sesiones el motor se apaga.
+    pub fn devolver(&mut self, regs: &dyn Registros) -> R<()> {
+        if self.sin_sesiones() { self.apagar_motores(regs) } else { Ok(()) }
+    }
+
     /// Espera al trabajo en vuelo, si hay uno. Su fallo queda anotado en él.
     fn vaciar(&mut self, regs: &dyn Registros) {
         if let Some(trabajo) = self.en_vuelo.as_ref().map(|v| v.trabajo) {
