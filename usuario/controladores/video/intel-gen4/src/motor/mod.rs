@@ -8,6 +8,7 @@
 //! Al final de cada uno el motor escribe su número, que es como se sabe que
 //! terminó; si deja de avanzar, se reinicia y sus trabajos fallan.
 
+mod ilk;
 mod anillo;
 mod contexto;
 mod dibujo;
@@ -145,6 +146,8 @@ pub struct Motores {
     /// Lo mapeado en el espacio de dibujo del módulo: dirección → búfer y
     /// largo.
     internos: BTreeMap<u64, (u32, u64)>,
+    /// Ironlake: la imagen de energía y la de contexto que pide su RC6.
+    rc6_ilk: Option<(u64, u64)>,
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -200,6 +203,7 @@ impl Motores {
             falta_reinicio_pci: false,
             hojas: BTreeMap::new(),
             internos: BTreeMap::new(),
+            rc6_ilk: None,
         };
         m.preparar(regs)?;
         // El contexto del módulo: en gen 8 hace falta uno para cada motor, y
@@ -208,6 +212,9 @@ impl Motores {
         m.contextos.insert(DEL_MODULO, propio);
         let bases = m.bases();
         m.energia.activar(regs, &bases)?;
+        if let Err(f) = m.abrir_rc6_ilk(regs, bufers) {
+            m.notas.push(format!("FALLO al encender RC6: {}", f));
+        }
         notas_arranque.append(&mut m.notas.clone());
         Ok(m)
     }
@@ -731,6 +738,7 @@ impl Motores {
         if let Err(f) = self.terminar(regs) {
             notas.push(format!("FALLO al suspender los motores: {}", f));
         }
+        self.apagar_rc6_ilk(regs);
         self.energia.desactivar(regs);
         notas
     }
@@ -746,6 +754,7 @@ impl Motores {
             notas.push(format!("FALLO al detener los motores: {}", f));
             return notas;
         }
+        self.apagar_rc6_ilk(regs);
         for i in 0..self.motores.len() {
             let Some((clase, base)) = self.motores.get(i).map(|m| (m.clase, m.base)) else { continue };
             if self.chip.generacion() < 8 {
@@ -772,7 +781,8 @@ impl Motores {
         }
         self.preparar(regs)?;
         let bases = self.bases();
-        self.energia.reanudar(regs, &bases)
+        self.energia.reanudar(regs, &bases)?;
+        self.encender_rc6_ilk(regs)
     }
 
     pub fn describir(&self) -> String {

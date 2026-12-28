@@ -331,10 +331,36 @@ pub fn preparar_3d(c: &mut Vec<u32>, plataforma: Plataforma, borrador: u64) {
         Plataforma::Broadwell | Plataforma::Cherryview => (8, &[(0x7034, 0x6000_0060)]),
         _ => return,
     };
+    // Los arreglos de errores que van en el contexto (registros con máscara:
+    // los bits altos dicen cuáles cambian).
+    let si = |b: u32| b << 16 | b;
+    let comunes = [
+        // Escrituras de registros en orden y sin el modo de giro asíncrono.
+        (INSTPM, si(1 << 7)),
+        (0x209c, si(1 << 14)),
+        // Sin apagado parcial de instrucciones ni del reloj de los hilos.
+        (0xe4f0, si(1 << 8 | 1 << 5)),
+        // La optimización de Z jerárquica, encendida; la de plantilla 4×4, no.
+        (0x7000, 1 << 18),
+        (0x7004, si(1 << 6)),
+        // Reparto de los píxeles en bloques de 16×4.
+        (0x7008, (1 << 9 | 1 << 7) << 16 | 1 << 9),
+    ];
+    let propios: &[(u32, u32)] = match plataforma {
+        Plataforma::Broadwell => &[
+            // La puerta de datos sin coherencia, y que su contexto lo recuerde.
+            (0x7300, 0x0830_0830),
+            (0xe4f4, 0x0001_0001),
+            (0xe184, 0x0002_0002),
+        ],
+        Plataforma::Cherryview => &[(0x7300, 0x0810_0810), (0x7018, 0x8000_8000)],
+        _ => &[],
+    };
+    let arreglos = if generacion == 8 { &comunes[..] } else { &[] };
     // La L3 solo se reparte con el motor vacío y sus datos escritos.
     let vaciar = PC_PARAR | PC_VACIAR_RENDER | PC_VACIAR_DATOS | PC_VACIAR_PROFUNDIDAD;
     pipe_control(c, generacion, vaciar | PC_EN_GGTT_IVB | PC_ESCRIBIR, borrador, 0);
-    for &(registro, valor) in reparto.iter().chain(&[(INSTPM, 0x0040_0040)]) {
+    for &(registro, valor) in reparto.iter().chain(&[(INSTPM, 0x0040_0040)]).chain(arreglos).chain(propios) {
         c.extend_from_slice(&[CARGAR_REGISTRO | 1, registro, valor]);
     }
 }

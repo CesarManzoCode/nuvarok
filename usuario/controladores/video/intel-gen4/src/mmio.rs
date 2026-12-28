@@ -57,6 +57,15 @@ impl Mmio {
         self.r.escribir32(reg, valor);
     }
 
+    /// Los registros de energía de Ironlake son de 16 bits.
+    pub fn gt_leer16(&self, reg: usize) -> u16 {
+        self.r.leer16(reg)
+    }
+
+    pub fn gt_escribir16(&self, reg: usize, valor: u16) {
+        self.r.escribir16(reg, valor);
+    }
+
     pub fn gt_esperar(&self, que: &str, reg: usize, mascara: u32, valor: u32, plazo_us: u64) -> Result<(), Fallo> {
         espera::bits(que, plazo_us, mascara, valor, || self.gt_leer(reg)).map(|_| ())
     }
