@@ -2,85 +2,19 @@
 //! imagen y la de la porción (ITU-T H.264, apartado 7.3), con su código de
 //! inicio y sin bytes de prevención, que los mete el motor.
 
-use alloc::vec::Vec;
+use crate::codec::escrito::Escrito;
 
-/// Bits escritos de mayor a menor.
-#[derive(Default)]
-pub(super) struct Escrito {
-    bytes: Vec<u8>,
-    bits: usize,
-}
-
-impl Escrito {
-    pub fn de_bytes(b: &[u8]) -> Escrito {
-        Escrito { bytes: b.to_vec(), bits: b.len() * 8 }
-    }
-
-    /// Una NAL nueva, con su código de inicio.
-    fn nal(referencia: u32, tipo: u32) -> Escrito {
-        let mut e = Escrito::de_bytes(&[0, 0, 0, 1]);
-        e.u(referencia << 5 | tipo, 8);
-        e
-    }
-
-    fn u(&mut self, v: u32, n: u32) {
-        for i in (0..n).rev() {
-            let resto = self.bits % 8;
-            if resto == 0 {
-                self.bytes.push(0);
-            }
-            if v >> i & 1 != 0
-                && let Some(b) = self.bytes.last_mut()
-            {
-                *b |= 0x80 >> resto;
-            }
-            self.bits += 1;
-        }
-    }
-
-    /// Exp-Golomb sin signo.
-    fn ue(&mut self, v: u32) {
-        let x = v.saturating_add(1);
-        let n = x.ilog2();
-        self.u(0, n);
-        self.u(x, n + 1);
-    }
-
-    /// Exp-Golomb con signo.
-    fn se(&mut self, v: i32) {
-        let n = if v > 0 { 2 * v.unsigned_abs() - 1 } else { 2 * v.unsigned_abs() };
-        self.ue(n);
-    }
-
-    /// `rbsp_trailing_bits`.
-    fn cerrar(&mut self) {
-        self.u(1, 1);
-        while self.bits % 8 != 0 {
-            self.u(0, 1);
-        }
-    }
-
-    pub fn largo(&self) -> usize {
-        self.bits
-    }
-
-    /// En palabras, con los bytes en el orden del flujo.
-    pub fn palabras(&self) -> Vec<u32> {
-        self.bytes
-            .chunks(4)
-            .map(|c| {
-                let mut b = [0u8; 4];
-                b[..c.len()].copy_from_slice(c);
-                u32::from_le_bytes(b)
-            })
-            .collect()
-    }
+/// Una NAL nueva, con su código de inicio.
+fn nal(referencia: u32, tipo: u32) -> Escrito {
+    let mut e = Escrito::de_bytes(&[0, 0, 0, 1]);
+    e.u(referencia << 5 | tipo, 8);
+    e
 }
 
 /// La cabecera de secuencia: perfil principal, números de cuadro de 8 bits, el
 /// orden de salida igual al de decodificación y una referencia.
 pub(super) fn secuencia(ancho: u32, alto: u32, nivel: u8) -> Escrito {
-    let mut e = Escrito::nal(3, 7);
+    let mut e = nal(3, 7);
     e.u(77, 8);
     e.u(0, 8);
     e.u(u32::from(nivel), 8);
@@ -110,7 +44,7 @@ pub(super) fn secuencia(ancho: u32, alto: u32, nivel: u8) -> Escrito {
 
 /// La cabecera de imagen: CABAC y el QP de partida.
 pub(super) fn imagen(qp: u32) -> Escrito {
-    let mut e = Escrito::nal(3, 8);
+    let mut e = nal(3, 8);
     e.ue(0); // pic_parameter_set_id
     e.ue(0); // seq_parameter_set_id
     e.u(1, 1); // entropy_coding_mode_flag

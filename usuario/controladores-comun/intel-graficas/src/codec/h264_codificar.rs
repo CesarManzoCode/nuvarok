@@ -13,29 +13,23 @@ mod cabeceras;
 mod moderno;
 mod tablas;
 
-use alloc::format;
-use alloc::vec::Vec;
-
-use controlador::fallo::{Con, Fallo};
+use controlador::fallo::Fallo;
 use controlador::familias::video::codec::{Codificado, Tasa};
 
 use self::tablas::{
     COSTE_HME, COSTE_VECTORES, LAMBDA_I, LAMBDA_P, MODOS, SALTO_P, UMBRAL_0_P, UMBRAL_1_P, UMBRAL_2_P, UMBRAL_3_P,
 };
-use super::Mesa;
+use super::escrito::Escrito;
 use super::lote::{Lote, direccion};
 use super::mfx::{self, mfx};
 use super::superficie::{self, Forma, Lineal};
 use super::tasa::Control;
 use super::vdenc::{self, vdenc};
+use super::{Escritor, Mesa};
 use crate::memoria::Bufer;
 
 /// El contador de bytes del flujo del cuadro, desde los registros del VDBOX.
 const BYTES_DEL_CUADRO: u32 = 0x8a0;
-const MI_STORE_REGISTER_MEM: u32 = 0x24 << 23 | 2;
-const MI_FLUSH_DW: u32 = 0x26 << 23;
-/// Vacía la caché de la tubería de video.
-const INVALIDAR_VIDEO: u32 = 1 << 7;
 
 /// Los tipos de cuadro como los nombra VDEnc.
 const I: usize = 0;
@@ -154,13 +148,14 @@ impl Codificador {
             hay_referencia: false,
         }
     }
+}
 
-    /// Lo que se perdió al dormir: el siguiente cuadro vuelve a ser clave.
-    pub fn olvidar(&mut self) {
+impl Escritor for Codificador {
+    fn olvidar(&mut self) {
         self.hay_referencia = false;
     }
 
-    pub fn soltar(&mut self, mesa: &mut Mesa<'_>) {
+    fn soltar(&mut self, mesa: &mut Mesa<'_>) {
         let [r0, r1] = core::mem::take(&mut self.reconstruidos);
         let [c0, c1] = core::mem::take(&mut self.reducidos);
         let sueltos = [self.filas.take(), self.origen.take(), r0, r1, c0, c1, self.flujo.take(), self.estado.take()];
@@ -170,8 +165,7 @@ impl Codificador {
         self.hay_referencia = false;
     }
 
-    /// Codifica `origen`, del tamaño del códec, en el VDBOX `vdbox` (el primero).
-    pub fn cuadro(&mut self, mesa: &mut Mesa<'_>, vdbox: usize, vebox: usize, origen: &Lineal, clave: bool) -> Result<Codificado, Fallo> {
+    fn cuadro(&mut self, mesa: &mut Mesa<'_>, vdbox: usize, vebox: usize, origen: &Lineal, clave: bool) -> Result<Codificado, Fallo> {
         let clave = clave || !self.hay_referencia;
         let tipo = if clave { I } else { P };
         let (mbw, mbh) = (self.ancho.div_ceil(16), self.alto.div_ceil(16));
@@ -228,36 +222,13 @@ impl Codificador {
         }
         let qp_de_imagen = if clave { qp } else { self.qp_de_imagen };
         // Un byte cero aparte y la cabecera de la porción sin el suyo.
-        insertar(&mut l, &cabeceras::Escrito::de_bytes(&[0]), Insercion::Cero);
+        insertar(&mut l, &Escrito::de_bytes(&[0]), Insercion::Cero);
         insertar(&mut l, &cabeceras::porcion(clave, numero, idr, qp as i32 - qp_de_imagen as i32), Insercion::Porcion);
         terminar_porcion(&mut l, &cuadro);
 
-        let o = l.orden(MI_FLUSH_DW, 4);
-        o[0] |= INVALIDAR_VIDEO;
-        l.palabra(MI_STORE_REGISTER_MEM);
-        l.palabra(self.registros + BYTES_DEL_CUADRO);
-        l.palabra(estado as u32);
-        l.palabra((estado >> 32) as u32);
-
-        if let Some(b) = &self.estado {
-            b.memoria.escribir(0, &[0; 4]).con("limpiar el contador del cuadro")?;
-        }
+        vdenc::contar(&mut l, self.registros + BYTES_DEL_CUADRO, estado);
         // Si el trabajo falla, la referencia queda como estaba.
-        mesa.ejecutar(vdbox, &l.palabras, "codificar un cuadro")?;
-
-        let mut cuantos = [0u8; 4];
-        if let Some(b) = &self.estado {
-            b.memoria.leer(0, &mut cuantos).con("leer cuánto ocupa el cuadro")?;
-        }
-        let cuantos = u32::from_le_bytes(cuantos) as usize;
-        if cuantos == 0 || cuantos as u64 > largo_flujo {
-            return Err(Fallo::protocolo(format!("VDEnc dio un cuadro de {cuantos} bytes")));
-        }
-        let mut datos = Vec::new();
-        datos.resize(cuantos, 0);
-        if let Some(b) = &self.flujo {
-            b.memoria.leer(0, &mut datos).con("leer el cuadro codificado")?;
-        }
+        let datos = vdenc::recoger(mesa, vdbox, &l, &self.estado, &self.flujo, largo_flujo)?;
 
         self.control.anotar(clave, datos.len());
         self.qp_de_imagen = qp_de_imagen;
@@ -376,6 +347,9 @@ fn preparar_vdenc(l: &mut Lote, c: &Cuadro, filas: u64) {
     direccion(o, 16, fila);
     direccion(o, 22, c.referencia.0);
     direccion(o, 34, estadisticas);
+    if c.version >= 1200 {
+        o[vdenc::HISTOGRAMA] = vdenc::SITIO_DEL_HISTOGRAMA;
+    }
     if c.moderno() {
         // La copia a un cuarto que se escribe y la fila intra de MFX.
         direccion(o, 49, c.reducido.0);
@@ -531,12 +505,8 @@ enum Insercion {
 
 /// Bytes que van tal cual al flujo; fuera del código de inicio y el tipo de la
 /// NAL, el motor mete los bytes de prevención.
-fn insertar(l: &mut Lote, que: &cabeceras::Escrito, como: Insercion) {
+fn insertar(l: &mut Lote, que: &Escrito, como: Insercion) {
     let palabras = que.palabras();
-    let sobran = match que.largo() % 32 {
-        0 => 32,
-        n => n as u32,
-    };
     let modo = match como {
         // Sin prevención en los primeros 5 bytes.
         Insercion::Cabecera => 5 << 4 | 1 << 3,
@@ -544,15 +514,15 @@ fn insertar(l: &mut Lote, que: &cabeceras::Escrito, como: Insercion) {
         Insercion::Porcion => 1 << 14 | 5 << 4 | 1 << 3 | 1 << 2,
     };
     let o = l.orden(mfx(0, 2, 8), 2 + palabras.len());
-    o[1] = modo | sobran << 8;
+    o[1] = modo | que.sobran() << 8;
     o[2..].copy_from_slice(&palabras);
 }
 
 /// Los pesos, el recorrido de VDEnc y el vaciado de la tubería.
 fn terminar_porcion(l: &mut Lote, c: &Cuadro) {
     if c.moderno() {
-        vdenc::pesos_neutros(l);
-        vdenc::recorrer(l, (0, 0), (0, c.mbs.1));
+        vdenc::pesos_neutros(l, c.version);
+        vdenc::recorrer(l, (0, 0), (0, c.mbs.1), true);
         vdenc::vaciar(l, vdenc::MFX_HECHO);
         return;
     }

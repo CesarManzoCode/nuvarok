@@ -503,7 +503,7 @@ fn superficie_avp(l: &mut Lote, cual: u32, f: &Forma) {
 
 /// Abre la tubería de AVP y elige decodificar AV1.
 fn abrir_tuberia(l: &mut Lote, chip: &Chip) {
-    l.orden(CONTROL_STATE, 3)[1] = 1;
+    l.orden(CONTROL_STATE, 3)[1] = 1 | mfx::sin_ahorro_de_reloj(chip);
     l.palabra(MFX_WAIT);
     let o = l.orden(PIPE_MODE_SELECT, if chip.graficos >= 1255 { 7 } else { 6 });
     o[1] = 2 << 5;
@@ -779,7 +779,9 @@ impl Av1 {
             o[2] = trozo.desde;
         }
         // Vacía las cachés de la tubería y espera a que AVP acabe.
-        l.orden(CONTROL_STATE, 3)[2] = 1 << 2;
+        let o = l.orden(CONTROL_STATE, 3);
+        o[1] = mfx::sin_ahorro_de_reloj(mesa.chip);
+        o[2] = 1 << 2;
         l.orden(VD_PIPELINE_FLUSH, 2)[1] = 1 << 4 | 1 << 5 | 1 << 20;
         mesa.ejecutar(mesa.motor, &l.palabras, "decodificar un cuadro AV1")?;
 

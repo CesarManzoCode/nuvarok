@@ -1,19 +1,21 @@
 //! Video comprimido en los motores de video de las gráficas de Intel: cada
 //! códec abierto lee las cabeceras de su flujo, arma las órdenes del VDBOX,
 //! escribe en cuadros propios en mosaico y la VEBOX deja el resultado lineal en
-//! el búfer de quien pide. Al codificar (H.264), la VEBOX pasa el origen a
-//! mosaico y VDEnc escribe el flujo. Los contextos y el envío (execlists o GuC) son los
-//! de `motor.rs`; los búferes van en el espacio del módulo, cada uno en su
+//! el búfer de quien pide. Al codificar, la VEBOX pasa el origen a mosaico y
+//! VDEnc escribe el flujo. Los contextos y el envío (execlists o GuC) son los de
+//! `motor.rs`; los búferes van en el espacio del módulo, cada uno en su
 //! dirección de la GGTT. Cada trabajo se espera antes de volver. Declaración:
 //! `docs/declaraciones/intel-graficas.md`.
 
 mod almacen;
 mod av1;
 mod bits;
+mod escrito;
 mod h264;
 mod h264_codificar;
 mod hcp;
 mod hevc;
+mod hevc_codificar;
 mod jpeg;
 mod lote;
 mod mfx;
@@ -36,7 +38,6 @@ use controlador::familias::video::codec::{CapacidadCodec, Codificado, Codificar,
 use controlador::familias::video::EstadoTrabajo;
 use controlador::familias::video::tipos::{Formato, Operacion2d};
 
-use self::h264_codificar::Codificador;
 use self::lote::Lote;
 use self::superficie::{Forma, Lineal};
 use crate::chip::{Chip, Familia};
@@ -131,6 +132,15 @@ pub(crate) trait Lector: Send {
     fn soltar(&mut self, mesa: &mut Mesa<'_>);
 }
 
+/// Lo propio de codificar cada norma.
+pub(crate) trait Escritor: Send {
+    /// Codifica `origen` y espera al resultado. `clave` pide un cuadro I.
+    fn cuadro(&mut self, mesa: &mut Mesa<'_>, vdbox: usize, vebox: usize, origen: &Lineal, clave: bool) -> Result<Codificado, Fallo>;
+    /// La referencia se perdió: el siguiente cuadro es clave.
+    fn olvidar(&mut self);
+    fn soltar(&mut self, mesa: &mut Mesa<'_>);
+}
+
 struct Abierto {
     cliente: u32,
     motor: usize,
@@ -141,7 +151,7 @@ struct Abierto {
 
 enum Tarea {
     Lee { flujo: Option<Bufer>, lector: Box<dyn Lector> },
-    Escribe { codificador: Box<Codificador>, ancho: u32, alto: u32, listos: BTreeMap<u64, Codificado> },
+    Escribe { codificador: Box<dyn Escritor>, ancho: u32, alto: u32, listos: BTreeMap<u64, Codificado> },
 }
 
 impl Abierto {
@@ -260,8 +270,11 @@ impl Video {
         if self.chip.graficos >= 1200 {
             v.extend([lee(Norma::Av1, 8192, 8), lee(Norma::Av1, 8192, 10)]);
         }
-        let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
-        v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
+        let escribe = |norma, (ancho_maximo, alto_maximo), bits| CapacidadCodec { norma, codifica: true, ancho_maximo, alto_maximo, bits };
+        v.push(escribe(Norma::H264, (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO), 8));
+        if self.chip.graficos >= hevc_codificar::PRIMERA {
+            v.extend([8, 10].map(|bits| escribe(Norma::H265, hevc_codificar::MAXIMO, bits)));
+        }
         v
     }
 
@@ -297,14 +310,21 @@ impl Video {
     }
 
     fn escritor(&self, p: &PedidoCodec) -> Result<Tarea, Fallo> {
-        let (ancho_minimo, alto_minimo) = (h264_codificar::ANCHO_MINIMO, h264_codificar::ALTO_MINIMO);
+        let (ancho_minimo, alto_minimo) = match p.norma {
+            Norma::H265 => hevc_codificar::MINIMO,
+            _ => (h264_codificar::ANCHO_MINIMO, h264_codificar::ALTO_MINIMO),
+        };
         if p.ancho < ancho_minimo || p.alto < alto_minimo || p.ancho % 2 != 0 || p.alto % 2 != 0 {
             return Err(argumento(format!("codificar {}×{}: lados pares desde {ancho_minimo}×{alto_minimo}", p.ancho, p.alto)));
         }
         if matches!(p.tasa, Some(Tasa::Constante { bits_por_segundo: 0 } | Tasa::Variable { bits_por_segundo: 0, .. })) {
             return Err(argumento(String::from("una tasa de cero bits por segundo")));
         }
-        let codificador = Box::new(Codificador::nuevo(self.chip.graficos, self.registros, p.ancho, p.alto, p.tasa));
+        let codificador: Box<dyn Escritor> = match p.norma {
+            Norma::H264 => Box::new(h264_codificar::Codificador::nuevo(self.chip.graficos, self.registros, p.ancho, p.alto, p.tasa)),
+            Norma::H265 => Box::new(hevc_codificar::Codificador::nuevo(self.registros, (p.ancho, p.alto), p.formato == Formato::P010, p.tasa)),
+            _ => return Err(Fallo::no_soportado(&format!("codificar {:?}", p.norma))),
+        };
         Ok(Tarea::Escribe { codificador, ancho: p.ancho, alto: p.alto, listos: BTreeMap::new() })
     }
 
