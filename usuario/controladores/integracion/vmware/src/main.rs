@@ -1,5 +1,5 @@
-//! La integración con VMware: portapapeles, carpetas compartidas (HGFS) y el
-//! tamaño de la ventana, por la mensajería que presta `ctl-buses-vmware`. Los
+//! La integración con VMware: portapapeles, carpetas compartidas (HGFS), el
+//! tamaño de la ventana y los archivos arrastrados a ella, por la mensajería que presta `ctl-buses-vmware`. Los
 //! datos, en I-084. Declaración:
 //! `docs/declaraciones/ctl-integracion-vmware.md`.
 
@@ -8,7 +8,9 @@
 
 extern crate alloc;
 
+mod arrastre;
 mod hgfs;
+mod hgfs_servidor;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -27,6 +29,7 @@ use controlador::modulo::Diario;
 use controlador::remoto::anfitrion::Cliente;
 use controlador::{AparatoModulo, Causa, Contexto, Fallo, Regla};
 
+use arrastre::Arrastre;
 use hgfs::{Canal, SistemaHgfs};
 
 const AVISO: u32 = 0;
@@ -34,6 +37,12 @@ const AVISO: u32 = 0;
 const PEDIR: u32 = 1;
 const LEER_PORTAPAPELES: u32 = 2;
 const ESCRIBIR_PORTAPAPELES: u32 = 3;
+const RESPONDER: u32 = 4;
+/// La versión de arrastrar y soltar que se habla.
+const VERSION_ARRASTRE: &[u8] = b"tools.capability.dnd_version 4";
+const PREGUNTA_VERSION: &[u8] = b"vmx.capability.dnd_version";
+/// Que aquí hay un servidor HGFS.
+const SERVIDOR: &[u8] = b"tools.capability.hgfs_server toolbox 1";
 /// Lo que se anuncia para que la ventana pida su tamaño. La topología va antes
 /// que la resolución (lo exige el anfitrión) y con 2, que es como la entiende.
 const RASGOS: [&[u8]; 4] = [
@@ -64,6 +73,7 @@ struct Vmware {
     texto: String,
     /// El último error contado, para no repetirlo en cada vuelta.
     fallando: bool,
+    arrastre: Arrastre,
     diario: Diario,
 }
 
@@ -116,6 +126,56 @@ impl Vmware {
                 Err(f) => sucesos.push(Suceso::Aviso(format!("VMware: {}", f))),
             }
         }
+        self.anunciar_arrastre(sucesos);
+    }
+
+    /// Lo de arrastrar archivos: que hay servidor HGFS, la versión, y el saludo
+    /// si el anfitrión habla la 4.
+    fn anunciar_arrastre(&self, sucesos: &mut Vec<Suceso>) {
+        let pasos = self.pedir(PEDIR, SERVIDOR).and_then(|_| self.pedir(PEDIR, VERSION_ARRASTRE)).and_then(|_| {
+            let r = self.pedir(PEDIR, PREGUNTA_VERSION)?;
+            let version = r
+                .strip_prefix(b"1 ")
+                .and_then(|v| core::str::from_utf8(v).ok())
+                .and_then(|v| v.trim_end_matches('\0').trim().parse::<u32>().ok());
+            if version.is_some_and(|v| v >= 4) {
+                self.transportar(&arrastre::saludo())?;
+            }
+            Ok(())
+        });
+        if let Err(f) = pasos {
+            sucesos.push(Suceso::Aviso(format!("arrastrar archivos desde VMware: {}", f)));
+        }
+    }
+
+    fn transportar(&self, paquete: &[u8]) -> Result<(), Fallo> {
+        let mut mensaje = b"dnd.transport ".to_vec();
+        mensaje.extend_from_slice(paquete);
+        self.pedir(PEDIR, &mensaje).map(drop)
+    }
+
+    /// Lo que pide el anfitrión.
+    fn pedido(&mut self, p: &[u8], sucesos: &mut Vec<Suceso>) {
+        let corte = p.iter().position(|&b| b == b' ' || b == 0).unwrap_or(p.len());
+        let (nombre, resto) = p.split_at(corte);
+        let resto = resto.get(1..).unwrap_or_default();
+        match nombre {
+            b"Capabilities_Register" => self.anunciar(sucesos),
+            b"f" => {
+                let respuesta = self.arrastre.servidor.atender(resto, sucesos);
+                if let Err(f) = self.pedir(RESPONDER, &respuesta) {
+                    sucesos.push(Suceso::Aviso(format!("VMware: {}", f)));
+                }
+            }
+            b"dnd.transport" => {
+                for paquete in self.arrastre.paquete(resto, self.con_sesion, sucesos) {
+                    if let Err(f) = self.transportar(&paquete) {
+                        sucesos.push(Suceso::Aviso(format!("arrastrar archivos desde VMware: {}", f)));
+                    }
+                }
+            }
+            _ => sucesos.extend(medidas(&String::from_utf8_lossy(p))),
+        }
     }
 
     fn listar(&self) -> Result<Vec<String>, Fallo> {
@@ -131,17 +191,10 @@ impl Vmware {
 
     fn mirar(&mut self) -> Vec<Suceso> {
         let mut sucesos = Vec::new();
-        for _ in 0..32 {
+        for _ in 0..256 {
             let pedido = self.canal.tomar().recoger();
             match pedido {
-                Ok(Some(p)) => {
-                    let texto = String::from_utf8_lossy(&p);
-                    if texto.starts_with("Capabilities_Register") {
-                        self.anunciar(&mut sucesos);
-                    } else {
-                        sucesos.extend(medidas(&texto));
-                    }
-                }
+                Ok(Some(p)) => self.pedido(&p, &mut sucesos),
                 Ok(None) => break,
                 Err(f) => {
                     sucesos.push(Suceso::Aviso(format!("VMware: {}", f)));
@@ -191,6 +244,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorIntegracion>, Fallo>
         vueltas: 0,
         texto: String::new(),
         fallando: false,
+        arrastre: Arrastre::default(),
         diario,
     };
     let mut sucesos = Vec::new();
@@ -258,7 +312,11 @@ impl ControladorIntegracion for Vmware {
 
     fn sesion(&mut self, activa: bool) -> Vec<Suceso> {
         self.con_sesion = activa;
-        Vec::new()
+        let mut sucesos = Vec::new();
+        if !activa {
+            self.arrastre.abandonar(&mut sucesos);
+        }
+        sucesos
     }
 
     fn copiar(&mut self, texto: &str) -> Result<(), Fallo> {

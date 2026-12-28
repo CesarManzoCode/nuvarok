@@ -28,6 +28,8 @@ impl Familia for Integracion {
 /// Lo que mide como mucho un texto del portapapeles en cualquier sentido.
 pub const MAX_TEXTO: usize = 59 * 1024;
 /// Cuántas carpetas compartidas se atienden como mucho.
+/// El anfitrión no dice antes cuánto mide lo que manda.
+pub const TAMANO_DESCONOCIDO: u64 = u64::MAX;
 pub const MAX_CARPETAS: usize = 32;
 
 /// Una carpeta que el anfitrión comparte.
@@ -51,7 +53,8 @@ pub enum Suceso {
     Medida { pantalla: u32, ancho: u32, alto: u32 },
     /// Puede haber cambiado la lista de carpetas.
     Carpetas,
-    /// Empieza a llegar un archivo arrastrado al equipo.
+    /// Empieza a llegar un archivo arrastrado al equipo; `tamano` puede ser
+    /// [`TAMANO_DESCONOCIDO`].
     Empieza { archivo: u32, nombre: String, tamano: u64 },
     /// El trozo que sigue.
     Trozo { archivo: u32, datos: Vec<u8> },

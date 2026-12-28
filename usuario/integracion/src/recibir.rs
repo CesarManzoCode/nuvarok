@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use archivos::protocolo::{ErrorServicio, abrir};
 use comun::archivos::ErrorArchivos;
+use controlador::familias::integracion::TAMANO_DESCONOCIDO;
 
 /// Lo que se junta en memoria antes de escribirlo.
 const TANDA: usize = 256 * 1024;
@@ -87,7 +88,7 @@ impl Llegando {
     /// Escribe lo que falta y comprueba que llegó todo.
     pub fn terminar(&mut self, archivos: &archivos::Cliente) -> Result<(), String> {
         self.volcar(archivos)?;
-        if self.escrito != self.esperado {
+        if self.esperado != TAMANO_DESCONOCIDO && self.escrito != self.esperado {
             return Err(format!("{}: llegaron {} de {} bytes", self.ruta, self.escrito, self.esperado));
         }
         Ok(())
