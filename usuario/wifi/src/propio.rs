@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
-    Acceso, Akm, Ancho, Banda, Canal, Cifrado, Edca, Enlace, Envio, Estacion, EstadoEstacion, Formato, Interfaz, Mac, Modo, PuntoFirmware, Region,
+    Acceso, Akm, Ancho, Banda, Canal, Cifrado, Edca, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Formato, Interfaz, Mac, Modo, PuntoFirmware, Region,
     Seguridad, Trama, cambio, descarga, limite, sabe,
 };
 use wifi_80211::accion::{self, Accion as DeAccion};
@@ -207,18 +207,25 @@ impl Radio {
         let sirve = |region: &Region, c: &Canal| {
             region::admite(region, c, true) && (!region::con_radar(region, c) || (vigila && ancho_radar.is_none_or(|a| c.ancho.mhz() <= a.mhz())))
         };
+        let negado = |region: &Region, c: &Canal| {
+            if !vigila && region::admite(region, c, true) && region::con_radar(region, c) {
+                format!("el {} lo usan radares: para ofrecer una red ahí hay que vigilarlos, y esta tarjeta no sabe", c.texto())
+            } else {
+                format!("la región o la tarjeta no dejan ofrecer una red en el {}", c.texto())
+            }
+        };
         if let Some(c) = atado {
             if p.mhz != 0 && p.mhz != u32::from(c.primario) {
                 return Err(format!("con la conexión en marcha esta tarjeta solo puede usar su canal, el {}", c.texto()));
             }
-            return if sirve(&self.region, &c) { Ok(c) } else { Err(format!("la región no deja empezar una red en el {}", c.texto())) };
+            return if sirve(&self.region, &c) { Ok(c) } else { Err(negado(&self.region, &c)) };
         }
         if p.mhz != 0 {
             let primario = u16::try_from(p.mhz).map_err(|_| "ese canal no existe")?;
             let ancho = ancho_de(if p.ancho == 0 { 20 } else { p.ancho }).ok_or("el ancho tiene que ser 20, 40, 80, 160 o 320 MHz")?;
             let c = canales::propio(primario, ancho).ok_or("ese canal no existe con ese ancho")?;
             if self.banda(c.banda).is_none() || !sirve(&self.region, &c) {
-                return Err(format!("la región o la tarjeta no dejan ofrecer una red en el {}", c.texto()));
+                return Err(negado(&self.region, &c));
             }
             return match self.radares.puede(&self.region, &c, ahora) {
                 Radar::Vedado(h) => Err(format!("en el {} se vio un radar: no se puede usar en {} min", c.texto(), (h - ahora) / (60 * SEGUNDO) + 1)),
@@ -536,8 +543,16 @@ impl Radio {
         e.acceso = Acceso::Voz;
         e.a_dormida = fin;
         e.fin_de_servicio = fin;
-        if let Err(x) = self.chip.transmitir(&e) {
-            self.no_salio("una trama nula del punto de acceso", x);
+        match self.chip.transmitir(&e) {
+            Ok(()) => {}
+            // Hay chips que no toman nulas: el fin del periodo lo pone su firmware, y
+            // para ver si alguien sigue ahí sirve cualquier trama que tenga que acusar.
+            Err(ErrorTx::NoSoportado) if fin => {}
+            Err(ErrorTx::NoSoportado) => {
+                let n = self.dialogo();
+                self.mandar_accion(k, &accion::consulta(true, [n, 0]));
+            }
+            Err(x) => self.no_salio("una trama nula del punto de acceso", x),
         }
     }
 
@@ -578,6 +593,9 @@ impl Radio {
 
     /// Mira en cada trama de una estación si se duerme o si pide lo guardado.
     pub fn mirar_sueno(&mut self, k: usize, c: &Cabecera, ahora: i64) {
+        if self.avisa_sueno {
+            return;
+        }
         self.se_durmio(k, c.duerme(), ahora);
         let dispara = c.duerme() && c.tipo == DATOS && c.tid().is_some_and(|t| self.otras[k].e.uapsd & wifi_80211::ahorro::bit_uapsd(Acceso::de_tid(t)) != 0);
         if dispara {
@@ -1071,6 +1089,12 @@ impl Radio {
             None
         };
         let e = Estacion { id: self.libre(), interfaz: PUNTO, mac, wmm: true, enlaces: alloc::vec![enlace], ..Estacion::default() };
+        // El chip ya la tiene: se le dice qué número lleva, para sus claves.
+        if let Err(f) = self.chip.estacion(&e, EstadoEstacion::Asociada)
+            && f.causa != controlador::Causa::NoSoportado
+        {
+            self.quejarse("apuntar una estación", f);
+        }
         let mut o = Otra::nueva(e, ahora);
         o.estado = EstadoEstacion::Asociada;
         self.otras.push(o);

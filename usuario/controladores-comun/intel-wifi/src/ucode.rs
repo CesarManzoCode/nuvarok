@@ -78,6 +78,8 @@ pub struct Ucode {
     /// Bytes que cada imagen pagina.
     pub paginado: [u32; 3],
     ordenes: Vec<[u8; 4]>,
+    /// La revisión más nueva de las tablas del equipo que admite cada orden.
+    revisiones: Vec<[u8; 4]>,
     api: [u32; PALABRAS_API],
     capa: [u32; PALABRAS_CAPA],
     iml: Range<usize>,
@@ -116,6 +118,7 @@ impl Ucode {
             calibrar: [Calibrar::default(); 3],
             paginado: [0; 3],
             ordenes: Vec::new(),
+            revisiones: Vec::new(),
             api: [0; PALABRAS_API],
             capa: [0; PALABRAS_CAPA],
             iml: 0..0,
@@ -281,6 +284,7 @@ impl Ucode {
             54 => self.errores_umac = w(0) & !POR_CACHE,
             55 => self.errores_lmac[0] = w(0) & !POR_CACHE,
             57 if v.len() >= 8 => self.recuperar = Some((w(0), w(1))),
+            73 => self.revisiones.extend(v.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]])),
             74 => self.pnvm = donde,
             100 => self.estaciones = w(0),
             101 => self.enlaces = w(0),
@@ -340,6 +344,12 @@ impl Ucode {
         }
     }
 
+    /// Hasta qué revisión de su tabla admite esa orden, venga de UEFI o del ACPI, o
+    /// `falta` si el archivo no lo dice.
+    pub fn revision_equipo(&self, grupo: u8, orden: u8, uefi: bool, falta: u8) -> u8 {
+        self.revisiones.iter().find(|r| r[0] == orden && r[1] == grupo).map_or(falta, |r| r[if uefi { 3 } else { 2 }])
+    }
+
     /// La versión de lo que el firmware contesta o avisa con esa orden.
     pub fn version_aviso(&self, grupo: u8, orden: u8, falta: u8) -> u8 {
         match self.orden(grupo, orden).map(|o| o[3]) {
@@ -394,6 +404,29 @@ pub fn buscar_pnvm(d: &[u8], sku: [u32; 3], tipo_mac: u16, tipo_radio: u16) -> R
         }
     }
     Ok(None)
+}
+
+/// Lo mismo en la tabla de potencia reducida que el fabricante del equipo deja en
+/// una variable de UEFI (sin su cabecera): solo la separa por SKU.
+pub fn buscar_reducida(d: &[u8], sku: [u32; 3]) -> Result<Option<Pnvm>, Fallo> {
+    let mut hallado = Pnvm::default();
+    let mut suya = false;
+    for (tipo, v) in trocear(d)? {
+        match tipo {
+            64 if suya && !hallado.trozos.is_empty() => break,
+            64 => suya = v.len() >= 12 && [en32(v, 0), en32(v, 4), en32(v, 8)] == sku,
+            7 if suya => {
+                // Destino y largo de lo que sigue.
+                let datos = v.get(8..).filter(|x| x.len() == en32(v, 4) as usize);
+                let Some(datos) = datos.filter(|_| hallado.trozos.len() < 64) else {
+                    return Err(Fallo::protocolo("la tabla de potencia reducida trae un trozo que no mide lo que dice"));
+                };
+                hallado.trozos.push(Vec::from(datos));
+            }
+            _ => {}
+        }
+    }
+    Ok((!hallado.trozos.is_empty()).then_some(hallado))
 }
 
 fn trocear(d: &[u8]) -> Result<Vec<(u32, &[u8])>, Fallo> {

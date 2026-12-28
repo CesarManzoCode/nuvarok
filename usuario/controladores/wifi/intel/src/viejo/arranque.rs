@@ -58,13 +58,16 @@ impl Chip {
         if self.u.capa(75) {
             self.orden(4, 0x04, Arma::nueva().w(0).ceros(16))?;
         } else {
-            self.orden(0, 0x7e, Arma::nueva().w(0))?;
+            self.viejo.freno_min = if matches!(self.m.dispositivo, 0x095a | 0x095b | 0x3165 | 0x3166 | 0x24fb) { self.plataforma.freno() } else { 0 };
+            self.viejo.freno = self.viejo.freno_min;
+            self.orden(0, 0x7e, Arma::nueva().w(self.viejo.freno))?;
         }
         if self.u.capa(76) {
             // Hasta 2 W sin frenarse.
-            self.orden(4, 0x03, Arma::nueva().w(1).w(2000).w(0))?;
+            self.orden(4, 0x03, Arma::nueva().w(1).w(self.plataforma.presupuesto(2000)).w(0))?;
         }
         self.energia_aparato()?;
+        self.mandar_permisos()?;
         if self.region_propia() {
             let cambio = self.pedir_pais(*b"ZZ", EL_QUE_RIGE)?;
             if cambio && !primera {
@@ -79,7 +82,8 @@ impl Chip {
         if self.u.capa(2) {
             self.preparar_busqueda()?;
         }
-        Ok(())
+        self.medir_fifos();
+        self.limitar()
     }
 
     /// Carga una de las dos imágenes y espera a que viva.

@@ -37,6 +37,11 @@ pub mod orden {
     pub const MODO_BSS: u16 = 0x00F7;
     pub const ANILLOS_PCIE: u16 = 0x00FA;
     pub const BUSCAR_EXTENDIDO: u16 = 0x0107;
+    pub const POTENCIA_RF: u16 = 0x001E;
+    pub const POTENCIA_ENVIO: u16 = 0x00D1;
+    pub const AVISAR_GESTION: u16 = 0x010C;
+    pub const QUEDARSE_EN_CANAL: u16 = 0x010D;
+    pub const CONFIGURAR_11AC: u16 = 0x0112;
 }
 
 pub mod accion {
@@ -91,6 +96,9 @@ pub mod tlv {
     pub const PAIS: u16 = 7;
     pub const HT: u16 = 45;
     pub const RSN: u16 = 48;
+    pub const VHT_CAPACIDADES: u16 = 191;
+    pub const VHT_OPERACION: u16 = 192;
+    pub const MODO_OPERACION: u16 = 199;
     pub const DEL_FABRICANTE: u16 = 221;
     pub const CANALES: u16 = PROPIO + 1;
     pub const SONDAS: u16 = PROPIO + 2;
@@ -113,6 +121,9 @@ pub mod tlv {
     pub const CLAVE_NUEVA: u16 = PROPIO + 156;
     pub const API: u16 = PROPIO + 199;
     pub const MODO_BSS: u16 = PROPIO + 206;
+    pub const GRUPO_POTENCIA: u16 = PROPIO + 84;
+    pub const MLME_DEL_EQUIPO: u16 = PROPIO + 307;
+    pub const SAE_PWE: u16 = PROPIO + 339;
 }
 
 // --- Lectura segura ---------------------------------------------------------------------------------
@@ -227,12 +238,41 @@ pub struct Equipo {
     pub puerto_final: u16,
     /// Las claves van en el formato nuevo.
     pub claves_nuevas: bool,
+    /// Capacidades VHT, y sus mapas de MCS (recibir abajo, enviar arriba).
+    pub vht: u32,
+    pub vht_mcs: u32,
 }
 
 /// Bits de `Equipo::capacidades`.
 pub mod capacidad {
     pub const N: u32 = 1 << 11;
+    pub const AC: u32 = 1 << 13;
 }
+
+/// Formar haces (SU y MU) y sus sondeos: el equipo no los usa.
+const VHT_SIN_HACES: u32 = 1 << 11 | 1 << 19 | 1 << 20 | 0x7 << 16;
+/// La tasa más alta con intervalo largo, en Mbit/s, por flujos (1 a 8) y MCS
+/// máximo (7, 8 o 9).
+const VHT_80: [[u16; 3]; 8] = [
+    [292, 351, 390],
+    [585, 702, 780],
+    [877, 1053, 1170],
+    [1170, 1404, 1560],
+    [1462, 1755, 1950],
+    [1755, 2106, 2106],
+    [2047, 2457, 2730],
+    [2340, 2808, 3120],
+];
+const VHT_160: [[u16; 3]; 8] = [
+    [585, 702, 780],
+    [1170, 1404, 1560],
+    [1755, 2106, 2106],
+    [2340, 2808, 3120],
+    [2925, 3510, 3900],
+    [3510, 4212, 4680],
+    [4095, 4914, 5460],
+    [4680, 5616, 6240],
+];
 
 impl Equipo {
     pub fn leer(c: &[u8]) -> Option<Equipo> {
@@ -248,6 +288,8 @@ impl Equipo {
             mcs: u8_en(c, 42),
             puerto_final: le16(c, 43),
             claves_nuevas: false,
+            vht: le32(c, 55),
+            vht_mcs: le32(c, 59),
         };
         for (tipo, d) in etiquetas(c.get(63..).unwrap_or(&[])) {
             // Identificador 1: la versión de la orden de claves.
@@ -265,6 +307,61 @@ impl Equipo {
 
     pub fn flujos(&self) -> usize {
         usize::from(self.mcs & 0x0F).clamp(1, 4)
+    }
+
+    /// 802.11ac: solo a 5 GHz y sobre HT.
+    pub fn con_vht(&self) -> bool {
+        self.cinco_ghz() && self.capacidades & capacidad::N != 0 && self.capacidades & capacidad::AC != 0
+    }
+
+    /// El ancho mayor que admite, como lo cuenta el elemento de operación VHT:
+    /// 1 es 80 MHz, 2 160 y 3 80+80.
+    fn vht_ancho(&self) -> u8 {
+        match self.vht >> 2 & 3 {
+            0 => 1,
+            1 => 2,
+            2 => 3,
+            _ => 0,
+        }
+    }
+
+    /// La tasa más alta de un mapa de MCS (dos bits por flujo; 3 es ninguno).
+    fn vht_maxima(&self, mapa: u16) -> u16 {
+        let de = |flujo: u16| mapa >> (2 * flujo) & 3;
+        let flujos = (0..8u16).rev().find(|n| de(*n) != 3).unwrap_or(0);
+        let mcs = if de(flujos) == 3 { 2 } else { usize::from(de(flujos)) };
+        let tabla = if self.vht >> 2 & 3 != 0 { &VHT_160 } else { &VHT_80 };
+        tabla.get(usize::from(flujos)).and_then(|f| f.get(mcs)).copied().unwrap_or(0)
+    }
+
+    /// El cuerpo del elemento de capacidades VHT, recortado a lo que admita
+    /// `red` si se va a asociar con ella (su elemento 191).
+    pub fn capacidad_vht(&self, red: Option<&[u8]>) -> [u8; 12] {
+        let comun = |propio: u16, suyo: u16| -> u16 {
+            (0..8u16).fold(0u16, |m, n| {
+                let (a, b) = (propio >> (2 * n) & 3, suyo >> (2 * n) & 3);
+                m | (if a == 3 || b == 3 { 3 } else { a.min(b) }) << (2 * n)
+            })
+        };
+        let mut recibir = self.vht_mcs as u16;
+        let mut enviar = (self.vht_mcs >> 16) as u16;
+        // Cada lado se compara con el mismo sentido que anuncia la red.
+        if let Some(r) = red.filter(|r| r.len() >= 12) {
+            recibir = comun(recibir, le16(r, 4));
+            enviar = comun(enviar, le16(r, 8));
+        }
+        let mut v = [0u8; 12];
+        let mut escribir = |en: usize, d: &[u8]| {
+            if let Some(x) = v.get_mut(en..en + d.len()) {
+                x.copy_from_slice(d);
+            }
+        };
+        escribir(0, &(self.vht & !VHT_SIN_HACES).to_le_bytes());
+        escribir(4, &recibir.to_le_bytes());
+        escribir(6, &self.vht_maxima(recibir).to_le_bytes());
+        escribir(8, &enviar.to_le_bytes());
+        escribir(10, &self.vht_maxima(enviar).to_le_bytes());
+        v
     }
 
     /// El cuerpo del elemento de capacidades HT que anuncia este chip.
@@ -500,7 +597,15 @@ pub struct Asociacion<'a> {
     pub clave_compartida: bool,
     /// Las capacidades HT propias, si se va a usar 802.11n.
     pub ht: Option<[u8; 26]>,
+    /// El chip, si además se va a usar 802.11ac.
+    pub vht: Option<&'a Equipo>,
+    /// La autenticación la hizo el equipo (SAE o el cambio rápido).
+    pub mlme_del_equipo: bool,
+    pub sae: bool,
 }
+
+/// El bit de la RSNXE con que un punto anuncia SAE por «hash a elemento».
+const RSNXE_H2E: u8 = 0x20;
 
 pub fn asociar(a: &Asociacion<'_>) -> Vec<u8> {
     let red = a.red;
@@ -516,7 +621,19 @@ pub fn asociar(a: &Asociacion<'_>) -> Vec<u8> {
     poner(&mut v, tlv::CANAL_DS, &[canal]);
     poner(&mut v, tlv::PARAMETROS_CF, &[0; 6]);
     poner(&mut v, tlv::TASAS, &tasas_comunes(red));
-    poner(&mut v, tlv::TIPO_AUTENTICACION, &u16::from(a.clave_compartida).to_le_bytes());
+    // 6 es el SAE de este firmware.
+    let tipo: u16 = if a.sae && a.mlme_del_equipo { 6 } else { u16::from(a.clave_compartida) };
+    poner(&mut v, tlv::TIPO_AUTENTICACION, &tipo.to_le_bytes());
+    if a.sae
+        && a.mlme_del_equipo
+        && let Some(&x) = red.elemento(244).and_then(|e| e.first())
+        && x & RSNXE_H2E != 0
+    {
+        poner(&mut v, tlv::SAE_PWE, &[x]);
+    }
+    if a.mlme_del_equipo {
+        poner(&mut v, tlv::MLME_DEL_EQUIPO, &[1]);
+    }
     for (id, d) in elementos(a.elementos) {
         if id == 48 || id == 221 {
             poner(&mut v, u16::from(id), d);
@@ -543,6 +660,26 @@ pub fn asociar(a: &Asociacion<'_>) -> Vec<u8> {
             lugar |= segundo << 4;
         }
         poner(&mut v, tlv::HT, &ht);
+    }
+    if let Some(eq) = a.vht
+        && a.ht.is_some()
+        && ht_de_la_red
+        && red.mhz >= 3000
+        && let Some(suyas) = red.elemento(191)
+    {
+        poner(&mut v, tlv::VHT_CAPACIDADES, &eq.capacidad_vht(Some(suyas)));
+        if let Some(o) = red.elemento(192).filter(|o| o.len() >= 5) {
+            // El ancho, el menor de los dos; los centros, los de la red.
+            let mut op = [0u8; 5];
+            if let Some(x) = o.get(..5) {
+                op.copy_from_slice(x);
+            }
+            op[0] = op[0].min(eq.vht_ancho());
+            poner(&mut v, tlv::VHT_OPERACION, &op);
+        }
+        if let Some(m) = red.elemento(199).and_then(|e| e.first()) {
+            poner(&mut v, tlv::MODO_OPERACION, &[*m]);
+        }
     }
     let mut c = [0u8; 7];
     c[0] = lugar;
@@ -594,6 +731,46 @@ pub fn configurar_punto(p: &Punto<'_>) -> Vec<u8> {
     if let Some(ht) = p.ht {
         poner(&mut v, tlv::HT, &ht);
     }
+    v
+}
+
+/// Activa o desactiva 802.11ac en el punto de acceso, antes de arrancarlo.
+pub fn configurar_11ac_punto(vht: u32, activo: bool, ancho_80: bool) -> Vec<u8> {
+    let mut v = Vec::from(accion::PONER.to_le_bytes());
+    // Banda de 5 GHz y «solo el punto de acceso»; el bit 2 pide 80 MHz o más.
+    let extra = if activo && ancho_80 { 3 | 1 << 2 } else { 3 };
+    v.extend_from_slice(&[1 << 1, extra]);
+    v.extend_from_slice(&vht.to_le_bytes());
+    let mapa: u32 = if activo { 0xFFFA } else { 0xFFFF };
+    v.extend_from_slice(&mapa.to_le_bytes());
+    v.extend_from_slice(&mapa.to_le_bytes());
+    v
+}
+
+// --- Potencia ---------------------------------------------------------------------------------------
+
+/// Fija la potencia de envío de todas las tasas en `dbm`.
+pub fn potencia(dbm: i8) -> Vec<u8> {
+    let mut v = Vec::from(accion::PONER.to_le_bytes());
+    v.extend_from_slice(&0u16.to_le_bytes());
+    v.extend_from_slice(&1u32.to_le_bytes());
+    let mut grupos = Vec::with_capacity(32);
+    // Clase de modulación, primera y última tasa, y ancho de HT (0: 20, 1: 40):
+    // DSSS, OFDM, y HT a cada ancho.
+    for (clase, primera, ultima, ancho) in [(0x03u8, 0u8, 0x03u8, 0u8), (0x07, 0, 0x07, 0), (0x08, 0, 0x20, 0), (0x08, 0, 0x20, 1)] {
+        // Sin escalones; la mínima y la máxima, la misma.
+        grupos.extend_from_slice(&[clase, primera, ultima, 0, dbm as u8, dbm as u8, ancho, 0]);
+    }
+    poner(&mut v, tlv::GRUPO_POTENCIA, &grupos);
+    v
+}
+
+/// Quedarse en un canal para autenticarse, o dejar de hacerlo.
+pub fn quedarse(canal: Option<(u8, u8)>, ms: u32) -> Vec<u8> {
+    let mut v = Vec::from(if canal.is_some() { accion::PONER } else { accion::QUITAR }.to_le_bytes());
+    let (banda, numero) = canal.unwrap_or((0, 0));
+    v.extend_from_slice(&[0, 0, banda, numero]);
+    v.extend_from_slice(&ms.to_le_bytes());
     v
 }
 

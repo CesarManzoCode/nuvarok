@@ -34,7 +34,8 @@ use comun::llamadas::{Error, InfoEnergia, MedicionEnergia};
 pub use apagado::{apagar, reiniciar};
 pub use eventos::{
     anfitrion_pide,
-    EVENTO_SUSPENDIENDO, PAQUETE_NOTIFICACION_ACPI, PLAZO_CONFORMIDAD_NS, armar_despertador, desarmar_despertador,
+    EVENTO_SUSPENDIENDO, PAQUETE_NOTIFICACION_ACPI, PLAZO_CONFORMIDAD_NS, alcance_despertador, armar_despertador,
+    desarmar_despertador,
     leer_eventos, paquete_de_notificacion, rearmar_gpe, reclamar_gpe,
     registrar_puerto_notificaciones, revisar_notificaciones, soltar_gpe, suscribir,
 };

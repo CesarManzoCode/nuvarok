@@ -890,6 +890,20 @@ impl Cliente {
         Ok(nuestro)
     }
 
+    /// Como `conectar_canal`, con una marca para quitarla con `revocar`.
+    pub fn conectar_canal_marcado(&self, marca: u32) -> Result<Canal, ErrorRed> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let p = Peticion { operacion: operacion::CONECTAR, valor: marca, ..Peticion::default() };
+        self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
+        Ok(nuestro)
+    }
+
+    /// Cierra las conexiones con esa marca.
+    pub fn revocar(&self, marca: u32) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::REVOCAR, valor: marca, ..Peticion::default() };
+        self.llamar(&p, &[], None, Duracion::CERO).map(drop)
+    }
+
     /// Le da al servicio el extremo de una conexión que otro ya tiene en uso: lo
     /// que haya pedido lo espera en el canal.
     pub fn atender_canal(&self, suyo: &Canal) -> Result<(), ErrorRed> {

@@ -38,6 +38,7 @@ Investigación: [I-026](../investigacion/externa/I-026.md),
 |---|---|
 | `ahci.rs` | registros, puesta en marcha, órdenes, recuperación y reanudar (vino del servicio `disco`) |
 | `ahci/atapi.rs` | órdenes PACKET y datos de sentido |
+| `paquetes.rs` | el hilo de cada puerto con una lectora |
 | `ahci/caliente.rs` | conectar y quitar en marcha; dejar quieto al soltar |
 | `ahci/multiplicador.rs` | multiplicadores, de a un aparato por vez |
 | `ahci/sueltas.rs` | descarte, SMART, órdenes crudas, ALPM y DevSleep |
@@ -67,6 +68,9 @@ recibidos en 0x400, 32 tablas de 0x2000 desde 0x1000 y un búfer de 64 KiB en 0x
 - Las órdenes se hacen enteras dentro de `encolar`: los puertos de un controlador van
   de a uno. La interrupción se espera 2 ms y se miran los registros: una perdida solo
   cuesta tiempo.
+- Las órdenes de paquete de una lectora puesta directo en un puerto van en un hilo de ese
+  puerto (`paquetes.rs`): un disco dañado o una grabación no detiene a los demás. Los discos
+  siguen por el camino de siempre (2026-12-27, sin compilar ni probar).
 - Plazos: 30 s por orden, 5 s IDENTIFY, 60 s vaciar.
 - ATAPI usa DMA solo en múltiplos de 16 bytes. Un `CHECK CONDITION` no reinicia el
   enlace: se arranca el puerto otra vez y se piden los datos de sentido.
@@ -118,6 +122,8 @@ Las cinco zonas protegidas, todas en `ahci.rs`: `abrir`, `correr`, `reanudar`,
 ### Lo que falta
 - **FBS** (varios aparatos de un multiplicador a la vez): van de a uno.
 - **Órdenes de varios puertos a la vez**: el controlador atiende una tanda por vez.
+- Una lectora detrás de un multiplicador comparte puerto con los demás: sus órdenes largas sí
+  los detienen.
 - Detrás de un multiplicador, un cambio hace reconocer el multiplicador entero, y
   `ahorrar` contesta `NoSoportado`.
 - Un controlador de 32 bits con el búfer sobre 4 GiB: `NoSoportado`.

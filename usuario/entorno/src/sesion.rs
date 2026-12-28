@@ -38,19 +38,33 @@ pub const DISTRIBUCIONES: &str = "distribuciones";
 /// Conexión con el servicio de impresión (`impresion::Cliente`); se pide con
 /// `sistema.canal`.
 pub const IMPRESION: &str = "impresion";
-/// Solo `linux.elf`, `distribuciones.elf` e `interprete.elf`: conexión con `red`; y solo
-/// `linux.elf`: conexión con `sonido`.
+/// Al lanzarse, solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y
+/// solo `linux.elf`: conexión con `sonido`. Los demás piden `red` al `sistema`
+/// (`CANAL`), que la da como las enteras: mientras el super sudo siga levantado.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
 /// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
 pub const WIFI: &str = "wifi";
+/// Se pide al `sistema` (`CANAL`): conexión con `buses`, para los periféricos,
+/// limitada a abrir y usar lo que el usuario no haya negado.
+pub const BUSES: &str = "buses";
+/// Se pide al `sistema` (`CANAL`): la conexión entera con `buses` (órdenes y
+/// permisos). Solo si la sesión tiene levantado el super sudo de `aparatos`, y
+/// se cierra en cuanto deja de tenerlo; no importa qué programa la pida.
+pub const BUSES_ENTERO: &str = "buses.entero";
 /// Se pide al `sistema` (`CANAL`): conexión con la familia de módems celulares
-/// (`modem::mando`).
+/// (`modem::mando`), sin cambiar el PIN ni tocar la eSIM.
 pub const MODEM: &str = "modem";
-/// Se pide al `sistema` (`CANAL`): conexión con `camara`. Los programas del
-/// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
-/// de Linux una desde la que abre las de sus programas.
+/// Como `MODEM`, entera: con la misma regla que `BUSES_ENTERO`.
+pub const MODEM_ENTERO: &str = "modem.entero";
+/// Se pide al `sistema` (`CANAL`): conexión con `camara` a nombre de quien la
+/// pide, y sus permisos deciden. La del intérprete o las aplicaciones lanzados
+/// por otro programa va a nombre de ese otro; la personalidad de Linux recibe
+/// una desde la que abre las de sus programas. Ninguna es la del dueño.
 pub const CAMARA: &str = "camara";
+/// Se pide al `sistema` (`CANAL`): la conexión del dueño con `camara` (ver y
+/// cambiar los permisos), con la misma regla que `BUSES_ENTERO`.
+pub const CAMARA_ENTERO: &str = "camara.entero";
 /// Se pide a `sistema` (`Sistema::canal`): conexión con `bluetooth`.
 pub const BLUETOOTH: &str = "bluetooth";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).

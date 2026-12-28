@@ -3,6 +3,7 @@
 //! se alcance por un `Ejecutor`. Ver I-104.
 //!
 //! - `cifrado`: el cifrado de la unidad (LTO-4 en adelante).
+//! - `particiones`: en cuántas partes está cortada la cinta, y cortarla.
 //! - `cambiador`: el brazo de una biblioteca o cargador (SMC).
 //! - `alertas`: TapeAlert y la limpieza.
 
@@ -13,6 +14,7 @@ extern crate alloc;
 mod alertas;
 mod cambiador;
 mod cifrado;
+mod particiones;
 
 use alloc::format;
 use alloc::vec;
@@ -28,6 +30,7 @@ use scsi::{Ejecutor, Resultado, Traslado, cdb, estado};
 pub use alertas::{Alerta, Alertas, Gravedad};
 pub use cambiador::{Cambiador, Elemento, TipoElemento};
 pub use cifrado::{Algoritmo, Descifrado, EstadoCifrado, Modo as ModoCifrado};
+pub use particiones::Particiones;
 pub use scsi::ssc::Salto as Saltar;
 
 /// Rebobinar o ir al final de una cinta llena puede tardar minutos; borrarla
@@ -99,7 +102,11 @@ pub(crate) fn preguntar(ej: &mut dyn Ejecutor, que: &str, c: &[u8], largo: usize
 
 /// Manda datos con una orden que tiene que salir bien.
 pub(crate) fn enviar(ej: &mut dyn Ejecutor, que: &str, c: &[u8], datos: &[u8]) -> Result<(), FalloOrden> {
-    let r = ej.ejecutar(c, Traslado::Escribir(datos), PLAZO_CORTO_MS)?;
+    enviar_con_plazo(ej, que, c, datos, PLAZO_CORTO_MS)
+}
+
+pub(crate) fn enviar_con_plazo(ej: &mut dyn Ejecutor, que: &str, c: &[u8], datos: &[u8], plazo_ms: u32) -> Result<(), FalloOrden> {
+    let r = ej.ejecutar(c, Traslado::Escribir(datos), plazo_ms)?;
     if r.estado == estado::BIEN { Ok(()) } else { Err(fallo_de(que, &r)) }
 }
 

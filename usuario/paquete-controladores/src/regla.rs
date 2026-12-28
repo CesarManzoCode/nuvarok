@@ -82,6 +82,9 @@ pub const LARGO_TEXTO: usize = 56;
 /// nivel son todas de la página de sensores (0x20): un concentrador de sensores.
 pub const HID_SENSORES: &str = "hid-pagina/0020";
 
+/// Lo mismo para la página de FIDO (0xF1D0): una llave de seguridad.
+pub const HID_FIDO: &str = "hid-pagina/f1d0";
+
 /// La página de uso que comparten todas las colecciones de primer nivel de un
 /// descriptor de informes HID, si la comparten.
 pub fn pagina_hid(descriptor: &[u8]) -> Option<u16> {
@@ -274,6 +277,12 @@ impl Regla {
         self.con(campo::pci::CLASE, (clase as u32) << 16 | (subclase as u32) << 8, 0xff_ff00)
     }
 
+    /// Exige además el fabricante del subsistema PCI, sea cual sea el modelo.
+    pub const fn subfabricante(self, fabricante: u16) -> Regla {
+        self.exigir(Bus::Pci);
+        self.con(campo::pci::SUBSISTEMA_FABRICANTE, fabricante as u32, 0xffff)
+    }
+
     /// Exige además el subsistema PCI o el de un códec HD Audio.
     pub const fn subsistema(self, fabricante: u16, subsistema: u16) -> Regla {
         if self.bus == Bus::Hda as u16 {
@@ -335,6 +344,14 @@ impl Regla {
     pub const fn usb_hid_sensores() -> Regla {
         let mut r = Regla::usb_clase(3);
         r.texto = fijo(HID_SENSORES);
+        r
+    }
+
+    /// Una llave FIDO por USB, sea de quien sea: se elige por el uso de su
+    /// colección (`HID_FIDO`).
+    pub const fn usb_hid_fido() -> Regla {
+        let mut r = Regla::usb_clase(3);
+        r.texto = fijo(HID_FIDO);
         r
     }
 
@@ -561,6 +578,13 @@ impl Identidad {
         Identidad::de(Bus::Sdio, &[u32::from(fabricante), u32::from(aparato), u32::from(clase)], 0)
     }
 
+    /// El número de una función SDIO va donde la revisión: un módulo cuyo chip
+    /// usa varias elige la que toma con `Regla::revision`.
+    pub fn en_funcion(mut self, funcion: u8) -> Identidad {
+        self.revision = u16::from(funcion);
+        self
+    }
+
     pub fn virtio(tipo: u32, fabricante: u32) -> Identidad {
         Identidad::de(Bus::Virtio, &[tipo, fabricante], 0)
     }
@@ -581,9 +605,12 @@ impl Identidad {
     /// Con el descriptor de informes de un aparato HID, anota delante lo que se
     /// elige por sus usos: pesa más que sus nombres genéricos.
     pub fn anotar_hid(&mut self, descriptor: &[u8]) {
-        if pagina_hid(descriptor) == Some(0x20) {
-            self.textos.insert(0, String::from(HID_SENSORES));
-        }
+        let texto = match pagina_hid(descriptor) {
+            Some(0x20) => HID_SENSORES,
+            Some(0xf1d0) => HID_FIDO,
+            _ => return,
+        };
+        self.textos.insert(0, String::from(texto));
     }
 
     /// Cómo se lo nombra en los mensajes.

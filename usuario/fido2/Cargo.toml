@@ -11,5 +11,6 @@ bench = false
 
 [dependencies]
 biblioteca = { path = "../biblioteca" }
+compresion = { path = "../compresion" }
 controlador = { path = "../controlador" }
 cripto = { path = "../cripto" }

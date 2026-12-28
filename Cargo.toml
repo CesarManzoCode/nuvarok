@@ -50,6 +50,7 @@ members = [
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/hid",
     "usuario/controladores-comun/ps2",
+    "usuario/controladores-comun/atom",
     "usuario/controladores-comun/pantalla",
     "usuario/controladores-comun/realtek",
     "usuario/controladores-comun/ethernet",
@@ -125,6 +126,8 @@ members = [
     "usuario/controladores-comun/soundwire",
     "usuario/controladores-comun/sof",
     "usuario/controladores-comun/codecs-soc",
+    "usuario/controladores-comun/atheros-hal",
+    "usuario/controladores-comun/realtek-wifi",
 ]
 
 [workspace.package]

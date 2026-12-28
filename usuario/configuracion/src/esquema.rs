@@ -322,6 +322,9 @@ claves! {
     "wifi.ahorro" Opcion(&["como_quedo", "apagado", "normal", "maximo"]), "como_quedo", YA, "Ahorro de energía de la radio.",
         "`maximo` gasta menos y tarda más en contestar.",
         ["ahorro = apagado"];
+    "wifi.despertar" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "Despertar el equipo por la red Wi-Fi.",
+        "Con `si`, el equipo suspendido sigue unido a la red y lo despierta un paquete mágico, en las tarjetas que saben. De fábrica no lo hace.",
+        ["despertar = si"];
     "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
         "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
         ["mac_aleatoria = si"];

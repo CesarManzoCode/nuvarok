@@ -867,10 +867,23 @@ impl Cliente {
     /// programa: entera, o solo para mirar y mover el medio. Al cerrarse el canal
     /// que vuelve segundo, deja de servir.
     pub fn conectar_unidad(&self, disco: u32, entera: bool) -> Result<(Canal, Canal), Error> {
+        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
+        self.conectar_con(Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() })
+    }
+
+    /// Otra conexión, que se puede cortar desde otro hilo: al cerrarse el canal que
+    /// vuelve segundo, lo que se esté leyendo por ella se deja y su cliente recibe
+    /// `ParCerrado` sin esperar al aparato.
+    pub fn conectar_cortable(&self, solo_lectura: bool) -> Result<(Cliente, Canal), Error> {
+        let solo_lectura = solo_lectura || self.solo_lectura;
+        let opciones = if solo_lectura { opciones::SOLO_LECTURA } else { 0 };
+        let (canal, vida) = self.conectar_con(Peticion { operacion: operacion::CONECTAR, opciones, ..Peticion::default() })?;
+        Ok((if solo_lectura { Cliente::nuevo_solo_lectura(canal) } else { Cliente::nuevo(canal) }, vida))
+    }
+
+    fn conectar_con(&self, peticion: Peticion) -> Result<(Canal, Canal), Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let (vida, testigo) = Canal::crear()?;
-        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
-        let peticion = Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() };
         let plazo = nv::tiempo::plazo_en(self.espera);
         let m = self.canal.llamar_con_capacidad(bytes_de(&peticion), &[Adjunto::igual(&suyo), Adjunto::igual(&testigo)], 1024, 4, plazo)?;
         estado_a_resultado(leer::<Respuesta>(&m.datos)?.estado)?;

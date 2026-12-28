@@ -214,33 +214,51 @@ impl Enlace53x for Acr122 {
 }
 
 /// Un PN53x en USB como lector del controlador.
-pub struct Pn533<E: Enlace53x + ConPuntos> {
+pub struct Pn533<E: Enlace53x + Energia53x> {
     chip: Pn53x<E>,
 }
 
-pub trait ConPuntos {
-    fn puntos(&self) -> &Puntos;
+/// Lo que cada transporte hace con la energía y con el aparato que se va.
+pub trait Energia53x {
+    fn suspender(&self) -> Vec<String>;
+    fn reanudar(&self) -> Result<(), Fallo>;
+    fn retirar(&self);
+    fn ausente(&self) -> bool;
 }
 
-impl ConPuntos for Directo {
-    fn puntos(&self) -> &Puntos {
-        &self.puntos
-    }
+/// Los dos que van por USB.
+macro_rules! energia_usb {
+    ($tipo:ty) => {
+        impl Energia53x for $tipo {
+            fn suspender(&self) -> Vec<String> {
+                self.puntos.suspender()
+            }
+
+            fn reanudar(&self) -> Result<(), Fallo> {
+                self.puntos.reanudar()
+            }
+
+            fn retirar(&self) {
+                self.puntos.retirar();
+            }
+
+            fn ausente(&self) -> bool {
+                self.puntos.ausente()
+            }
+        }
+    };
 }
 
-impl ConPuntos for Acr122 {
-    fn puntos(&self) -> &Puntos {
-        &self.puntos
-    }
-}
+energia_usb!(Directo);
+energia_usb!(Acr122);
 
-impl<E: Enlace53x + ConPuntos> Pn533<E> {
+impl<E: Enlace53x + Energia53x> Pn533<E> {
     pub fn nuevo(chip: Pn53x<E>) -> Pn533<E> {
         Pn533 { chip }
     }
 }
 
-impl<E: Enlace53x + ConPuntos> LectorNfc for Pn533<E> {
+impl<E: Enlace53x + Energia53x> LectorNfc for Pn533<E> {
     fn info(&self) -> InfoNfc {
         self.chip.info()
     }
@@ -258,23 +276,23 @@ impl<E: Enlace53x + ConPuntos> LectorNfc for Pn533<E> {
     }
 }
 
-impl<E: Enlace53x + ConPuntos> Lector for Pn533<E> {
+impl<E: Enlace53x + Energia53x> Lector for Pn533<E> {
     fn suspender(&self) -> Vec<String> {
         // Apaga el campo antes de dormir.
         let _ = self.chip.soltar();
-        self.chip.enlace().puntos().suspender()
+        self.chip.enlace().suspender()
     }
 
     fn reanudar(&self) -> Result<(), Fallo> {
-        self.chip.enlace().puntos().reanudar()?;
+        self.chip.enlace().reanudar()?;
         self.chip.configurar()
     }
 
     fn retirar(&self) {
-        self.chip.enlace().puntos().retirar();
+        self.chip.enlace().retirar();
     }
 
     fn ausente(&self) -> bool {
-        self.chip.enlace().puntos().ausente()
+        self.chip.enlace().ausente()
     }
 }

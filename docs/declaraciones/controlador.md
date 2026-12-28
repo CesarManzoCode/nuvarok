@@ -370,12 +370,17 @@ administrador. El módulo no nota la diferencia.
   `-virtio-vsock`, `-hv-vmbus`, `-vmware`, `-vbox` y `-xen`, y `ctl-red-virtio-net`, `-vmxnet3`,
   `-hv-netvsc` y `-xen-netfront`: máquinas virtuales: [virtio](virtio.md), [anfitriones](anfitriones.md).
 - `ctl-entrada-ithc` y `-ipts`: pantallas táctiles de Surface: [entrada](entrada.md).
-- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md).
+- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md). El primero pide su aparato
+  como `pci-con-firmware`: la función PCI, su aparato del ACPI y las variables de UEFI del wifi.
 - `ctl-video-intel-gen9` y `-intel-xe`: gráficas Intel de generación 9 a Xe2, sobre
   [intel-graficas](intel-graficas.md).
 - `ctl-entrada-bluetooth` y `ctl-sonido-bluetooth`: lo que llega por Bluetooth: [bluetooth](bluetooth.md).
 - `ctl-plataforma-npu-intel`, `-npu-amd` y `-huella-*`: aceleradores y lectores de huella:
   [plataforma](plataforma.md), [lector-huella](lector-huella.md).
+- `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
+- `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
+- `ctl-video-radeon-gcn`: gráficas AMD GCN, con el BIOS de video por `atom`.
+- `ctl-camara-isp4`: cámaras MIPI de AMD: [ctl-camara-isp4](ctl-camara-isp4.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

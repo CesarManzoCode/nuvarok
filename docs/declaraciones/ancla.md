@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
 decisiones: [D-008, D-011, D-028, D-029, D-032, D-035, D-058]
-errores: [E-262, E-268, E-275, E-288]
+errores: [E-262, E-268, E-275, E-288, E-420]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""
@@ -102,6 +102,10 @@ Límites que hay que saber:
 
 El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con el canal lleno. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+- **Vigía** (`VIGIA`, 2026-12-27, escrito, sin compilar ni probar): quien entrega algo que
+  solo vale con una protección abierta (`sistema`, ver [E-420](../errores/E-420.md)) recibe un
+  canal que el ancla cierra por `retirar_dado` en cuanto deja de estarlo. Falla si no lo
+  está. Con `ancla` muerta el canal también se cierra.
 - **Ópticas, cintas y cambiadores** (`opticas.rs`, 2026-12-27): un hilo con sus propias
   conexiones monta de solo lectura en `/discos/<nombre del volumen>` el disco óptico que se
   pone, y lo desmonta y quita el directorio cuando sale. Uno que la persona desmontó no
@@ -111,6 +115,13 @@ El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con
   (grabar, cintas) pide `discos`. Dura lo que la sesión, aunque se baje la protección:
   cortar una grabación arruina el disco. Un disco común nunca se da así. Escrito, sin
   compilar ni probar.
+- **RAID del firmware** (`discos/raid.rs`, 2026-12-27, escrito, sin compilar ni probar): `RAID`
+  dice qué hay, sin escribir. `RAID_ARMAR`, `RAID_SOLTAR`, `RAID_AGREGAR`, `RAID_SACAR` y
+  `RAID_COMPROBAR` piden `discos`; dar un disco que arranca una máquina, también `arranque`.
+  Lo arma [capas](capas.md). Un volumen armado es un disco más, y los que lo forman no se
+  escriben ni montan aparte (`libre_de_montajes`). No se toma un disco con algo montado o a
+  medio escribir, ni se suelta un volumen montado. Solo discos internos.
+  `Disco::armado` lo distingue: el instalador no lo ofrece, porque no se podría arrancar.
 
 ## Se toca libremente
 

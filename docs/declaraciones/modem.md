@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/modem
 depende_de: [controlador, biblioteca, buses, red]
 decisiones: [D-011, D-017, D-029, D-031, D-035]
-errores: [E-314]
+errores: [E-314, E-420]
 zonas_protegidas:
   - ruta: usuario/modem/src/fcc.rs
     huella: ""
@@ -58,6 +58,12 @@ que [buses](buses.md) aloja (`usuario/buses/src/modem`), el trait de sus control
   `usuarios` y quien lea el disco desde fuera del sistema.
 - Se maneja desde la orden `modem`, la ventana de datos móviles, el indicador de la barra
   y las claves `modem.*` de la configuración.
+- Cambiar el PIN de la SIM (PUK, cambiarlo, exigirlo u olvidarlo) y la eSIM (instalar,
+  activar, desactivar, borrar, apodar) piden el super sudo de la sesión
+  ([E-420](../errores/E-420.md); 2026-12-27, escrito, sin compilar ni probar): la conexión de
+  `sesion::MODEM` es limitada y la entera, `sesion::MODEM_ENTERO`, se quita cuando el super
+  sudo se baja (`cambia_pin_o_esim` dice qué órdenes son). Ingresar el PIN para usar la SIM,
+  recordarlo, y leer el EID, los perfiles y los avisos no lo piden.
 - Un programa solo llega a la eUICC (la aplicación ISD-R) y solo con las órdenes de ES10:
   no puede hablar con el resto de la SIM.
 - El desbloqueo FCC se elige por el fabricante y producto del módem y, donde el
@@ -77,6 +83,8 @@ Mensajes, textos y órdenes nuevas que solo lean.
 
 ## Lo que falta
 - Que no se ha compilado ni probado con un módem.
+- La ventana de datos móviles no pide el super sudo: con PUK contesta que hay que hacerlo
+  desde el intérprete.
 - eSIM: solo por código de activación (sin búsqueda en el servidor de descubrimiento ni
   servidor por defecto de la eUICC); las raíces de la GSMA no vienen con el sistema y se
   dan con `--raices`; los avisos de activar, desactivar y borrar quedan en la eUICC sin

@@ -3,9 +3,9 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282, E-288]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -33,8 +33,13 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
+- **Volúmenes de varios discos** (2026-12-27, escrito, sin compilar ni probar): con servicio
+  `disco` lanza [capas](capas.md) en un grupo propio y le da al `ancla` una conexión. Al soltar
+  los servicios lo cierra después de desmontar. En modo de prueba no se lanza.
 - **Wi-Fi**: `base.wifi` es la conexión que da `inicio`. Al levantar, y con los directorios
-  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes;
+  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes y un
+  canal que atiende el hilo «equipo-wifi», que lee las variables de UEFI si se conecta una
+  tarjeta Intel en marcha;
   en modo de prueba, no.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.
@@ -68,6 +73,22 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   es lo que lo hace arrancar. Antes le entrega por esa primera conexión, una vez cada una, una
   conexión con `archivos` para lo que recuerda (al arrancar, si ya había algo guardado) y una con
   `buses` limitada a los puertos paralelo.
+- **Periféricos**: `base.buses` es la primera conexión con [buses](buses.md), la única sin
+  límite. `CANAL` `buses` saca de ella otra, limitada a las clases de periférico, para
+  cualquier programa, también el intérprete. Con el disco montado le pasa además una conexión
+  con `archivos` para guardar lo negado. Todo se pide sin esperar respuesta.
+- **Lo que pide el super sudo** (`concesiones.rs`, 2026-12-27, escrito, sin compilar ni
+  probar): `CANAL` `buses.entero`, `modem.entero`, `camara.entero` y `red`. El derecho es de la sesión, no del
+  programa ([E-420](../errores/E-420.md)): con la conexión de la sesión con [ancla](ancla.md)
+  pide `VIGIA` de `aparatos`, que falla si no está abierto y da un canal que el ancla cierra
+  al bajar, vencer o irse la sesión. Entonces, y al cerrar la sesión, `sistema` quita lo dado
+  (`REVOCAR` en `buses`, en [red](red.md) y en [camara](camara.md), por una marca). Si la configuración deja
+  `aparatos` sin proteger, se dan sin levantar nada. A la vez lleva 32; al pasarse quita la
+  más vieja.
+- **Cámaras**: `CANAL` `camara` da una conexión a nombre de quien la pide, nunca la del
+  dueño ([E-389](../errores/E-389.md)). De cada programa se recuerda por cuenta de cuál
+  corre: el primero de quienes lo lanzaron que no sea el intérprete, las aplicaciones ni el
+  escritorio; esos tres hacen lo que se les pide, y su conexión va a nombre de ese.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
@@ -112,9 +133,10 @@ Las respuestas y el primer tamaño de la consola van por la misma cola que las t
 
 Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
-claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`), y da la
-conexión con `red` al intérprete al lanzarlo, para la
-descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`; la de
+`CANAL` va sin PIN ni eSIM). `red` al lanzarse solo la reciben `linux.elf` y
+`distribuciones.elf`; los demás la piden con el super sudo, como el intérprete para descargar
+perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
 
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la

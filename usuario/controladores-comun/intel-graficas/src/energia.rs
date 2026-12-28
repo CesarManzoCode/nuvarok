@@ -32,7 +32,6 @@ const RPSTAT1_G12: u32 = 0x1381b4;
 const ESPEJO_MTL: u32 = 0xc60;
 const ESTADOS_RP: u32 = 0x145998;
 const ESTADOS_RP_ATOM: u32 = 0x138170;
-const ESTADOS_RP_MTL: u32 = 0x138000;
 
 /// Los estados de bajo consumo de la pantalla quedan apagados.
 pub fn sin_estados_dc(m: &Mmio) {
@@ -153,14 +152,10 @@ pub struct Motores {
 
 impl Motores {
     pub fn nuevo(m: &Mmio, chip: &Chip) -> Motores {
-        // Desde Xe2 la frecuencia la lleva el GuC.
-        let frecuencias = (chip.graficos < 2000)
+        // Desde DG2 la frecuencia la lleva el GuC.
+        let frecuencias = (chip.graficos < 1255)
             .then(|| {
-                let (minima, habitual, maxima) = if chip.graficos >= 1270 {
-                    let v = m.leer(ESTADOS_RP_MTL);
-                    let (maxima, minima) = (v & 0x1ff, v >> 16 & 0x1ff);
-                    (minima, (minima + maxima) / 2, maxima)
-                } else if chip.es_atom9() {
+                let (minima, habitual, maxima) = if chip.es_atom9() {
                     let v = m.leer(ESTADOS_RP_ATOM);
                     (v & 0xff, v >> 8 & 0xff, v >> 16 & 0xff)
                 } else {
@@ -262,7 +257,7 @@ impl Motores {
     pub fn describir(&self) -> String {
         match self.frecuencias {
             Some((a, b, c)) => format!("motores a {}, {} o {} MHz; perfil {:?}", a * 50 / 3, b * 50 / 3, c * 50 / 3, self.perfil),
-            None => String::from("la frecuencia de los motores no se maneja en este chip"),
+            None => String::from("la frecuencia de los motores no se fija a mano en este chip"),
         }
     }
 }

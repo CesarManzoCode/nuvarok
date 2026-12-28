@@ -20,7 +20,11 @@ familia `almacenamiento` (`Tarjetas`) sobre una o varias ranuras.
   particiones de arranque, propósito general y RPMB, caché, descarte, saneado,
   BKOPS, sueño y aviso de apagado.
 - SDIO: cada función se ofrece como aparato (`Ofrecido::Sdio`), con
-  interrupciones; [disco](disco.md) las publica en el administrador.
+  interrupciones; [disco](disco.md) las publica en el administrador. Un
+  controlador puede pedir otra función de la misma tarjeta
+  (`AparatoSdio::hermana`), para los chips que reparten su trabajo en varias;
+  quien publica la función anota su número en la identidad
+  (`Identidad::en_funcion`).
 - Inserción y retiro, seguro contra escritura, reintentos; tras errores de señal
   seguidos se baja la velocidad. Al volver del sueño se comprueba que sea la
   misma tarjeta.

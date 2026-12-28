@@ -11,15 +11,19 @@ zonas_protegidas: []
 
 # intel-graficas
 
-Lo común de las gráficas Intel de gen 9 a Xe3: memoria, pantalla, energía, motor de copias y el
+Lo común de las gráficas Intel de gen 9 a Xe3: memoria, pantalla, energía, motores, video y el
 controlador de la familia [video](video.md). Cada módulo ([gen9](ctl-video-intel-gen9.md),
 [xe](ctl-video-intel-xe.md)) pone su chip y su `Plataforma` (PLL, PHY y niveles). El VBT, el
 OpRegion, el GMBUS y el AUX son de [intel-pantalla](intel-pantalla.md). Investigación:
-[I-090](../investigacion/externa/I-090.md). No se ha probado en ninguna gráfica.
+[I-090](../investigacion/externa/I-090.md); los motores, [I-125](../investigacion/externa/I-125.md);
+el video, [I-126](../investigacion/externa/I-126.md). No se ha probado en ninguna gráfica.
 
 ## Qué hace y qué promete
 
-- **Memoria.** GGTT (lo que puso el firmware no se toca), memoria del sistema o LMEM por el BAR 2.
+- **Memoria.** GGTT (lo que puso el firmware no se toca), PPGTT de 48 bits con el formato de cada
+  generación, memoria del sistema o LMEM por el BAR 2 (desde DG2, en páginas de 64 KiB). PAT y MOCS
+  propios, con lo compartido sin caché. `importar` usa memoria de otra gráfica: las integradas la
+  muestran; una tarjeta solo la copia (`mostrable`).
 - **Arranque de la pantalla.** Lee lo que dejó el firmware (modo, enlace, planos, reparto del DBuf)
   y apaga PSR, PSR2 y Panel Replay si venían encendidos.
 - **Pantallas y planos.** Hasta 4 (las tuberías que haya); primario, superpuestos, puntero y
@@ -39,19 +43,67 @@ OpRegion, el GMBUS y el AUX son de [intel-pantalla](intel-pantalla.md). Investig
 - **Avisos.** Interrupciones de blanqueo (`Vsync`) y de conexión; si no hay vector, se sondea.
   Sonido: ELD y aviso al códec HDA.
 - **Energía.** DMC cargado (sin estados DC), CDCLK repuesto al despertar, pozos según lo encendido,
-  brillo del panel, RC6 (antes de DG2), frecuencias y perfil por RPS, suspender y reanudar.
-- **Copias** (gen 9 a 12, también DG1). Motor BCS por execlists: llenar y copiar entre superficies
-  de 16 o 32 bits; espacios de cliente (PPGTT de 48 bits) con órdenes de copia propias, sin
-  privilegio; un trabajo en vuelo; el que se cuelga falla y el motor se reinicia. Comprobación
-  propia en «Aceleración».
+  brillo del panel, suspender y reanudar. Hasta DG1, RC6 y frecuencia por registros; desde DG2 los
+  lleva el GuC (SLPC y su reposo), y `fijar_perfil` se lo pide. Una tarjeta guarda su memoria antes
+  de dormir: los búferes, con el motor de copias; el resto, con el procesador.
+- **Motores** (`motor.rs`). Copias, dibujo, cómputo y video: hasta DG1 por execlists; desde DG2 por
+  el GuC (`guc.rs`: carga, ADS, canal CT, contextos, avisos), uno por GT (desde Meteor Lake el video
+  va en el suyo). Un contexto del módulo por motor y los de cada cliente, con su espacio y sus órdenes
+  sin privilegio. Un solo trabajo en vuelo entre todos los motores. El que se cuelga falla: se quita
+  su contexto (y se reinicia su motor); si no basta, se reinicia el GT y los contextos vuelven sin
+  estrenar. Remedios del hardware en `remedios.rs`.
+- **HuC.** Lo autentica el GuC de su GT (de Meteor Lake en adelante); en una DG2 lo carga el GSC
+  (`gsc.rs`) cuando se pide con `Copias::asegurar_huc`. Si falta, solo se avisa.
+- **2D.** Llenar y copiar con el motor de copias (XY_COLOR_BLT hasta DG1, XY_FAST_COLOR_BLT desde
+  DG2); mezclar, escalar, convertir y los píxeles de 64 bits, con las unidades de cálculo.
+- **Dibujo.** `dibujar` traduce un `Cuadro` a tres pasadas de cómputo por tandas de 1024 triángulos
+  (`dibujo.rs`): GPGPU_WALKER hasta gen 12, COMPUTE_WALKER desde DG2. Color, textura, textura con
+  alfa, mezclas, profundidad (D32F lineal), descarte, ventana y recorte. Los sombreadores están en
+  `sombreadores/`: fuente GLSL, binario por generación y `generar.py`, que los rehace.
+- **Video** (`codec/`). Decodificar a búferes NV12 o P010: H.264 (cuadros y campos, hasta 4096, 8
+  bits), HEVC Main y Main 10, VP9 perfiles 0 y 2, VP8 (hasta 4096), MPEG-2, JPEG base (hasta 8192) y,
+  desde gen 12, AV1 principal de 8 y 10 bits (hasta 8192). Skylake no tiene HEVC de 10 bits ni VP9;
+  Broxton no tiene VP9 de 10 bits; VP8 no está en DG1, DG2 ni en gen 12 salvo Tiger Lake. Cada códec lee las cabeceras de su flujo, decodifica en cuadros propios en
+  mosaico y la VEBOX deja el resultado lineal en el búfer pedido. Usa todos los VDBOX (HEVC y VP9,
+  y AV1, solo el primero) y la primera VEBOX. Tras dormir una tarjeta, cada códec empieza de nuevo en un
+  cuadro clave.
+  En gen 9, 11 y 12 (DG1 incluida) codifica además H.264 (VDEnc, de 64×32 a 4096×2304, lados
+  pares): perfil principal con CABAC, una porción por cuadro, cuadros I a petición y P con una
+  referencia. Cuantizador fijo (10 a 51; 26 si no se pide) o tasa constante o variable, que lleva el
+  controlador (`tasa.rs`) suponiendo 30 cuadros por segundo, porque la interfaz no los dice. El
+  resultado se toma con `tomar_codificado` (hasta 8 sin tomar).
+  `operar` con `Convertir` o `Escalar` y un origen NV12 o P010 lo hacen la VEBOX y el SFC (`sfc.rs`,
+  gen 9 a 12): a XRGB, ARGB, XBGR o ABGR de 8 bits, de un octavo a ocho veces, lados de 128 a 4096,
+  con BT.709 por encima de 576 líneas y BT.601 hasta ahí, de rango limitado.
+  Los trabajos de video se esperan antes de volver.
+- **Comprobaciones.** «Aceleración» llena, copia y mezcla; «Dibujo» pinta un triángulo; las dos miran
+  los píxeles.
 
 ## Lo que falta (y qué contesta)
 
 | Parte | Qué pasa hoy |
 |---|---|
-| GuC y HuC (su firmware y la comunicación); sin ellos no hay motores desde DG2 | sin `operaciones` ni `motores`; `NoSoportado` |
-| Dibujo con las unidades de cómputo o 3D (`dibujar`), motores de render y cómputo | `NoSoportado` |
-| Decodificar y codificar (VDBOX, VEBOX) | sin `codecs`; `NoSoportado` |
+| Sombreadores propios del programa en `dibujar` (`Sombreado::Propios`) | `NoSoportado` |
+| Dibujar con la parte 3D fija (rasterizador, mosaicos, MSAA, compresión) | todo se dibuja con cómputo |
+| Más de un trabajo en vuelo; prioridades y desalojo entre clientes | el siguiente espera al anterior |
+| Más de un motor de cómputo a la vez (DG2 tiene 4) | todas las rodajas van al primero |
+| Firmware del GSC desde Meteor Lake (protección de contenido) | no se carga |
+| Lista de registros que un cliente puede tocar en sus órdenes; remedios 3D de estado nulo de gen 9 y los de 0x6210, 0x6604 y 0xe5f4 desde DG2 | el hardware ignora lo que no permite |
+| Lo que el GuC copia de un motor colgado, y su registro | no se muestra; el fallo da cabeza y cola |
+| Caché en lo que la gráfica comparte con el procesador | todo sin caché: correcto, más lento |
+| LMEM por encima de lo que enseña el BAR 2 (sin BAR grande) | no se reparte |
+| Codificar HEVC, VP9 y AV1; codificar H.264 desde DG2 | no están en `codecs`; `NoSoportado` |
+| Control de tasa con el programa del HuC; cuadros B, varias porciones o referencias, zonas | la tasa la lleva el controlador; lo demás, `NoSoportado` |
+| Decodificar VC-1 y MPEG-4 | no están en `codecs`; `NoSoportado` |
+| AV1: grano de película | se decodifica sin aplicarlo |
+| AV1: superresolución, baldosas a gran escala, perfiles alto y profesional, 12 bits y sin color | `NoSoportado` |
+| HEVC de 12 bits y los perfiles de rango (4:2:2, 4:4:4) | `NoSoportado` |
+| H.264: FMO, partición de datos, recorte que empieza fuera de la esquina | `NoSoportado` |
+| MPEG-2 entrelazado por campos y MPEG-1; JPEG progresivo, aritmético o de 12 bits | `NoSoportado` |
+| Desentrelazar (la interfaz de video no tiene la operación) | un video por campos queda con los dos entretejidos |
+| Convertir video a RGB desde DG2; a RGB de 10 bits; elegir matriz y rango de color | `NoSoportado`; la matriz sale del alto |
+| Forzar el candado del SFC antes de reiniciar un motor que lo tenía tomado | se reinicia sin él |
+| Video en gen 4 a 8 | sin `codecs` |
 | HDMI 2.1 FRL propio de la gráfica; VRR y YCbCr por HDMI | TMDS; `NoSoportado` |
 | DSC: YCbCr, más de 2 compresores por tubería, tuberías unidas, con MST o con 128b/132b | `NoSoportado` (RGB, SST, cortes 1, 2 o 4) |
 | 128b/132b con MST | el concentrador se maneja en 8b/10b |
@@ -63,11 +115,10 @@ OpRegion, el GMBUS y el AUX son de [intel-pantalla](intel-pantalla.md). Investig
 | Gestor de conexiones de Thunderbolt: el túnel lo tiene que haber hecho otro | sin túnel, el puerto no tiene nada |
 | Cambios con aviso o inmediatos (`ConAviso`, `Inmediato`) | `NoSoportado` |
 | FBC, estados DC | apagados |
-| Girar y escalar planos, mezclar, escalar y convertir en 2D | `NoSoportado` |
+| Girar y escalar planos | `NoSoportado` |
 | MIPI DSI | sus puertos no se manejan |
 | Temperaturas, ventiladores y consumo | `medidas` solo da relojes |
 | Entradas de solo lectura en gen11 y gen12 (el hardware falla con ellas) | el mapa queda con escritura |
-| Memoria de la tarjeta (DG1) tras S3 | los búferes vuelven sin contenido y no se avisa como perdidos |
 
 ## Se toca libremente
 Los textos, los plazos y los tamaños de anillo y de lote.
@@ -82,9 +133,17 @@ Nada señalado.
 - El motor de copias se crea después de `firmware::leer`: antes no están apartados en la GGTT los
   sitios de lo que se ve, y pisarlos deja la pantalla con basura.
 - Ningún búfer se suelta sin `terminar`: el motor escribiría en memoria ya repartida.
-- La imagen de contexto (`motor.rs`) lleva registros en posiciones fijas que cambian por
+- La imagen de contexto (`contexto.rs`) lleva registros en posiciones fijas que cambian por
   generación: el índice de `CTX_*` sale del orden de las tablas.
-- Gen 8 usa otra imagen de contexto y gen 12.55 otro envío: no basta ampliar `motor::hay`.
+- Los parámetros de los sombreadores (`motor::pedido`, `dibujo::preparar`) van en el orden de sus
+  estructuras GLSL (`componer.comp`, `dibujo.glsl`): se cambian juntos y se regeneran los binarios.
+- El código del taller de un cliente está en su espacio y puede cambiarlo: se vuelve a poner antes de
+  cada uso.
+- Un número de contexto del GuC solo se reutiliza después de su aviso de baja.
+- Los búferes del video van en el espacio del módulo (su dirección de la GGTT): se quitan de él antes
+  de soltarlos (`Mesa::soltar`).
+- VP9 recoge al empezar un cuadro lo que HCP adaptó en el anterior: un fallo a medias deja
+  probabilidades viejas hasta el siguiente cuadro clave.
 
 ## Pruebas
 No tiene pruebas automáticas.

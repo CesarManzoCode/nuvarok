@@ -79,8 +79,9 @@ struct Conexion {
     unidad: Option<u32>,
     /// Puede mover el medio aunque sea de solo lectura.
     mueve: bool,
-    /// Mientras viva su otro extremo, la conexión sirve.
-    vida: Option<Canal>,
+    /// Mientras viva su otro extremo, la conexión sirve: al cerrarse se quita
+    /// entera, aunque su cliente esté esperando una respuesta. Con su clave.
+    vida: Option<(u64, Canal)>,
     /// Los pedidos sin terminar, en orden de llegada.
     pendientes: Vec<Pendiente>,
 }
@@ -846,7 +847,42 @@ impl Servicio {
         Ok(())
     }
 
+    /// Quita una conexión y deja lo que tenía pedido: lo que no se mandó no se
+    /// hace, y lo que se estaba leyendo ya no lo espera nadie. Lo que escribe y
+    /// está en un hilo se termina.
+    fn quitar_conexion(&mut self, posicion: usize) {
+        let conexion = self.conexiones.remove(posicion);
+        let numeros: Vec<u64> = conexion.pendientes.iter().map(|p| p.numero).collect();
+        self.fijadores.cancelar(&numeros);
+        for m in self.manejados.iter().filter_map(|m| m.motor.as_ref()) {
+            let suyas: Vec<u64> = conexion
+                .pendientes
+                .iter()
+                .filter(|p| matches!(p.etapa, Etapa::EnCurso(_)) && matches!(p.cabecera.operacion, operacion::LEER | operacion::LEER_MEMORIA))
+                .filter(|p| self.disco(p.cabecera.disco).is_ok_and(|(c, _)| Arc::ptr_eq(c, m)))
+                .map(|p| p.numero)
+                .collect();
+            // Con `NoEncontrado` el hilo ya terminó.
+            if !suyas.is_empty()
+                && let Err(e) = m.encargar(Encargo::Cancelar(suyas))
+                && e != Error::NoEncontrado
+            {
+                eprintln!("disco: no se pudo cancelar lo de una conexión que se fue: {} ({:?})", e.nombre(), e);
+            }
+        }
+        let _ = self.puerto.cancelar_espera(conexion.clave);
+        if let Some((clave, _)) = conexion.vida {
+            let _ = self.puerto.cancelar_espera(clave);
+        }
+    }
+
     fn atender_conexion(&mut self, clave: u64) {
+        if let Some(posicion) = self.conexiones.iter().position(|c| c.vida.as_ref().is_some_and(|v| v.0 == clave)) {
+            if self.sin_vida(posicion) {
+                self.quitar_conexion(posicion);
+            }
+            return;
+        }
         loop {
             let Some(posicion) = self.conexiones.iter().position(|c| c.clave == clave) else { return };
             let peticion = match self.conexiones[posicion].canal.leer_peticion() {
@@ -854,12 +890,7 @@ impl Servicio {
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
-                    // Lo que tenía sin mandar ya no lo espera nadie: no se hace.
-                    // Lo que esté en un hilo se suelta al volver.
-                    let conexion = self.conexiones.remove(posicion);
-                    let numeros: Vec<u64> = conexion.pendientes.iter().map(|p| p.numero).collect();
-                    self.fijadores.cancelar(&numeros);
-                    let _ = self.puerto.cancelar_espera(conexion.clave);
+                    self.quitar_conexion(posicion);
                     return;
                 }
                 Err(e) => {
@@ -915,11 +946,22 @@ impl Servicio {
         }
     }
 
+    /// Lo que mande su otro extremo no dice nada: solo cuenta que se cierre.
+    fn sin_vida(&self, posicion: usize) -> bool {
+        let Some((_, vida)) = &self.conexiones[posicion].vida else { return false };
+        loop {
+            match vida.leer() {
+                Ok(_) => {}
+                Err(e) => return e == Error::ParCerrado,
+            }
+        }
+    }
+
     /// Si una conexión de una sola unidad puede pedir eso: nada de las demás, ni
     /// otras conexiones que duren más que ella.
     fn alcanza(&self, posicion: usize, c: &Peticion) -> Result<(), Error> {
         let quien = &self.conexiones[posicion];
-        if quien.vida.as_ref().is_some_and(|v| v.leer().err() == Some(Error::ParCerrado)) {
+        if self.sin_vida(posicion) {
             return Err(Error::SinDerechos);
         }
         match quien.unidad {
@@ -1091,7 +1133,21 @@ impl Servicio {
         if let Some(u) = unidad {
             self.disco(u)?;
         }
-        self.agregar_conexion(canal, solo_lectura)?;
+        let vida = match vida {
+            Some(v) => {
+                let clave = self.siguiente_clave;
+                self.siguiente_clave += 1;
+                self.puerto.observar(&v, clave, senales::PAR_CERRADO, modo_espera::NIVEL)?;
+                Some((clave, v))
+            }
+            None => None,
+        };
+        if let Err(e) = self.agregar_conexion(canal, solo_lectura) {
+            if let Some((clave, _)) = vida {
+                let _ = self.puerto.cancelar_espera(clave);
+            }
+            return Err(e);
+        }
         if let Some(nueva) = self.conexiones.last_mut() {
             nueva.unidad = unidad;
             nueva.mueve |= mueve;

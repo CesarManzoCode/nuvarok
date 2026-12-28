@@ -37,4 +37,5 @@ No hay pruebas automáticas ni máquina de prueba con este aparato.
 
 ## Lo que falta
 - El procesador de imagen (ImgU): la imagen se arma por programa en el servicio.
-- Capturar dos sensores a la vez.
+- Capturar dos sensores a la vez: el CIO2 tiene 20 canales de DMA, pero la única fuente
+  que hay solo usa el 0, así que no se sabe cómo repartirlos. El segundo recibe un error.

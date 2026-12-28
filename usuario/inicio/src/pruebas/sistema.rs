@@ -173,6 +173,7 @@ fn ida_y_vuelta() -> R {
         nombre: String::from("USB"),
         arranque: true,
         interno: true,
+        armado: true,
     };
     let mut e = Escritor::default();
     disco.escribir(&mut e);

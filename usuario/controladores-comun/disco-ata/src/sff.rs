@@ -13,7 +13,7 @@ use controlador::familias::almacenamiento::{ClaseFallo, FalloOrden, RegistrosAta
 use controlador::pci::dma::{self, Coherente, Dma, Tramo};
 use controlador::Fallo;
 
-use crate::{Clase, Final, MAX_TRANSFERENCIA, Protocolo, Tarea, estado, fallo_ata};
+use crate::{Clase, Corte, Final, MAX_TRANSFERENCIA, Protocolo, Tarea, estado, fallo_ata};
 
 /// Registros del bloque de órdenes.
 pub mod reg {
@@ -129,6 +129,8 @@ pub struct Sff<C: Canal> {
     pub canal: C,
     /// Tabla de PRD y memoria de paso; `None` si el canal no hace DMA.
     memoria: Option<(Coherente, Coherente)>,
+    /// Lo que deja de esperar cuando otro hilo lo pide.
+    pub corte: Corte,
 }
 
 impl<C: Canal> Sff<C> {
@@ -143,7 +145,7 @@ impl<C: Canal> Sff<C> {
             }
             _ => None,
         };
-        Ok(Sff { canal, memoria })
+        Ok(Sff { canal, memoria, corte: Corte::default() })
     }
 
     pub fn hay_dma(&self) -> bool {
@@ -162,9 +164,11 @@ impl<C: Canal> Sff<C> {
         let mut e = 0;
         let listo = espera::hasta(u64::from(plazo_ms) * 1000, || {
             e = self.canal.estado_alterno();
-            e & mascara == valor
+            e & mascara == valor || self.corte.corta()
         });
-        if listo {
+        if self.corte.corta() && e & mascara != valor {
+            Err(FalloOrden::nuevo(ClaseFallo::Cancelada, format!("{}: se dejó de esperar (estado {:#04x})", que, e)))
+        } else if listo {
             Ok(e)
         } else {
             Err(FalloOrden::nuevo(ClaseFallo::Plazo, format!("{}: el estado quedó en {:#04x} tras {} ms", que, e, plazo_ms)))
@@ -290,11 +294,14 @@ impl<C: Canal> Sff<C> {
         let mut ultimo = 0;
         let listo = espera::hasta(u64::from(plazo_ms) * 1000, || {
             ultimo = self.canal.dma_estado();
-            ultimo & DMA_ERROR != 0 || self.canal.estado_alterno() & (estado::BSY | estado::DRQ) == 0
+            ultimo & DMA_ERROR != 0 || self.canal.estado_alterno() & (estado::BSY | estado::DRQ) == 0 || self.corte.corta()
         });
         let dma_estado = self.canal.dma_estado();
         self.canal.dma_parar();
         dma::recoger();
+        if self.corte.corta() && self.canal.estado_alterno() & (estado::BSY | estado::DRQ) != 0 {
+            return Err(FalloOrden::nuevo(ClaseFallo::Cancelada, "DMA: se dejó de esperar"));
+        }
         if !listo {
             return Err(FalloOrden::nuevo(
                 ClaseFallo::Plazo,

@@ -61,5 +61,6 @@ Sin pruebas en hardware ni compilación.
 - Con conexión y punto propio a la vez el aire se parte por mitades fijas.
 - La parte de WiMAX de los 5150, 5350, 6150 y 6250 no se usa.
 - Despertar al equipo por la red (WoWLAN).
+- Límites de potencia del fabricante del equipo y STBC en las tasas.
 - Tras el corte por calor se vuelve a cargar a los 5 s sin medir antes la
   temperatura; si sigue caliente, se corta otra vez.

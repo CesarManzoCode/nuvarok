@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288, E-420]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -212,7 +212,7 @@ como `ErrorRed`.
 | `ENVIAR_UDP` (4) | `socket` + `CuerpoEnviar` + carga | vacía; el resultado del envío |
 | `CERRAR_UDP` (5) | `socket` | vacía |
 | `PING` (6) | `CuerpoPing` | cuando llega el eco o vence el plazo: `a` = ns de ida y vuelta, `b` = TTL \| bytes << 16 |
-| `CONECTAR` (7) | manija de canal | vacía; ese canal queda como otra conexión |
+| `CONECTAR` (7) | manija de canal, `valor` = 0 o una marca | vacía; ese canal queda como otra conexión; las que salen de una marcada heredan la marca |
 | `DHCP` (8) | `interfaz` | vacía; descarta la dirección y la pide por DHCP |
 | `FIJAR` (9) | `interfaz` + `CuerpoFijar` | vacía; dirección fija (deja el DHCP); todo en 0 la quita y vuelve a DHCP |
 | `RUTAS` (10) | — | `EntradaRuta` (24 bytes) por ruta |
@@ -247,6 +247,7 @@ como `ErrorRed`.
 | `OFRECER` (40) | `CuerpoOfrecer` (80 bytes) | `a` = id de la interfaz, `b` = casillas; la memoria de los anillos y un extremo del par de eventos (movidos) |
 | `COMPARTIR` (41) | `interfaz`, `valor` 1 o 0 | `a` = su dirección. Solo una interfaz ofrecida, y solo quien la ofreció o quien arrancó el servicio |
 | `FIJAR_DNS` (42) | `interfaz` + `CuerpoFijar` (solo `dns`; en 0, los de la red) | vacía |
+| `REVOCAR` (43) | `valor` = una marca | vacía; cierra las conexiones con esa marca (2026-12-27, escrito, sin compilar ni probar). Una conexión marcada no puede pedirlo. Lo usa [sistema](sistema.md) al bajarse el super sudo; los sockets ya abiertos siguen |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
