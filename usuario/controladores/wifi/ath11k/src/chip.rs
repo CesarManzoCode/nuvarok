@@ -161,6 +161,7 @@ const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
         motores_fw: MOTORES_FW,
         servicios: SERVICIOS_PORTATIL,
         preguntar_phy: false,
+        pares_mlo: 0,
         mhi: (128, 64, 2000),
         ventanas_fijas: false,
         un_radio: true,

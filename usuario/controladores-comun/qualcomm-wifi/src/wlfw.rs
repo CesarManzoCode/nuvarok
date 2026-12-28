@@ -68,6 +68,8 @@ pub struct Forma<'a> {
     pub servicios: &'a [[u32; 3]],
     /// Preguntar cuántos PHY hay (ath12k).
     pub preguntar_phy: bool,
+    /// Pares multienlace que admite el equipo; 0 si no usa varios enlaces.
+    pub pares_mlo: u16,
 }
 
 /// Lo que dice el firmware del chip.
@@ -80,6 +82,8 @@ pub struct Objetivo {
     pub fw_version: u32,
     pub fw_texto: String,
     pub phys: u32,
+    /// El chip solo sabe de conexiones de varios enlaces.
+    pub mlo: bool,
     /// La calibración está en la EEPROM del equipo.
     pub eeprom: bool,
 }
@@ -176,6 +180,15 @@ impl Wlfw {
 
         let mut r = Campos::default();
         r.u8(0x10, 1).u32(0x15, 0x4b4e_454c).u8(0x16, 1).u8(0x17, 1).u8(0x18, 1).u8(0x1b, 1);
+        // Antes que nada: de lo que conteste depende lo que se le anuncia.
+        if f.preguntar_phy {
+            let r = self.pedir(&mut c, PHY, &Campos::default(), "cuántos PHY tiene")?;
+            let m = qmi::leer(&r);
+            let uno = |tipo: u8| m.as_ref().and_then(|m| m.campo(tipo)).and_then(|v| v.first().copied());
+            self.objetivo.phys = uno(0x10).map_or(1, u32::from);
+            self.objetivo.mlo = uno(0x13).is_some_and(|v| v != 0);
+        }
+
         self.exigir(&mut c, REGISTRAR, &r, "el registro de avisos")?;
 
         let mut h = Campos::default();
@@ -188,6 +201,18 @@ impl Wlfw {
             h.u8(0x16, 1).u8(0x17, 1);
         }
         h.u8(0x1a, 0).u8(0x1c, f.modo_memoria);
+        // Un solo chip: su número y el del grupo son 0.
+        let enlaces = self.objetivo.phys.min(2) as u8;
+        if f.pares_mlo != 0 && self.objetivo.mlo && enlaces != 0 {
+            h.u8(0x21, 1).bytes(0x22, &0u16.to_le_bytes()).u8(0x23, 0).bytes(0x24, &f.pares_mlo.to_le_bytes()).u8(0x25, 1);
+            // Tres chips de {número, enlaces, sus números ×2, cuáles valen ×2}.
+            let mut chips = [0u8; 18];
+            chips[1] = enlaces;
+            chips[3] = enlaces - 1;
+            chips[4] = 1;
+            chips[5] = u8::from(enlaces > 1);
+            h.bytes(0x26, &chips);
+        }
         if f.funciones != 0 {
             h.u64(0x27, f.funciones);
         }
@@ -212,11 +237,6 @@ impl Wlfw {
             }
         }
         self.esperar(&mut c, qmi::AVISO, &[MEMORIA_LISTA], 0, "que la memoria esté lista")?;
-
-        if f.preguntar_phy {
-            let r = self.pedir(&mut c, PHY, &Campos::default(), "cuántos PHY tiene")?;
-            self.objetivo.phys = qmi::leer(&r).and_then(|m| m.campo(0x10).and_then(|v| v.first().copied()).map(u32::from)).unwrap_or(1);
-        }
 
         let r = self.exigir(&mut c, CAPACIDADES, &Campos::default(), "las capacidades del chip")?;
         let Some(m) = qmi::leer(&r) else { return Err(Fallo::protocolo("QMI: respuesta rota")) };

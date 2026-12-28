@@ -82,6 +82,8 @@ pub struct Equipo {
     pub motores_fw: &'static [[u32; 5]],
     pub servicios: &'static [[u32; 3]],
     pub preguntar_phy: bool,
+    /// Pares multienlace; 0 si con el chip no se usan varios enlaces.
+    pub pares_mlo: u16,
     /// Canales, elementos y plazo del MHI.
     pub mhi: (u32, usize, u32),
     pub ventanas_fijas: bool,
@@ -592,6 +594,7 @@ impl RadioSrng {
             motores: eq.motores_fw,
             servicios: eq.servicios,
             preguntar_phy: eq.preguntar_phy,
+            pares_mlo: eq.pares_mlo,
         };
         let Some(mut mhi) = self.mhi.take() else { return Err(Fallo::protocolo("sin MHI")) };
         let r = self.cargar_con(&mut mhi, m3, &forma);

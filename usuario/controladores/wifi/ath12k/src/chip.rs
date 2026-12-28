@@ -144,6 +144,7 @@ const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
         motores_fw: MOTORES_FW_7850,
         servicios: SERVICIOS_7850,
         preguntar_phy: true,
+        pares_mlo: 32,
         mhi: (128, 64, 2000),
         ventanas_fijas: false,
         un_radio: true,
@@ -211,6 +212,7 @@ pub static CHIP_QCN9274: Chip = Chip {
         dos_bandas: false,
         reposo: false,
         pais_actual: false,
+        pares_mlo: 0,
         ..equipo("QCN9274 hw2.0", "ath12k/QCN9274/hw2.0")
     },
     anillos: Anillos {
