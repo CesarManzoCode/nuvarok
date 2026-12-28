@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use crate::le::{Armado, o16, o32};
+use crate::monitor;
 
 /// Lo que es un anillo para el firmware.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,6 +96,8 @@ pub struct Seleccion {
     /// compacto; 0 para el completo.
     pub palabras_mpdu: u16,
     pub palabras_msdu: u32,
+    /// Todo lo que se oiga, para el monitor.
+    pub todo: bool,
 }
 
 pub fn seleccion(s: &Seleccion) -> Vec<u8> {
@@ -103,15 +106,16 @@ pub fn seleccion(s: &Seleccion) -> Vec<u8> {
         _ => u32::from(s.mac) + 1,
     };
     let compacto = s.palabras_mpdu != 0 && s.palabras_msdu != 0;
+    // Gestión, ninguna; de control, los BAR; de datos, todas. O todo.
+    let grupos = if s.todo { monitor::TODAS } else { [0, 0, 1 << 24, 1 << 18 | 1 << 21 | 1 << 24] };
     let mut m = Armado::nuevo();
     // Valen los desplazamientos, y el monitor de recepción encendido.
     m.u32(0xc | (pdev & 0xff) << 8 | s.clase.numero() << 16 | 1 << 26 | 1 << 28)
         .u32(u32::from(s.bufer))
-        // Gestión, ninguna; de control, los BAR; de datos, todas.
-        .u32(0)
-        .u32(0)
-        .u32(1 << 24)
-        .u32(1 << 18 | 1 << 21 | 1 << 24)
+        .u32(grupos[0])
+        .u32(grupos[1])
+        .u32(grupos[2])
+        .u32(grupos[3])
         // `mpdu_start`, la trama y `msdu_end`.
         .u32(1 << 0 | 1 << 2 | 1 << 3)
         .u32(u32::from(s.descriptor) | u32::from(s.cabecera) << 16)
@@ -124,6 +128,19 @@ pub fn seleccion(s: &Seleccion) -> Vec<u8> {
         .u32(if compacto { u32::from(s.palabras_mpdu) } else { 0 })
         .u32(if compacto { s.palabras_msdu & 0x1_ffff } else { 0 })
         .u32(0);
+    m.0
+}
+
+/// Qué tramas y qué TLV recibe un anillo (802.11ax), con la disposición propia
+/// del chip. Sin nada en `tramas` ni en `tlv` lo apaga.
+pub fn filtro(mac: u8, clase: Clase, bufer: u16, tramas: [u32; 4], tlv: u32) -> Vec<u8> {
+    let pdev = u32::from(mac) + 1;
+    let mut m = Armado::nuevo();
+    m.u32(0xc | pdev << 8 | clase.numero() << 16).u32(u32::from(bufer));
+    for v in tramas {
+        m.u32(v);
+    }
+    m.u32(tlv);
     m.0
 }
 

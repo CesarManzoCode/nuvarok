@@ -84,6 +84,8 @@ pub struct Equipo {
     pub preguntar_phy: bool,
     /// Pares multienlace; 0 si con el chip no se usan varios enlaces.
     pub pares_mlo: u16,
+    /// Sirve de monitor.
+    pub monitor: bool,
     /// Canales, elementos y plazo del MHI.
     pub mhi: (u32, usize, u32),
     pub ventanas_fijas: bool,
@@ -139,6 +141,10 @@ pub trait Datos: Send {
     fn mensajes_htt(&self, p: &Punteros, msi: (u64, u32)) -> Vec<Vec<u8>>;
     /// Un vdev nuevo, o que se va (`None`).
     fn vdev(&mut self, _v: &mut Ventana, _vdev: u8, _modo: Option<Modo>) {}
+    /// Pone o quita el modo monitor; los mensajes HTT que hay que mandar.
+    fn monitor(&mut self, _si: bool) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
     fn lugar(&self, p: &Punteros) -> bool;
     /// Manda una trama «native wifi»; `false` si no hay lugar.
     fn enviar(&mut self, v: &mut Ventana, p: &Punteros, trama: &[u8], tid: u8, destino: &Destino, marca: u32) -> bool;
@@ -222,6 +228,7 @@ const REPARTO_POR_DISPERSION: u32 = 3;
 
 const TIPO_AP: u32 = 1;
 const TIPO_ESTACION: u32 = 2;
+const TIPO_MONITOR: u32 = 4;
 
 const CANALES_2G: [u8; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 const CANALES_5G: [u8; 28] =
@@ -1422,6 +1429,7 @@ impl RadioSrng {
         let tipo = match modo {
             Modo::Estacion => TIPO_ESTACION,
             Modo::PuntoAcceso => TIPO_AP,
+            Modo::Monitor if self.eq.monitor => TIPO_MONITOR,
             Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en este chip")),
         };
         let v = u32::from(vdev);
@@ -1441,7 +1449,9 @@ impl RadioSrng {
         for (que, valor) in ajustes {
             self.orden(wmi::vdev_ajuste(v, que, valor))?;
         }
-        if modo == Modo::PuntoAcceso {
+        if modo == Modo::Monitor {
+            self.ver_todo(true)
+        } else if modo == Modo::PuntoAcceso {
             // El par propio, para las tramas de grupo.
             self.crear_par(vdev, mac)
         } else {
@@ -1451,6 +1461,15 @@ impl RadioSrng {
             }
             self.orden(wmi::ahorro_modo(v, false))
         }
+    }
+
+    /// Que el MAC entregue todo lo que oye, o deje de hacerlo.
+    fn ver_todo(&mut self, si: bool) -> Result<(), Fallo> {
+        let Some(dp) = &mut self.dp else { return Ok(()) };
+        for m in dp.monitor(si) {
+            self.mensaje_htt(&m)?;
+        }
+        Ok(())
     }
 
     // --- Pares ------------------------------------------------------------------------------------

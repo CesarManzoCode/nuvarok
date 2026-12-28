@@ -14,6 +14,7 @@ use controlador::{Causa, Fallo};
 use qualcomm_wifi::htt::{self, AnilloFw, Clase, Seleccion, Via};
 use qualcomm_wifi::le::{o16, o32};
 use qualcomm_wifi::mac::Suceso;
+use qualcomm_wifi::monitor;
 use qualcomm_wifi::radio_srng::{Cuentas, Datos, Destino};
 use qualcomm_wifi::srng::{Anillo, ENLACES_LIBRES_BE, Pedido, Punteros, Sentido, Ventana};
 use qualcomm_wifi::zona::{BUFFER, Zona};
@@ -95,6 +96,8 @@ pub struct Dp {
     tablas: Option<(Coherente, Coherente)>,
     numero_orden: u16,
     cuentas: Cuentas,
+    /// Se entrega todo lo que se oye.
+    monitor: bool,
 }
 
 fn fallo_de_banco() -> Fallo {
@@ -216,6 +219,7 @@ impl Dp {
             tablas,
             numero_orden: 0,
             cuentas: Cuentas::default(),
+            monitor: false,
         };
         dp.alimentar(v, p);
         Ok(dp)
@@ -266,6 +270,7 @@ impl Dp {
             fin_msdu: 0,
             palabras_mpdu: d.palabras_mpdu,
             palabras_msdu: d.palabras_msdu,
+            todo: self.monitor,
         }
     }
 
@@ -398,7 +403,7 @@ impl Dp {
                 continue;
             }
             // 1: llega por las reglas de reparto y no por un error.
-            let trama = if motivo == 1 { self.leer_trama(i, mhz) } else { None };
+            let trama = if motivo == 1 { self.leer_trama(i, &[], mhz) } else { None };
             match trama {
                 Some(t) => {
                     self.cuentas.rx_tramas = self.cuentas.rx_tramas.wrapping_add(1);
@@ -414,7 +419,8 @@ impl Dp {
     }
 
     /// Interpreta el descriptor que precede a la trama en el búfer `i`.
-    fn leer_trama(&self, i: usize, mhz_actual: u16) -> Option<Trama> {
+    /// `resto`: los búferes en que sigue la trama.
+    fn leer_trama(&self, i: usize, resto: &[usize], mhz_actual: u16) -> Option<Trama> {
         let f = &self.chip.descriptor;
         let mut desc = alloc::vec![0u8; f.largo];
         self.entrada.leer(i, 0, &mut desc);
@@ -428,11 +434,11 @@ impl Dp {
             return None;
         }
         let desde = f.largo.checked_add(((info5 >> 10) & 0x3) as usize)?;
-        if largo < 24 || desde.checked_add(largo)? > BUFFER {
+        // Un monitor también ve las de control, más cortas.
+        if largo < if self.monitor { 10 } else { 24 } {
             return None;
         }
-        let mut datos = alloc::vec![0u8; largo];
-        self.entrada.leer(i, desde, &mut datos);
+        let mut datos = self.entrada.juntar(i, desde, resto, f.largo, largo)?;
         match decapsulado {
             // «raw»: viene con el FCS.
             0 => datos.truncate(largo.saturating_sub(4)),
@@ -526,7 +532,7 @@ impl Dp {
         recuperados
     }
 
-    fn atender_errores(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, a: &mut Vec<Suceso>) {
+    fn atender_errores(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, sucesos: &mut Vec<Suceso>) {
         // Excepciones del reordenador: fragmentos y tramas fuera de ventana.
         let mut hubo = false;
         while let Some(d) = self.excepcion.siguiente(p) {
@@ -538,14 +544,14 @@ impl Dp {
             let fragmento = info & (1 << 8) != 0 && info & 0xff == 1;
             let buferes = self.devolver_enlace(v, p, bajo, alto);
             let trama = match buferes.as_slice() {
-                &[i] if fragmento => self.leer_trama(i, mhz),
+                &[i] if fragmento => self.leer_trama(i, &[], mhz),
                 _ => None,
             };
             match trama {
                 // La pila los junta y mira su número de paquete.
                 Some(t) => {
                     self.cuentas.rx_fragmentos = self.cuentas.rx_fragmentos.wrapping_add(1);
-                    a.push(Suceso::Trama(t));
+                    sucesos.push(Suceso::Trama(t));
                 }
                 None => self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1),
             }
@@ -572,9 +578,15 @@ impl Dp {
             let Some(d) = a.siguiente(p) else { break };
             dma::recoger();
             let (bajo, alto) = (a.leer(d, 0), a.leer(d, 1));
+            // Cuántos MSDU son y cómo llegó.
+            let (cuantos, como) = (a.leer(d, 2) & 0xff, a.leer(d, 6));
             hubo = true;
-            self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1);
-            let _ = self.devolver_enlace(v, p, bajo, alto);
+            if self.monitor {
+                self.ver(v, p, (bajo, alto), cuantos as usize, como, mhz, sucesos);
+            } else {
+                self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1);
+                let _ = self.devolver_enlace(v, p, bajo, alto);
+            }
         }
         if hubo && let Some(a) = &mut self.errores {
             a.publicar(v, p);
@@ -587,6 +599,51 @@ impl Dp {
         if hubo {
             self.reo_estado.publicar(v, p);
         }
+    }
+
+    /// Un MPDU del monitor: recorre sus descriptores de enlace, entrega cada
+    /// MSDU y devuelve todo.
+    #[allow(clippy::too_many_arguments)]
+    fn ver(&mut self, v: &mut Ventana, p: &Punteros, primero: (u32, u32), cuantos: usize, como: u32, mhz: u16, a: &mut Vec<Suceso>) {
+        let mut buferes: Vec<(usize, u32)> = Vec::new();
+        let mut enlace = primero;
+        let mut entero = true;
+        // Seis por descriptor: con 64 hay de sobra para un MPDU.
+        for _ in 0..64 {
+            let Some(e) = self.leer_enlace_msdu(enlace.0, enlace.1) else { break };
+            let suyos = self.devolver_enlace(v, p, enlace.0, enlace.1);
+            entero &= suyos.len() == e.infos.len();
+            buferes.extend(suyos.into_iter().zip(e.infos));
+            enlace = e.siguiente;
+            if enlace.0 == 0 || buferes.len() >= cuantos {
+                break;
+            }
+        }
+        if !entero || monitor::perdido(como) {
+            self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1);
+            return;
+        }
+        for m in monitor::msdus(&buferes) {
+            let Some((&i, resto)) = m.split_first() else { continue };
+            match self.leer_trama(i, resto, mhz) {
+                Some(t) => {
+                    self.cuentas.rx_tramas = self.cuentas.rx_tramas.wrapping_add(1);
+                    self.cuentas.rx_bytes = self.cuentas.rx_bytes.wrapping_add(t.datos.len() as u64);
+                    a.push(Suceso::Trama(t));
+                }
+                None => self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1),
+            }
+        }
+    }
+
+    fn leer_enlace_msdu(&self, bajo: u32, alto: u32) -> Option<monitor::Enlace> {
+        let m = self.bancos.get(((alto >> 12) & 0x7) as usize)?;
+        let d = (u64::from(bajo) | u64::from(alto & 0xff) << 32).checked_sub(m.bus())? as usize;
+        if d % LARGO_ENLACE != 0 || d >= ENLACES_POR_BANCO * LARGO_ENLACE {
+            return None;
+        }
+        dma::recoger();
+        Some(monitor::leer_enlace(m, d))
     }
 
     // --- Colas de reordenamiento ------------------------------------------------------------------
@@ -762,6 +819,12 @@ impl Datos for Dp {
             m.extend((0..self.chip.macs).map(|mac| htt::seleccion(&self.seleccion_de(mac))));
         }
         m
+    }
+
+    fn monitor(&mut self, si: bool) -> Vec<Vec<u8>> {
+        self.monitor = si;
+        // La elección va al anillo que de verdad llena cada MAC.
+        (0..self.chip.macs.max(1)).map(|mac| htt::seleccion(&self.seleccion_de(mac))).collect()
     }
 
     fn vdev(&mut self, v: &mut Ventana, vdev: u8, modo: Option<Modo>) {

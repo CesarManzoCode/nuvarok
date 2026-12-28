@@ -17,6 +17,7 @@ pub mod wmi;
 pub mod zona;
 pub mod mac;
 pub mod mhi;
+pub mod monitor;
 pub mod pcie;
 pub mod qmi;
 pub mod qrtr;
