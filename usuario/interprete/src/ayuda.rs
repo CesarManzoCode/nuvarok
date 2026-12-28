@@ -72,15 +72,15 @@ pub static ORDENES: &[Ficha] = &[
         [],
         "discos",
         "graba un CD, DVD o Blu-ray",
-        "grabar datos <imagen> | audio <pista.wav…> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar)",
-        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav", "super-sudo grabar borrar"]
+        "grabar datos <imagen> | audio <pista.wav…> | cue <plano.cue> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--entera] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar;\n     --entera graba todo de una vez, sin cortes entre pistas: «cue» siempre va así y lleva los títulos del plano)",
+        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav --entera", "super-sudo grabar cue disco.cue", "super-sudo grabar borrar"]
     ),
     ficha!(
         "cinta",
         [],
         "discos",
         "maneja una unidad de cinta",
-        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
+        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta particiones | particionar <tamaño|resto>…   (800M, 50G, 2T; borra toda la cinta)\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
         ["super-sudo cinta ver", "super-sudo cinta escribir respaldo.tar", "super-sudo cinta saltar marcas -1"]
     ),
     ficha!(
