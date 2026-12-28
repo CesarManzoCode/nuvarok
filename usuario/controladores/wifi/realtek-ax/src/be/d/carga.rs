@@ -6,7 +6,7 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
-use crate::archivo::Imagen;
+use crate::archivo::{Archivo, Imagen};
 use crate::be::descarga::{esperar_estado, mandar_imagen};
 use crate::chip::Chip;
 use crate::transporte::Bus;
@@ -117,9 +117,11 @@ fn intento(r: &mut Regs<Bus>, corte: u8, imagen: &Imagen) -> Result<(), Fallo> {
 }
 
 /// Enciende el MAC, lo prepara y carga el firmware, hasta cinco veces.
-pub fn cargar(r: &mut Regs<Bus>, corte: u8, imagen: &Imagen) -> Result<(), Fallo> {
+pub fn cargar(r: &mut Regs<Bus>, corte: u8, imagen: &Imagen, archivo: &Archivo) -> Result<(), Fallo> {
     super::encendido::encender(r, corte)?;
     banda_base_en_reposo(r);
+    // La parte analógica se ajusta antes de que arranque el firmware.
+    super::phy::afe(r, archivo)?;
     memoria(r)?;
     // El motor, los anillos y el envío y la recepción abiertos.
     Bus::preparar(r, Chip::R8922d, corte)?;

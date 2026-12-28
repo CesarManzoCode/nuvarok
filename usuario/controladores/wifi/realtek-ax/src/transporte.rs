@@ -772,7 +772,7 @@ impl Bus {
 
     pub fn parar(r: &mut Regs<Bus>, chip: Chip) {
         if chip == Chip::R8922d {
-            be::d::enlace::cerrar(r);
+            be::d::parar(r);
         } else if chip.es_be() {
             if r.via() == Via::Pcie {
                 be::enlace::cerrar(r, ENTRADAS_RX as u16);

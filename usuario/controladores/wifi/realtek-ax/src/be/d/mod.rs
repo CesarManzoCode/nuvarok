@@ -2,9 +2,7 @@
 //! de fábrica, el de la imagen del firmware y el envío de sus partes; el
 //! encendido, el enlace y la preparación para la carga son suyos.
 //!
-//! Llega hasta el firmware en marcha. La banda base, la radio y lo que va
-//! detrás no están escritos: el aparato no se anuncia como radio (ctl-wifi-realtek-ax,
-//! «Lo que falta»).
+//! La banda base, la radio y su calibración también tienen lo suyo aquí.
 
 mod carga;
 pub mod encendido;
@@ -12,15 +10,15 @@ pub mod enlace;
 pub mod mac;
 pub mod phy;
 
-use alloc::format;
-use alloc::string::String;
-
-use controlador::fallo::{Causa, Fallo};
+use controlador::fallo::{Con, Fallo};
 use realtek_wifi::{Camino, Regs};
 
 use crate::archivo::{Archivo, Imagen};
+use crate::chip::Parametros;
 use crate::efuse::Fabrica;
 use crate::encendido::xtal_leer;
+use crate::ordenes::Ordenes;
+use crate::red::Firmware;
 use crate::transporte::Bus;
 
 /// La clase de imagen de la segunda revisión del silicio analógico.
@@ -36,58 +34,56 @@ const AID_7102: u16 = 0x7102;
 /// identificadores PCI 0x892d y 0x882d.
 pub const FIRMWARE_VS: &[&str] = &["rtw89/rtw8922ds_fw-1.bin", "rtw89/rtw8922ds_fw.bin"];
 
-/// Qué silicio es.
+/// Qué silicio es: la variante digital, la analógica y su corte, y si es la de
+/// una sola palabra.
 #[derive(Clone, Copy)]
 pub struct Silicio {
     pub cid: u8,
     pub aid: u16,
+    pub acv: u8,
+    pub vs: bool,
 }
 
-/// Lee las dos variantes; se puede antes de encender el MAC.
-pub fn silicio<T: Camino + ?Sized>(r: &mut Regs<T>) -> Result<Silicio, Fallo> {
+/// Lee las variantes; se puede antes de encender el MAC.
+pub fn silicio<T: Camino + ?Sized>(r: &mut Regs<T>, vs: bool) -> Result<Silicio, Fallo> {
     let cid = r.l32(0x00fc) as u8;
     r.comprobar("leer el identificador del silicio")?;
+    let acv = xtal_leer(r, 0x41)? & 0x0f;
     let bajo = xtal_leer(r, 0xfd)?;
     let alto = xtal_leer(r, 0xfe)?;
-    Ok(Silicio { cid, aid: u16::from_le_bytes([bajo, alto]) })
+    Ok(Silicio { cid, aid: u16::from_le_bytes([bajo, alto]), acv, vs })
 }
 
 /// La imagen que le toca: la segunda revisión analógica de cada variante usa la
 /// marcada como «B».
-fn imagen(archivo: &Archivo, silicio: Silicio, vs: bool, corte: u8) -> Result<Imagen, Fallo> {
-    let segunda = if vs { AID_7060 } else { AID_7102 };
+pub fn imagen(archivo: &Archivo, silicio: Silicio, corte: u8) -> Result<Imagen, Fallo> {
+    let segunda = if silicio.vs { AID_7060 } else { AID_7102 };
     let clase = if silicio.aid == segunda { CLASE_NORMAL_B } else { CLASE_NORMAL };
     archivo.elegir_clases(corte, &[clase])
 }
 
-/// Enciende el chip, le carga el firmware y lo deja apagado. Contesta siempre
-/// con un fallo: el que impidió llegar o, si el firmware arrancó, el que dice
-/// que de ahí en adelante no hay controlador.
-pub fn sin_radio(r: &mut Regs<Bus>, archivo: &Archivo, fabrica: &Fabrica, corte: u8, vs: bool) -> Fallo {
-    let variante = silicio(r);
-    let resultado = variante.and_then(|s| -> Result<(Silicio, String), Fallo> {
-        let imagen = imagen(archivo, s, vs, corte)?;
-        let cargado = carga::cargar(r, corte, &imagen);
-        // Se apaga haya ido como haya ido.
-        carga::parar(r);
-        let apagado = encendido::apagar(r);
-        cargado?;
-        apagado?;
-        Ok((s, imagen.version))
-    });
-    match resultado {
-        Ok((s, version)) => {
-            let m = fabrica.mac;
-            Fallo::nuevo(
-                Causa::NoSoportado,
-                format!(
-                    "RTL8922D{} (cid {:#04x}, aid {:#06x}, corte {}, placa {:#04x}, MAC \
-                     {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}): el firmware {} arranca, pero la banda base y la radio de \
-                     este chip no están escritas",
-                    if vs { "S" } else { "" }, s.cid, s.aid, corte, fabrica.rfe, m[0], m[1], m[2], m[3], m[4], m[5], version,
-                ),
-            )
-        }
-        Err(f) => f,
-    }
+/// Carga el firmware, prepara el MAC y el enlace y enciende la banda base y la
+/// radio, que quedan listas para sintonizar.
+#[allow(clippy::too_many_arguments)]
+pub fn arrancar(
+    r: &mut Regs<Bus>,
+    par: &'static Parametros,
+    archivo: &Archivo,
+    imagen: &Imagen,
+    ordenes: &mut Ordenes,
+    fabrica: &Fabrica,
+    corte: u8,
+    silicio: Silicio,
+) -> Result<phy::Banda, Fallo> {
+    carga::cargar(r, corte, imagen, archivo).con("cargar el firmware")?;
+    mac::preparar(r, corte, silicio.vs).con("preparar el MAC")?;
+    Firmware { r: &mut *r, par, ordenes: &mut *ordenes }.preparar_acuses()?;
+    enlace::abrir(r)?;
+    ordenes.ajustar_descarga(r, par)?;
+    phy::encender(r, par, archivo, ordenes, fabrica, corte, silicio.acv, silicio.cid).con("encender la radio")
+}
+
+/// Para el procesador y el motor del enlace antes de apagar.
+pub fn parar(r: &mut Regs<Bus>) {
+    carga::parar(r);
 }
