@@ -480,7 +480,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
   - [~] USB: particularidades de xHCI por fabricante; faltan algunas de Intel, AMD y Renesas ([usb](docs/declaraciones/usb.md))
   - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
-  - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; falta guardar los permisos al apagar ([usb4](docs/declaraciones/usb4.md))
+  - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; los permisos se recuerdan al apagar ([usb4](docs/declaraciones/usb4.md))
   - [~] I2C y SMBus de Intel y AMD, y SMBus de NVIDIA, SiS y VIA; falta AMD ASF ([controladores-i2c](docs/declaraciones/controladores-i2c.md))
   - [~] SPI de Intel y AMD ([controladores-spi](docs/declaraciones/controladores-spi.md))
   - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
@@ -520,7 +520,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB: Realtek RTL815x ([usb-realtek](docs/declaraciones/ctl-red-usb-realtek.md))
   - [~] USB: ASIX, SMSC, Davicom, MosChip y Aquantia ([usb-asix](docs/declaraciones/ctl-red-usb-asix.md), [usb-otros](docs/declaraciones/ctl-red-usb-otros.md))
   - [~] USB: CDC-ECM, CDC-NCM, EEM y RNDIS ([usb-cdc](docs/declaraciones/ctl-red-usb-cdc.md)); MBIM va con los módems
-  - [~] Anclaje de Android ([usb](docs/declaraciones/usb.md)) y de iPhone ([usb-iphone](docs/declaraciones/ctl-red-usb-iphone.md)); el iPhone pide «Confiar» en cada arranque
+  - [~] Anclaje de Android ([usb](docs/declaraciones/usb.md)) y de iPhone ([usb-iphone](docs/declaraciones/ctl-red-usb-iphone.md)); el iPhone recuerda la confianza
   - [~] Módems 4G y 5G por USB y PCIe, con APN, PIN y eSIM; falta el XMM sin firmware grabado ([modem](docs/declaraciones/modem.md))
 - [ ] 34. Wifi
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
@@ -632,7 +632,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
   - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
   - [~] Sensores de movimiento y de luz, también por el concentrador HID ([movimiento-luz](docs/declaraciones/ctl-plataforma-movimiento-luz.md))
-  - [~] Lectores de huella de 15 marcas, para entrar en la consola y para el super sudo; falta en la pantalla de bloqueo ([huella](docs/declaraciones/huella.md), [lector-huella](docs/declaraciones/lector-huella.md))
+  - [~] Lectores de huella de 15 marcas, para entrar en la consola, para el super sudo y en la pantalla de bloqueo ([huella](docs/declaraciones/huella.md), [lector-huella](docs/declaraciones/lector-huella.md))
   - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
   - [~] Vigilantes de hardware ([vigilantes](docs/declaraciones/ctl-plataforma-vigilantes.md))
   - [~] IPMI por KCS, SMIC, BT y SSIF ([ipmi](docs/declaraciones/ctl-plataforma-ipmi.md))
