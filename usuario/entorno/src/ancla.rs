@@ -223,6 +223,9 @@ pub struct Disco {
     pub arranque: bool,
     /// Está dentro de la máquina (si no, es USB).
     pub interno: bool,
+    /// Es un volumen armado con varios (ver `GrupoRaid`): la máquina no puede
+    /// arrancar Nuvarok desde él.
+    pub armado: bool,
 }
 
 impl Disco {
@@ -231,12 +234,12 @@ impl Disco {
             .u32(self.tamano_bloque)
             .u64(self.bloques)
             .texto(&self.nombre)
-            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1);
+            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1 | u32::from(self.armado) << 2);
     }
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Disco, Error> {
         let (id, tamano_bloque, bloques, nombre, b) = (l.u32()?, l.u32()?, l.u64()?, l.texto()?, l.u32()?);
-        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0 })
+        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0, armado: b & 4 != 0 })
     }
 
     pub fn bytes(&self) -> u64 {

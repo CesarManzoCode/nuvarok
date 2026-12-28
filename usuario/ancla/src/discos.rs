@@ -242,6 +242,7 @@ impl Discos {
             nombre: p.aparato.nombre.clone(),
             arranque: p.arranque,
             interno: !matches!(p.aparato.origen, Origen::Usb(_)),
+            armado: matches!(p.aparato.origen, Origen::Armado(_)),
         };
         Ok(self.puestos.iter().map(ver).collect())
     }

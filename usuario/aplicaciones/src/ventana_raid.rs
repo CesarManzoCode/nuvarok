@@ -236,7 +236,7 @@ impl Ventana<'_> {
             3 => match self.s.ancla.discos() {
                 Ok(discos) => {
                     let suyos = self.actual().map(|(g, _)| g.discos.iter().map(|d| d.0).collect::<Vec<_>>()).unwrap_or_default();
-                    let ajeno = |d: &&Disco| d.interno && !d.arranque && d.id != v.disco && !suyos.contains(&d.id);
+                    let ajeno = |d: &&Disco| d.interno && !d.arranque && !d.armado && !suyos.contains(&d.id);
                     let lista: Vec<String> = discos.iter().filter(ajeno).map(|d| format!("{}: {} ({})", d.id, d.nombre, tamano(d.bytes()))).collect();
                     if lista.is_empty() {
                         self.aviso = String::from("No hay otro disco interno que darle.");
