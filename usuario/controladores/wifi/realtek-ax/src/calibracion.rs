@@ -1,6 +1,6 @@
-//! Calibraciones de la radio que solo tocan la recepción y los convertidores:
-//! la constante RC del filtro (RCK), la continua de los convertidores de envío
-//! (DACK, solo 8852B) y la continua de recepción (RXDCK, en cada canal).
+//! Cuándo se hace cada calibración. Acá están las cortas: la constante RC del
+//! filtro (RCK), la continua de los convertidores de envío (DACK, solo 8852B) y
+//! la continua de recepción (RXDCK, en cada canal).
 
 use alloc::format;
 
@@ -10,7 +10,9 @@ use realtek_wifi::Regs;
 
 use crate::banda_base::{TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
 use crate::chip::Chip;
+use crate::iqk_8852b;
 use crate::ordenes::Ordenes;
+use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
 
 /// Espera a que un registro de la radio cumpla `listo`; los fallos de lectura
@@ -214,11 +216,23 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
     Ok(())
 }
 
-/// La continua de recepción, que se repite en cada canal.
-pub fn en_el_canal(r: &mut Regs<Bus>, chip: Chip, ordenes: &mut Ordenes) -> Result<(), Fallo> {
+/// Las que se repiten en cada canal: la continua de recepción y, en el 8852B,
+/// la de fase y cuadratura. El envío queda detenido mientras duran.
+/// Con `completa` en falso (mientras se recorren canales) solo la primera.
+pub fn en_el_canal(
+    r: &mut Regs<Bus>,
+    chip: Chip,
+    ordenes: &mut Ordenes,
+    s: &Sintonia,
+    completa: bool,
+) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
-    let resultado = continua_de_radio(r, chip);
+    let mut resultado = continua_de_radio(r, chip);
+    // La del 8852BT es otra y no está escrita.
+    if completa && chip == Chip::R8852b && resultado.is_ok() {
+        resultado = iqk_8852b::calibrar(r, s.cinco, s.ancho);
+    }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
     resultado.and(vuelta)
 }

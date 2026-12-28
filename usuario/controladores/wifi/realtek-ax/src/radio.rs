@@ -57,6 +57,7 @@ pub struct Radio {
     /// Las que tiene este ejemplar; dos mientras no se le haya preguntado.
     cadenas: Cadenas,
     recorriendo: bool,
+    sin_calibrar: bool,
     tablas: Tablas,
     /// El país y sus canales como los dio el servicio.
     pais: [u8; 2],
@@ -103,6 +104,7 @@ impl Radio {
             conexion: Conexion::default(),
             cadenas: Cadenas { tx: 2, rx: 2 },
             recorriendo: false,
+            sin_calibrar: false,
             contextos: Vec::new(),
             canal: PRIMERO,
             filtro: Filtro::default(),
@@ -161,7 +163,7 @@ impl Radio {
             del_usuario: self.potencia_del_usuario,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
-        calibracion::en_el_canal(r, chip, &mut ordenes).con("calibrar el canal")?;
+        calibracion::en_el_canal(r, chip, &mut ordenes, &s, true).con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, sintonizador })
@@ -207,8 +209,23 @@ impl Radio {
         let Some(e) = &mut self.encendido else {
             return Ok(());
         };
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes).con("calibrar el canal")?;
+        self.sin_calibrar = self.recorriendo;
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, !self.sin_calibrar)
+            .con("calibrar el canal")?;
         Ok(())
+    }
+
+    /// Las calibraciones que se saltaron mientras se recorrían canales.
+    fn calibrar_lo_pendiente(&mut self) -> Result<(), Fallo> {
+        if !self.sin_calibrar {
+            return Ok(());
+        }
+        let s = Sintonia::de(&self.canal)?;
+        let Some(e) = &mut self.encendido else {
+            return Ok(());
+        };
+        self.sin_calibrar = false;
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, true).con("calibrar el canal")
     }
 
     /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.
@@ -644,6 +661,9 @@ impl ControladorWifi for Radio {
         if self.encendido.is_some() {
             if let Err(f) = self.filtro_del_chip() {
                 self.anotar(format!("cambiar el filtro para buscar: {}", f.texto));
+            }
+            if !si && let Err(f) = self.calibrar_lo_pendiente() {
+                self.anotar(f.texto);
             }
         }
     }

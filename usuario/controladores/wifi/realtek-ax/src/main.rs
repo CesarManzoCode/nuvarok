@@ -23,6 +23,7 @@ mod efuse;
 mod encendido;
 mod enlace;
 mod envio;
+mod iqk_8852b;
 mod mac;
 mod ordenes;
 mod paises;
