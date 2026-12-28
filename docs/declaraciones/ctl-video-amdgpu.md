@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/video/amdgpu
 depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-pantalla, video-gpu, video-motores, video-aceleracion, video-dibujo, video-flujo]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
-errores: [E-193, E-201, E-272, E-411, E-412]
+errores: [E-193, E-201, E-272, E-411, E-412, E-413]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/base/memoria.rs#Vram
     huella: ""

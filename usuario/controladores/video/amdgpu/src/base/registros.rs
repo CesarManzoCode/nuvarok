@@ -13,7 +13,7 @@ use nv::tiempo::{Duracion, Instante};
 
 use super::{Mapa, sfence};
 use crate::dcn::generacion::{self, Generacion};
-use crate::dcn::vista::Vista;
+use crate::dcn::vista::{TAL_CUAL, Vista};
 use crate::interfaz::{Bloque, Registros, RegistrosAbsolutos};
 
 /// Palabra absoluta del índice indirecto de NBIF (recibe una dirección en
@@ -185,17 +185,19 @@ impl RegistrosAbsolutos for Mmio {
 }
 
 impl Registros for Mmio {
+    // Sin vista (Renoir y Cezanne) las direcciones ya son las suyas, y `TAL_CUAL`
+    // solo se quita del segmento.
     fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
         match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
             Some(v) => v.leer(self, bloque, segmento, registro),
-            None => self.leer_directo(bloque, segmento, registro),
+            None => self.leer_directo(bloque, segmento & !TAL_CUAL, registro),
         }
     }
 
     fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
         match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
             Some(v) => v.escribir(self, bloque, segmento, registro, valor),
-            None => self.escribir_directo(bloque, segmento, registro, valor),
+            None => self.escribir_directo(bloque, segmento & !TAL_CUAL, registro, valor),
         }
     }
 
