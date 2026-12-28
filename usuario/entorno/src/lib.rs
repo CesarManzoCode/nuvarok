@@ -14,6 +14,7 @@ pub mod ancla;
 pub mod codec;
 pub mod configuracion;
 pub mod distribuciones;
+pub mod integracion;
 pub mod linux;
 pub mod llamar;
 pub mod pantallas;
