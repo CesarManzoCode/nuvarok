@@ -6,11 +6,13 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Cifrado,
     Acceso, AccionBa, Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::connac::{self, COLA_BALIZA, COLA_GESTION};
 use mediatek_wifi::connac3;
 use mediatek_wifi::registros::Bus;
@@ -20,6 +22,9 @@ use crate::bus::Transporte;
 use crate::chip::{Chip, ESTACIONES, Par, Permanencia, Vif, ahora};
 use crate::estaciones::{self, Agregacion, Otra, Propia};
 use crate::ordenes::{self, id};
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 7935;
 
 /// Largo máximo de la baliza que guarda el firmware, con su descriptor.
 const BALIZA_MAXIMA: usize = 512;
@@ -31,6 +36,84 @@ fn ausente_de_interfaz(id: u8) -> Fallo {
 impl<T: Transporte> Chip<T> {
     fn vif(&self, interfaz: u8) -> Result<usize, Fallo> {
         self.indice(interfaz).ok_or_else(|| ausente_de_interfaz(interfaz))
+    }
+
+    /// La interfaz del chip de un enlace; sin varios enlaces, la de la interfaz.
+    fn vif_de(&self, interfaz: u8, enlace: u8) -> Result<usize, Fallo> {
+        self.vifs
+            .iter()
+            .position(|v| v.as_ref().is_some_and(|v| v.id == interfaz && (v.mld.is_none() || v.enlace_id == enlace)))
+            .ok_or_else(|| ausente_de_interfaz(interfaz))
+    }
+
+    fn de_varios(&self, interfaz: u8) -> Option<Interfaz> {
+        self.varias.filter(|v| v.id == interfaz)
+    }
+
+    /// Pone en el chip una interfaz (o un enlace de una) y devuelve su índice.
+    fn nueva_vif(&mut self, id_servicio: u8, modo: Modo, mac: Mac, mld: Option<(Mac, u8)>) -> Result<usize, Fallo> {
+        let Some(indice) = self.vifs.iter().position(Option::is_none) else {
+            return Err(Fallo::nuevo(Causa::Lleno, "no quedan interfaces en el chip"));
+        };
+        // Los enlaces de una conexión de varios comparten la MAC propia 0.
+        let omac = if mld.is_some() { 0 } else { indice as u8 };
+        if self.siete {
+            self.w7_aparato(omac, 0, true, &mac)?;
+        } else {
+            self.uni(id::UNI_APARATO, &ordenes::aparato(omac, true, &mac))?;
+        }
+        let mut enlace = Enlace { mac, ..Enlace::default() };
+        if modo == Modo::PuntoAcceso {
+            enlace.bssid = mac;
+        }
+        let enlace_id = mld.map_or(0, |m| m.1);
+        self.vifs[indice] = Some(Vif {
+            id: id_servicio,
+            modo,
+            mac,
+            enlace,
+            contexto: None,
+            bss: false,
+            baliza: None,
+            cifrado: 0,
+            tim: [0; 251],
+            wep: false,
+            omac,
+            radio: 0,
+            mld: mld.map(|m| m.0),
+            enlace_id,
+        });
+        if self.siete {
+            self.w7_bss_suelto(indice, true)?;
+        } else {
+            let cuerpo = ordenes::bss(&ordenes::Bss {
+                indice: indice as u8,
+                activo: true,
+                conexion: if modo == Modo::Estacion { ordenes::CONEXION_DE_ESTACION } else { ordenes::CONEXION_DE_PUNTO },
+                estado: 1,
+                fila: Self::fila_propia(indice),
+                ..ordenes::Bss::default()
+            });
+            self.uni(id::UNI_BSS, &cuerpo)?;
+        }
+        self.limpiar_fila(Self::fila_propia(indice));
+        Ok(indice)
+    }
+
+    /// La interfaz de un enlace nuevo, con el canal que ya se le hubiera ligado.
+    fn nacer_enlace(&mut self, i: Interfaz, enlace: &Enlace) -> Result<usize, Fallo> {
+        let n = self.nueva_vif(i.id, i.modo, enlace.mac, Some((i.mac, enlace.id)))?;
+        let contexto = self.esperan.iter().find(|e| e.0 == enlace.id).map(|e| e.1);
+        self.esperan.retain(|e| e.0 != enlace.id);
+        if let Some(v) = self.vifs[n].as_mut() {
+            v.contexto = contexto;
+        }
+        if let Some(c) = self.canal_de(n)
+            && self.siete
+        {
+            self.w7_radio_de(n, c.banda)?;
+        }
+        Ok(n)
     }
 
     fn listo(&self) -> Result<(), Fallo> {
@@ -108,10 +191,63 @@ impl<T: Transporte> Chip<T> {
         self.ce(id::CE_EDCA, &cuerpo)
     }
 
+    /// Pone o actualiza el par de una estación en una interfaz del chip.
+    fn par_de(&mut self, indice: usize, e: &Estacion, estado: EstadoEstacion) -> Result<(), Fallo> {
+        let punto = self.vifs[indice].as_ref().is_some_and(|v| v.modo == Modo::PuntoAcceso);
+        let Some(n) = self.pares.iter().position(|p| p.datos.id == e.id && p.bss == indice) else {
+            let Some(fila) = (0..ESTACIONES).find(|f| self.pares.iter().all(|p| p.fila != *f)) else {
+                return Err(Fallo::nuevo(Causa::Lleno, "la tabla de estaciones del chip está llena"));
+            };
+            self.limpiar_fila(fila);
+            self.eventos.push(junta::inicial(e.id, JUNTA));
+            self.avisarse();
+            self.pares.push(Par {
+                junta: 0,
+                bss: indice,
+                fila,
+                datos: e.clone(),
+                estado,
+                senal: 0,
+                tasa_rx: None,
+                tasa_tx: None,
+                ultima: ahora(),
+                reintentos: 0,
+                fallidas: 0,
+                secuencia: [0; 8],
+            });
+            let n = self.pares.len() - 1;
+            let r = self.mandar_estacion(n, true);
+            if r.is_err() {
+                self.pares.pop();
+            }
+            return r;
+        };
+        let Some(p) = self.pares.get_mut(n) else { return Ok(()) };
+        let (antes, cambiada) = (p.estado, p.datos != *e);
+        p.datos = e.clone();
+        p.estado = estado;
+        let fila = p.fila;
+        if antes < EstadoEstacion::Asociada && estado >= EstadoEstacion::Asociada {
+            if !punto {
+                self.poner_bss(indice, true)?;
+            }
+            self.limpiar_fila(fila);
+            self.mandar_estacion(n, false)?;
+        } else if cambiada || (estado < antes) {
+            self.mandar_estacion(n, false)?;
+        }
+        // Ya no hace falta retener el canal de la unión.
+        if estado == EstadoEstacion::Autorizada && !punto && self.permanencia.as_ref().is_some_and(|p| usize::from(p.bss) == indice) {
+            self.dejar_de_permanecer();
+            self.quedan_novedades();
+        }
+        Ok(())
+    }
+
     /// Manda el registro de una estación con lo que se sabe de ella.
     fn mandar_estacion(&mut self, n: usize, nueva: bool) -> Result<(), Fallo> {
         let Some(par) = self.pares.get(n) else { return Ok(()) };
-        let indice = self.vif(par.datos.interfaz)?;
+        let indice = par.bss;
         let propia = self.propia_de(indice)?;
         let Some(par) = self.pares.get(n) else { return Ok(()) };
         let Some(enlace) = par.datos.enlaces.first() else {
@@ -128,6 +264,36 @@ impl<T: Transporte> Chip<T> {
         let otra = Otra { fila: par.fila, mac: enlace.mac, aid: par.datos.aid, wmm: par.datos.wmm, enlace, senal: par.senal };
         let cuerpo = estaciones::estacion(&propia, &otra, estado, nueva);
         self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("registrar la estación"))
+    }
+
+    /// La MAC de enlace de una estación en una interfaz del chip.
+    fn mac_de_par(&self, estacion: u16, n: usize) -> Option<Mac> {
+        let p = self.pares.iter().find(|p| p.datos.id == estacion && p.bss == n)?;
+        Some(p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac))
+    }
+
+    /// Instala una clave en una fila de la interfaz `n`.
+    fn instalar(&mut self, n: usize, fila: u16, estacion: Option<u16>, c: &Clave) -> Result<(), Fallo> {
+        let Some((punto, omac)) = self.vifs[n].as_ref().map(|v| (v.modo == Modo::PuntoAcceso, v.omac)) else {
+            return Err(Fallo::nuevo(Causa::Argumento, "no hay esa interfaz"));
+        };
+        let muar = if estacion.is_some() { omac } else { 0xe };
+        if self.siete {
+            // La primera clave dice al BSS con qué se cifra.
+            let codigo = crate::wifi7_ordenes::codigo_de_cifrado(c.cifrado).unwrap_or(0);
+            if let Some(v) = self.vifs[n].as_mut()
+                && v.cifrado == 0
+            {
+                v.cifrado = codigo;
+                if v.bss {
+                    self.w7_poner_bss(n, true)?;
+                }
+            }
+            let mac = estacion.and_then(|e| self.mac_de_par(e, n));
+            return self.w7_clave(n, fila, muar, mac, Some(c)).map_err(|f| f.en("instalar la clave"));
+        }
+        let cuerpo = estaciones::clave(n as u8, fila, muar, Some(c), punto).ok_or_else(|| Fallo::no_soportado("ese cifrado"))?;
+        self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("instalar la clave"))
     }
 
     /// La baliza del punto de acceso, con su TIM, al firmware.
@@ -185,7 +351,7 @@ impl<T: Transporte> Chip<T> {
             return Ok(());
         }
         let par = self.pares.remove(n);
-        let indice = self.vif(par.datos.interfaz)?;
+        let indice = par.bss;
         if self.permanencia.as_ref().is_some_and(|p| usize::from(p.bss) == indice) {
             self.dejar_de_permanecer();
         }
@@ -197,7 +363,7 @@ impl<T: Transporte> Chip<T> {
             self.uni(id::UNI_ESTACION, &estaciones::baja(&propia, par.fila, mac))
         };
         self.limpiar_fila(par.fila);
-        let quedan = self.pares.iter().any(|x| x.datos.interfaz == par.datos.interfaz);
+        let quedan = self.pares.iter().any(|x| x.bss == indice);
         if !propia.punto_de_acceso && !quedan {
             self.poner_bss(indice, false)?;
         }
@@ -206,8 +372,8 @@ impl<T: Transporte> Chip<T> {
 
     fn quitar_vif(&mut self, indice: usize) -> Result<(), Fallo> {
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
-        let (id_servicio, modo, mac, bss) = (v.id, v.modo, v.mac, v.bss);
-        while let Some(n) = self.pares.iter().position(|p| p.datos.interfaz == id_servicio) {
+        let (id_servicio, modo, mac, bss, omac, radio) = (v.id, v.modo, v.mac, v.bss, v.omac, v.radio);
+        while let Some(n) = self.pares.iter().position(|p| p.bss == indice) {
             if let Err(f) = self.soltar_estacion(n) {
                 self.diario.avisar(format!("quitar una estación: {}", f));
             }
@@ -224,8 +390,8 @@ impl<T: Transporte> Chip<T> {
             self.poner_bss(indice, false)?;
         }
         if self.siete {
-            self.w7_bss_suelto(indice, modo, mac, false)?;
-            self.w7_aparato(indice, false, &mac)?;
+            self.w7_bss_suelto(indice, false)?;
+            self.w7_aparato(omac, radio, false, &mac)?;
             self.vifs[indice] = None;
             return Ok(());
         }
@@ -238,7 +404,7 @@ impl<T: Transporte> Chip<T> {
             ..ordenes::Bss::default()
         });
         self.uni(id::UNI_BSS, &cuerpo)?;
-        self.uni(id::UNI_APARATO, &ordenes::aparato(indice as u8, false, &mac))?;
+        self.uni(id::UNI_APARATO, &ordenes::aparato(omac, false, &mac))?;
         self.vifs[indice] = None;
         Ok(())
     }
@@ -247,11 +413,18 @@ impl<T: Transporte> Chip<T> {
     fn aplicar_canal(&mut self, indice: usize) -> Result<(), Fallo> {
         let Some(canal) = self.canal_de(indice) else { return Ok(()) };
         let flujos = self.flujos;
+        let mudada = self.siete && self.w7_radio_de(indice, canal.banda)?;
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         if v.modo == Modo::Monitor {
-            self.uni(id::UNI_FISGON, &ordenes::fisgon_en(&canal, true))?;
+            let mut cuerpo = ordenes::fisgon_en(&canal, true);
+            if let Some(radio) = cuerpo.first_mut() {
+                *radio = v.radio;
+            }
+            self.uni(id::UNI_FISGON, &cuerpo)?;
         } else if v.bss {
-            if self.siete {
+            if mudada {
+                self.w7_poner_bss(indice, true)?;
+            } else if self.siete {
                 self.w7_canal(indice, &canal)?;
             } else {
                 self.uni(id::UNI_BSS, &ordenes::bss_canal(indice as u8, &canal, flujos))?;
@@ -277,6 +450,14 @@ impl<T: Transporte> Chip<T> {
         u16::from(modo) << 6 | u16::from(indice_tasa)
     }
 
+    /// La trama con las direcciones del enlace en lugar de las de los MLD.
+    fn al_enlace(&self, indice: usize, par: Option<usize>, datos: &[u8]) -> Option<Vec<u8>> {
+        let v = self.vifs.get(indice)?.as_ref()?;
+        let propia = v.mld?;
+        let p = self.pares.get(par?)?;
+        Some(trama::al_enlace(datos, (propia, v.mac), (p.datos.mac, p.datos.enlaces.first()?.mac)))
+    }
+
     fn transmitir_trama(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
         if self.perdido.is_some() {
             return Err(ErrorTx::Ausente);
@@ -287,18 +468,29 @@ impl<T: Transporte> Chip<T> {
         if envio.formato != Formato::Dot11 || (envio.fuera_de_canal.is_some() && self.permanencia.is_none()) {
             return Err(ErrorTx::NoSoportado);
         }
-        let indice = self.indice(envio.interfaz).ok_or(ErrorTx::Desconocida)?;
+        // Sin enlace dicho, por el primero puesto.
+        let indice = match envio.enlace.filter(|_| self.de_varios(envio.interfaz).is_some()) {
+            Some(e) => self.vif_de(envio.interfaz, e).ok(),
+            None => self.indice(envio.interfaz),
+        };
+        let indice = indice.ok_or(ErrorTx::Desconocida)?;
         let c = trama::Cabecera::de(envio.datos).ok_or(ErrorTx::Medida)?;
         let (gestion, grupo, secuencia) = (c.es_gestion(), trama::es_grupo(&c.direccion1()), c.secuencia());
         let tid = envio.tid.or_else(|| c.tid());
         let par = match envio.estacion {
-            Some(n) => Some(self.pares.iter().position(|p| p.datos.id == n).ok_or(ErrorTx::Desconocida)?),
+            Some(n) => Some(
+                self.pares
+                    .iter()
+                    .position(|p| p.datos.id == n && p.bss == indice)
+                    .or_else(|| self.pares.iter().position(|p| p.datos.id == n))
+                    .ok_or(ErrorTx::Desconocida)?,
+            ),
             None => None,
         };
         // Con la clave de grupo va por la fila de la interfaz.
         let de_grupo = matches!(envio.clave, Some((_, false)));
         let fila = match par.and_then(|n| self.pares.get(n)) {
-            Some(p) if !de_grupo => p.fila,
+            Some(p) if !de_grupo || self.vifs[indice].as_ref().is_some_and(|v| v.wep) => p.fila,
             _ => Self::fila_propia(indice),
         };
         let tasa = (gestion || grupo || !c.es_datos()).then(|| self.tasa_fija(indice, envio.tasas.first().map(|i| &i.tasa)));
@@ -306,7 +498,7 @@ impl<T: Transporte> Chip<T> {
         let acceso = if gestion { Acceso::Voz } else { envio.acceso };
         let conexion = connac::Envio {
             wcid: fila,
-            omac: indice as u8,
+            omac: self.vifs[indice].as_ref().map_or(0, |v| v.omac),
             banda: 0,
             cola: if gestion { COLA_GESTION } else { Self::cola(indice, envio.acceso) },
             usb: self.t.es_usb(),
@@ -319,8 +511,12 @@ impl<T: Transporte> Chip<T> {
             numerada: true,
         };
         let armar = if self.siete { connac3::txd } else { connac::txd };
-        let d = armar(&conexion, envio.datos).ok_or(ErrorTx::Medida)?;
-        self.t.transmitir(&d, envio.datos, acceso)?;
+        // Con varios enlaces, las direcciones de los MLD se cambian por las del
+        // enlace por el que sale.
+        let traducida = self.al_enlace(indice, par, envio.datos);
+        let datos = traducida.as_deref().unwrap_or(envio.datos);
+        let d = armar(&conexion, datos).ok_or(ErrorTx::Medida)?;
+        self.t.transmitir(&d, datos, acceso)?;
         if !gestion
             && let (Some(n), Some(t)) = (par, tid)
             && let Some(p) = self.pares.get_mut(n)
@@ -443,36 +639,20 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
 
     fn poner_interfaz(&mut self, i: &Interfaz) -> Result<(), Fallo> {
         self.listo()?;
-        if let Some(n) = self.indice(i.id) {
-            self.quitar_vif(n)?;
+        if self.indice(i.id).is_some() || self.de_varios(i.id).is_some() {
+            self.quitar_interfaz(i.id)?;
         }
-        let Some(indice) = self.vifs.iter().position(Option::is_none) else {
-            return Err(Fallo::nuevo(Causa::Lleno, "no quedan interfaces en el chip"));
-        };
-        if self.siete {
-            self.w7_aparato(indice, true, &i.mac)?;
-            self.w7_bss_suelto(indice, i.modo, i.mac, true)?;
+        if i.multienlace {
+            if !self.mlo || i.modo != Modo::Estacion || self.varias.is_some() {
+                return Err(Fallo::no_soportado("varios enlaces"));
+            }
+            self.esperan.clear();
+            self.varias = Some(*i);
         } else {
-            self.uni(id::UNI_APARATO, &ordenes::aparato(indice as u8, true, &i.mac))?;
-            let cuerpo = ordenes::bss(&ordenes::Bss {
-                indice: indice as u8,
-                activo: true,
-                conexion: if i.modo == Modo::Estacion { ordenes::CONEXION_DE_ESTACION } else { ordenes::CONEXION_DE_PUNTO },
-                estado: 1,
-                fila: Self::fila_propia(indice),
-                ..ordenes::Bss::default()
-            });
-            self.uni(id::UNI_BSS, &cuerpo)?;
-        }
-        self.limpiar_fila(Self::fila_propia(indice));
-        let mut enlace = Enlace { mac: i.mac, ..Enlace::default() };
-        if i.modo == Modo::PuntoAcceso {
-            enlace.bssid = i.mac;
-        }
-        self.vifs[indice] =
-            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, cifrado: 0, tim: [0; 251] });
-        if i.modo == Modo::Monitor {
-            self.uni(id::UNI_FISGON, &ordenes::fisgon(true))?;
+            self.nueva_vif(i.id, i.modo, i.mac, None)?;
+            if i.modo == Modo::Monitor {
+                self.uni(id::UNI_FISGON, &ordenes::fisgon(true))?;
+            }
         }
         self.quedan_novedades();
         Ok(())
@@ -480,8 +660,18 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
 
     fn quitar_interfaz(&mut self, id_interfaz: u8) -> Result<(), Fallo> {
         self.listo()?;
-        let n = self.vif(id_interfaz)?;
-        self.quitar_vif(n)
+        let varios = self.de_varios(id_interfaz).is_some();
+        if !varios {
+            self.vif(id_interfaz)?;
+        }
+        while let Some(n) = self.indice(id_interfaz) {
+            self.quitar_vif(n)?;
+        }
+        if varios {
+            self.varias = None;
+            self.esperan.clear();
+        }
+        Ok(())
     }
 
     fn poner_contexto(&mut self, contexto: u8, canal: &Canal) -> Result<(), Fallo> {
@@ -507,22 +697,50 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         Ok(())
     }
 
-    fn ligar_contexto(&mut self, interfaz: u8, _enlace: u8, contexto: Option<u8>) -> Result<(), Fallo> {
-        let n = self.vif(interfaz)?;
+    fn ligar_contexto(&mut self, interfaz: u8, enlace: u8, contexto: Option<u8>) -> Result<(), Fallo> {
+        if self.de_varios(interfaz).is_some() {
+            self.listo()?;
+            self.esperan.retain(|e| e.0 != enlace);
+            match (self.vif_de(interfaz, enlace), contexto) {
+                // Un enlace que el punto no aceptó.
+                (Ok(n), None) => return self.quitar_vif(n),
+                (Err(_), Some(c)) => {
+                    self.esperan.push((enlace, c));
+                    return Ok(());
+                }
+                (Err(_), None) => return Ok(()),
+                (Ok(_), Some(_)) => {}
+            }
+        }
+        let n = self.vif_de(interfaz, enlace)?;
         if let Some(v) = self.vifs[n].as_mut() {
             v.contexto = contexto;
         }
         self.aplicar_canal(n)
     }
 
-    fn proteger(&mut self, interfaz: u8, _enlace: u8, mhz: Option<u16>, ms: u16) -> Result<(), Fallo> {
+    fn activar_enlaces(&mut self, interfaz: u8, enlaces: u16) -> Result<(), Fallo> {
         self.listo()?;
-        let n = self.vif(interfaz)?;
+        if self.de_varios(interfaz).is_none() {
+            return Err(Fallo::no_soportado("varios enlaces"));
+        }
+        // Los dos quedan puestos; los que sobran se quitan.
+        for n in 0..self.vifs.len() {
+            if self.vifs[n].as_ref().is_some_and(|v| v.id == interfaz && v.enlace_id < 16 && enlaces & 1 << v.enlace_id == 0) {
+                self.quitar_vif(n)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn proteger(&mut self, interfaz: u8, enlace: u8, mhz: Option<u16>, ms: u16) -> Result<(), Fallo> {
+        self.listo()?;
         if ms == 0 {
             self.dejar_de_permanecer();
             self.quedan_novedades();
             return Ok(());
         }
+        let n = self.vif_de(interfaz, enlace)?;
         // Sin frecuencia, es el canal del enlace.
         let canal = match mhz {
             Some(mhz) => self
@@ -574,7 +792,15 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
 
     fn configurar_enlace(&mut self, interfaz: u8, enlace: &Enlace, cambios: u32) -> Result<(), Fallo> {
         self.listo()?;
-        let n = self.vif(interfaz)?;
+        let n = match self.de_varios(interfaz) {
+            Some(i) => match self.vif_de(interfaz, enlace.id) {
+                Ok(n) => n,
+                // Al soltar la conexión el enlace puede haberse ido ya.
+                Err(_) if enlace.bssid == [0; 6] => return Ok(()),
+                Err(_) => self.nacer_enlace(i, enlace)?,
+            },
+            None => self.vif(interfaz)?,
+        };
         let Some(v) = self.vifs[n].as_mut() else { return Err(ausente_de_interfaz(interfaz)) };
         let antes = v.enlace.asociado;
         v.enlace = enlace.clone();
@@ -589,7 +815,7 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
                 } else {
                     self.uni(id::UNI_ESTACION, &estaciones::propia(&propia, Self::fila_propia(n), true))?;
                 }
-                if let Some(p) = self.pares.iter().position(|p| p.datos.interfaz == interfaz) {
+                if let Some(p) = self.pares.iter().position(|p| p.bss == n) {
                     self.mandar_estacion(p, false)?;
                 }
                 if !self.siete {
@@ -620,58 +846,30 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
 
     fn estacion(&mut self, e: &Estacion, estado: EstadoEstacion) -> Result<(), Fallo> {
         self.listo()?;
-        let indice = self.vif(e.interfaz)?;
-        let punto = self.vifs[indice].as_ref().is_some_and(|v| v.modo == Modo::PuntoAcceso);
-        let Some(n) = self.pares.iter().position(|p| p.datos.id == e.id) else {
-            let Some(fila) = (0..ESTACIONES).find(|f| self.pares.iter().all(|p| p.fila != *f)) else {
-                return Err(Fallo::nuevo(Causa::Lleno, "la tabla de estaciones del chip está llena"));
-            };
-            self.limpiar_fila(fila);
-            self.pares.push(Par {
-                fila,
-                datos: e.clone(),
-                estado,
-                senal: 0,
-                tasa_rx: None,
-                tasa_tx: None,
-                ultima: ahora(),
-                reintentos: 0,
-                fallidas: 0,
-                secuencia: [0; 8],
-            });
-            let n = self.pares.len() - 1;
-            let r = self.mandar_estacion(n, true);
-            if r.is_err() {
-                self.pares.pop();
-            }
-            return r;
-        };
-        let Some(p) = self.pares.get_mut(n) else { return Ok(()) };
-        let (antes, cambiada) = (p.estado, p.datos != *e);
-        p.datos = e.clone();
-        p.estado = estado;
-        let fila = p.fila;
-        if antes < EstadoEstacion::Asociada && estado >= EstadoEstacion::Asociada {
-            if !punto {
-                self.poner_bss(indice, true)?;
-            }
-            self.limpiar_fila(fila);
-            self.mandar_estacion(n, false)?;
-        } else if cambiada || (estado < antes) {
-            self.mandar_estacion(n, false)?;
+        if !e.multienlace {
+            let indice = self.vif(e.interfaz)?;
+            return self.par_de(indice, e, estado);
         }
-        // Ya no hace falta retener el canal de la unión.
-        if estado == EstadoEstacion::Autorizada && !punto && self.permanencia.as_ref().is_some_and(|p| usize::from(p.bss) == indice) {
-            self.dejar_de_permanecer();
-            self.quedan_novedades();
+        // Un par por enlace puesto, cada uno con lo de su enlace.
+        let mut puestos = 0;
+        for enlace in &e.enlaces {
+            let Ok(indice) = self.vif_de(e.interfaz, enlace.enlace) else { continue };
+            let suya = Estacion { enlaces: alloc::vec![enlace.clone()], ..e.clone() };
+            self.par_de(indice, &suya, estado)?;
+            puestos += 1;
+        }
+        if puestos == 0 {
+            return Err(Fallo::nuevo(Causa::Argumento, "una estación sin ningún enlace puesto"));
         }
         Ok(())
     }
 
     fn quitar_estacion(&mut self, estacion: u16) -> Result<(), Fallo> {
         self.listo()?;
-        let Some(n) = self.pares.iter().position(|p| p.datos.id == estacion) else { return Ok(()) };
-        let r = self.soltar_estacion(n);
+        let mut r = Ok(());
+        while let Some(n) = self.pares.iter().position(|p| p.datos.id == estacion) {
+            r = r.and(self.soltar_estacion(n));
+        }
         self.quedan_novedades();
         r
     }
@@ -681,60 +879,87 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         if estaciones::codigo_de_cifrado(c.cifrado).is_none() || c.indice > 3 {
             return Err(Fallo::no_soportado("un cifrado que hace el servicio"));
         }
-        let n = self.vif(c.interfaz)?;
-        let punto = self.vifs[n].as_ref().is_some_and(|v| v.modo == Modo::PuntoAcceso);
-        let (fila, muar) = match c.estacion {
+        match c.estacion {
+            // La de pareja, en el par de cada enlace.
             Some(e) => {
-                let p = self.pares.iter().find(|p| p.datos.id == e).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
-                (p.fila, n as u8)
-            }
-            None => (Self::fila_propia(n), 0xe),
-        };
-        if self.siete {
-            // La primera clave dice al BSS con qué se cifra.
-            let codigo = crate::wifi7_ordenes::codigo_de_cifrado(c.cifrado).unwrap_or(0);
-            if let Some(v) = self.vifs[n].as_mut()
-                && v.cifrado == 0
-            {
-                v.cifrado = codigo;
-                if v.bss {
-                    self.w7_poner_bss(n, true)?;
+                let suyos: Vec<(usize, u16)> = self.pares.iter().filter(|p| p.datos.id == e).map(|p| (p.bss, p.fila)).collect();
+                if suyos.is_empty() {
+                    return Err(Fallo::nuevo(Causa::Argumento, "la estación no está puesta"));
+                }
+                for (n, fila) in suyos {
+                    self.instalar(n, fila, Some(e), c)?;
                 }
             }
-            let mac = c.estacion.and_then(|e| self.pares.iter().find(|p| p.datos.id == e)).map(|p| p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac));
-            self.w7_clave(n, fila, muar, mac, Some(c)).map_err(|f| f.en("instalar la clave"))?;
-            return Ok(UsoClave::default());
+            // La de grupo, en la interfaz de su enlace.
+            None => {
+                let n = self.vif_de(c.interfaz, c.enlace)?;
+                let wep = matches!(c.cifrado, Cifrado::Wep40 | Cifrado::Wep104);
+                // Cada fila guarda una clave: las WEP que no son la de envío las
+                // hace el servicio.
+                if wep && !c.para_enviar {
+                    return Err(Fallo::no_soportado("una clave WEP que no es la de envío"));
+                }
+                self.instalar(n, Self::fila_propia(n), None, c)?;
+                let estacion = self.vifs[n].as_ref().is_some_and(|v| v.modo == Modo::Estacion);
+                if wep && estacion {
+                    let suyos: Vec<(u16, u16)> = self.pares.iter().filter(|p| p.bss == n).map(|p| (p.datos.id, p.fila)).collect();
+                    for (e, fila) in suyos {
+                        self.instalar(n, fila, Some(e), c)?;
+                    }
+                }
+                if let Some(v) = self.vifs[n].as_mut() {
+                    v.wep = wep && estacion;
+                }
+            }
         }
-        let cuerpo = estaciones::clave(n as u8, fila, muar, Some(c), punto).ok_or_else(|| Fallo::no_soportado("ese cifrado"))?;
-        self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("instalar la clave"))?;
         Ok(UsoClave::default())
     }
 
-    fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, _enlace: u8, _indice: u8) -> Result<(), Fallo> {
+    fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, enlace: u8, _indice: u8) -> Result<(), Fallo> {
         self.listo()?;
-        let n = self.vif(interfaz)?;
-        let (fila, muar) = match estacion {
-            Some(e) => match self.pares.iter().find(|p| p.datos.id == e) {
-                Some(p) => (p.fila, n as u8),
-                None => return Ok(()),
-            },
-            None => (Self::fila_propia(n), 0xe),
+        // (interfaz, fila, de qué estación)
+        let mut destinos: Vec<(usize, u16, Option<u16>)> = match estacion {
+            Some(e) => self.pares.iter().filter(|p| p.datos.id == e).map(|p| (p.bss, p.fila, estacion)).collect(),
+            None => self.vif_de(interfaz, enlace).map(|n| alloc::vec![(n, Self::fila_propia(n), None)]).unwrap_or_default(),
         };
-        if self.siete {
-            let mac = estacion.and_then(|e| self.pares.iter().find(|p| p.datos.id == e)).map(|p| p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac));
-            return self.w7_clave(n, fila, muar, mac, None);
+        // La WEP estaba también en la fila del punto.
+        if estacion.is_none()
+            && let Ok(n) = self.vif_de(interfaz, enlace)
+            && self.vifs[n].as_mut().is_some_and(|v| core::mem::take(&mut v.wep))
+        {
+            destinos.extend(self.pares.iter().filter(|p| p.bss == n).map(|p| (n, p.fila, Some(p.datos.id))));
         }
-        let Some(cuerpo) = estaciones::clave(n as u8, fila, muar, None, false) else { return Ok(()) };
-        self.uni(id::UNI_ESTACION, &cuerpo)
+        for (n, fila, estacion) in destinos {
+            let Some(omac) = self.vifs[n].as_ref().map(|v| v.omac) else { continue };
+            let muar = if estacion.is_some() { omac } else { 0xe };
+            if self.siete {
+                let mac = estacion.and_then(|e| self.mac_de_par(e, n));
+                self.w7_clave(n, fila, muar, mac, None)?;
+            } else if let Some(cuerpo) = estaciones::clave(n as u8, fila, muar, None, false) {
+                self.uni(id::UNI_ESTACION, &cuerpo)?;
+            }
+        }
+        Ok(())
     }
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
+        // Con varios enlaces, en el par de cada uno.
+        let suyos: Vec<(usize, u16, Mac)> = self
+            .pares
+            .iter()
+            .filter(|p| p.datos.id == estacion)
+            .map(|p| (p.bss, p.fila, p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac)))
+            .collect();
         let p = self.pares.iter().find(|p| p.datos.id == estacion).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
         let siguiente = (p.secuencia[usize::from(tid)] + 1) & 0xfff;
-        let (fila, mac) = (p.fila, p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac));
-        let bss = self.vif(p.datos.interfaz)? as u8;
         let (a, respuesta) = match accion {
             AccionBa::PrepararEnvio => return Ok(siguiente),
             AccionBa::RecibirDesde { secuencia, ventana, amsdu } => {
@@ -748,11 +973,14 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             }
             AccionBa::DejarDeEnviar => (Agregacion { tid, envio: true, poner: false, secuencia: 0, ventana: 0, amsdu: false }, 0),
         };
-        if self.siete {
-            self.w7_agregacion(bss, fila, &a).map_err(|f| f.en("cambiar la agregación"))?;
-        } else {
-            for cuerpo in estaciones::agregacion(bss, fila, mac, &a) {
-                self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("cambiar la agregación"))?;
+        for (n, fila, mac) in suyos {
+            if self.siete {
+                let omac = self.vifs[n].as_ref().map(|v| v.omac).unwrap_or(0);
+                self.w7_agregacion(n as u8, omac, fila, &a).map_err(|f| f.en("cambiar la agregación"))?;
+            } else {
+                for cuerpo in estaciones::agregacion(n as u8, fila, mac, &a) {
+                    self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("cambiar la agregación"))?;
+                }
             }
         }
         Ok(respuesta)
@@ -764,7 +992,12 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         if self.vifs[n].as_ref().is_none_or(|v| v.modo != Modo::Estacion) {
             return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
         }
-        self.uni(id::UNI_BSS, &ordenes::bss_ahorro(n as u8, a.activo))
+        for n in 0..self.vifs.len() {
+            if self.vifs[n].as_ref().is_some_and(|v| v.id == interfaz) {
+                self.uni(id::UNI_BSS, &ordenes::bss_ahorro(n as u8, a.activo))?;
+            }
+        }
+        Ok(())
     }
 
     fn medidas(&mut self, estacion: u16) -> Option<MedidasEstacion> {

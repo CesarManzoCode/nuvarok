@@ -12,15 +12,17 @@ use controlador::familias::wifi::{
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, Firmware};
 use mediatek_wifi::recorrido::Recorrido;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::escribir_bytes;
 use mediatek_wifi::trama::es_grupo;
 use mediatek_wifi::{aire, tasas};
 
-use crate::chip::{Chip, RF2020, RT2860, RT2872, RT5592};
+use crate::chip::{Chip, RF2020, RT2860, RT2872, RT3593, RT5592};
 use crate::mac;
 use crate::radio::{POTENCIA_MAXIMA, Sintonia};
 use crate::regs as r;
+use crate::siesta::{AVISO_SIESTA, Siesta, Toca};
 
 pub const AVISO_SEGUIR: u32 = 3;
 pub const ESTACIONES: u16 = 32;
@@ -59,6 +61,8 @@ pub struct Par {
     pub secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     pub ventanas: [u8; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Ralink {
@@ -88,8 +92,12 @@ pub struct Ralink {
     proximo_ajuste: i64,
     proximo_oscilador: i64,
     rearranques: u32,
+    pub siesta: Siesta,
+    /// Lo que dijo la última baliza del punto, por aplicar.
+    toca: Toca,
     /// La radio estaba encendida al suspender.
     pub al_despertar: bool,
+    reloj: Reloj,
 }
 
 impl Ralink {
@@ -98,7 +106,10 @@ impl Ralink {
         if mac == [0; 6] || es_grupo(&mac) {
             return Err(Fallo::protocolo("la memoria de fábrica no tiene una dirección MAC válida"));
         }
+        let siesta = Siesta::nueva(&avisos)?;
         Ok(Ralink {
+            siesta,
+            toca: Toca::Nada,
             chip,
             avisos,
             diario,
@@ -123,6 +134,7 @@ impl Ralink {
             proximo_oscilador: 0,
             rearranques: 0,
             al_despertar: false,
+            reloj: Reloj::nuevo(),
         })
     }
 
@@ -144,7 +156,11 @@ impl Ralink {
 
     /// Largos del TXWI y del RXWI.
     pub fn descriptores(&self) -> (usize, usize) {
-        if self.chip.rt == RT5592 { (20, 24) } else { (16, 16) }
+        match self.chip.rt {
+            RT5592 => (20, 24),
+            RT3593 => (16, 20),
+            _ => (16, 16),
+        }
     }
 
     /// Firmware, MAC, BBP y radio: ya se puede recibir y enviar.
@@ -164,7 +180,48 @@ impl Ralink {
         Ok(())
     }
 
+    /// Levanta el chip si dormía entre balizas.
+    pub fn despabilar(&mut self) {
+        if self.siesta.despertar()
+            && self.encendida
+            && let Err(f) = self.chip.despertar()
+        {
+            self.diario.avisar(format!("{}", f));
+        }
+    }
+
+    /// Si la trama es una baliza del punto al que se está asociado, qué hacer.
+    fn mirar_baliza(&mut self, datos: &[u8]) {
+        if datos.first() != Some(&0x80) || self.vifs.iter().any(|v| v.modo == Modo::Monitor) {
+            return;
+        }
+        let Some(v) = self.vifs.iter().find(|v| v.modo == Modo::Estacion && v.enlace.asociado) else { return };
+        if datos.get(16..22) == Some(&v.enlace.bssid[..]) {
+            self.toca = self.siesta.baliza(datos, v.enlace.aid);
+        }
+    }
+
+    /// Duerme o despierta el chip según la baliza.
+    fn hacer_siesta(&mut self) {
+        match core::mem::replace(&mut self.toca, Toca::Nada) {
+            Toca::Nada => {}
+            Toca::Despertar => self.despabilar(),
+            Toca::Dormir(n) => {
+                if self.recorrido.is_some() || self.permanencia.is_some() {
+                    return;
+                }
+                let intervalo = self.vifs.iter().find(|v| v.modo == Modo::Estacion).map_or(100, |v| v.enlace.intervalo);
+                match self.chip.dormir(n) {
+                    Ok(()) => self.siesta.duerme(n, intervalo, !self.chip.m.es_usb()),
+                    Err(f) => self.diario.avisar(format!("el chip no se durmió: {}", f)),
+                }
+            }
+        }
+    }
+
     pub fn apagar_radio(&mut self) {
+        self.despabilar();
+        self.siesta.olvidar();
         if self.encendida {
             self.chip.m.escribir(r::BCN_TIME_CFG, 0);
             self.chip.apagar();
@@ -197,7 +254,8 @@ impl Ralink {
             centro: u16::from(centro),
             ancho40,
             debajo: ancho40 && !canal.secundario_arriba(),
-            region: self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0),
+            // El menor de todo lo que ocupa el canal.
+            region: canal.de_20_mhz().iter().map(|m| self.permitido(*m).map(|(p, _)| p).unwrap_or(0)).min().unwrap_or(0),
         };
         self.chip.sintonizar(&s)?;
         self.canal = Some((*canal, s));
@@ -358,6 +416,7 @@ impl Ralink {
         let ms = if activa { rec.que.activa_ms.max(20) } else { rec.que.pasiva_ms.max(100) };
         rec.plazo = ahora().saturating_add(i64::from(ms) * 1_000_000);
         self.recorrido = Some(rec);
+        self.programar_reloj();
     }
 
     pub fn terminar_recorrido(&mut self, interfaz: u8, cancelada: bool) {
@@ -409,6 +468,7 @@ impl Ralink {
         if self.recorrido.is_some() {
             x.trama.marcas |= recibida::EN_BUSQUEDA;
         }
+        self.mirar_baliza(&x.trama.datos);
         let direcciones = mediatek_wifi::trama::Cabecera::de(&x.trama.datos).map(|c| (c.direccion1(), c.direccion2()));
         let par = self.pares.iter_mut().find(|p| p.fila == x.fila || direcciones.is_some_and(|(_, de)| de == p.datos.mac));
         if let Some(p) = par {
@@ -449,12 +509,25 @@ impl Ralink {
         let _ = self.avisos.avisar(AVISO_SEGUIR, [0; 4]);
     }
 
+    /// Pide el aviso para lo primero que venza antes de la vigilancia.
+    pub fn programar_reloj(&mut self) {
+        let proximos = [self.recorrido.as_ref().map(|r| r.plazo), self.permanencia.map(|(_, t)| t)];
+        if let Some(t) = proximos.into_iter().flatten().min()
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: la búsqueda va al paso de la vigilancia");
+        }
+    }
+
     pub fn recoger(&mut self, numero: u32) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida || self.perdido.is_some() {
             return n;
         }
         self.cuentas.interrupciones = self.cuentas.interrupciones.saturating_add(1);
+        if self.siesta.vencida(numero == AVISO_SIESTA) {
+            self.despabilar();
+        }
         if self.encendida {
             let llegada = self.chip.m.recoger(numero);
             for (d, marcas) in &llegada.tramas {
@@ -462,11 +535,13 @@ impl Ralink {
             }
             n.hay_lugar = llegada.hay_lugar;
             self.estados(&mut n);
+            self.hacer_siesta();
             if llegada.quedan || self.chip.m.hay_pendientes() {
                 self.avisarse();
             }
         }
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         n
     }
@@ -493,6 +568,10 @@ impl Ralink {
                 self.perdido = Some(String::from("el adaptador ya no está"));
                 return;
             }
+            // Dormido no se le pregunta ni se le calibra.
+            if self.siesta.dormido() {
+                return;
+            }
             let csr0 = if self.chip.rt == crate::chip::RT3290 && !self.chip.m.es_usb() { r::MAC_CSR0_3290 } else { r::MAC_CSR0 };
             if matches!(self.chip.m.leer(csr0), 0 | u32::MAX) {
                 self.rearrancar(String::from("el MAC dejó de contestar"));
@@ -514,6 +593,8 @@ impl Ralink {
     }
 
     pub fn olvidar(&mut self) {
+        self.siesta.olvidar();
+        self.toca = Toca::Nada;
         self.vifs.clear();
         self.pares.clear();
         self.contextos.clear();

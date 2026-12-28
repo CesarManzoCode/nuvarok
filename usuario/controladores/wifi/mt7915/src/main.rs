@@ -1,6 +1,7 @@
 //! Módulo de los Wi-Fi MediaTek de puntos de acceso, por PCIe: MT7915 y
-//! MT7916 (MT7906), los anteriores MT7615, MT7663 y MT7611 (en `connac1`) y
-//! los MT7996, MT7992 y MT7990 (en `connac3`). El MLME es del servicio `wifi`.
+//! MT7916 (MT7906), los anteriores MT7615, MT7663 y MT7611 (en `connac1`, con
+//! el MT7663 también por USB y SDIO) y los MT7996, MT7992 y MT7990 (en
+//! `connac3`). El MLME es del servicio `wifi`.
 
 #![no_std]
 #![no_main]
@@ -12,6 +13,7 @@ mod connac1;
 mod connac3;
 mod control;
 mod ordenes;
+mod radar;
 mod regs;
 mod tarjeta;
 
@@ -19,6 +21,7 @@ use alloc::boxed::Box;
 use alloc::format;
 
 use controlador::familias::wifi::{ControladorWifi, Wifi};
+use controlador::modulo::AparatoModulo;
 use controlador::{Contexto, Fallo, Regla};
 
 use chip::Chip;
@@ -45,6 +48,10 @@ controlador::modulo! {
         Regla::pci(0x14c3, 0x7991).dato(SEGUNDA_FUNCION),
         Regla::pci(0x14c3, 0x799a).dato(SEGUNDA_FUNCION),
         Regla::pci(0x14c3, 0x799b).dato(SEGUNDA_FUNCION),
+        // El MT7663 por USB y SDIO.
+        Regla::usb(0x0e8d, 0x7663).interfaz_usb(0xff, 0xff, 0xff),
+        Regla::usb(0x043e, 0x310c).interfaz_usb(0xff, 0xff, 0xff),
+        Regla::sdio(0x037a, 0x7603),
     ],
     firmware: &[
         "mediatek/mt7915_rom_patch.bin",
@@ -99,7 +106,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         let que = "la segunda función PCIe del chip (la primera lo maneja)";
         return Err(Fallo::no_soportado(&format!("{}: {}", nombre, que)));
     }
-    let aparato = aparato.pci()?;
+    let aparato = match aparato {
+        AparatoModulo::Pci(a) => a,
+        AparatoModulo::Sdio(a) => return connac1::iniciar_sdio(a, avisos, diario, firmware),
+        otro => return connac1::iniciar_usb(otro.usb()?, avisos, diario, firmware),
+    };
     if matches!(dato, 0x7615 | 0x7663 | 0x7611) {
         return connac1::iniciar(aparato, dato as u16, avisos, diario, firmware);
     }

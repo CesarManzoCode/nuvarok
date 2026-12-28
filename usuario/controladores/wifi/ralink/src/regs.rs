@@ -92,6 +92,8 @@ pub const AMPDU_BA_WINSIZE: u32 = 0x1040;
 pub const XIFS_TIME_CFG: u32 = 0x1100;
 pub const BKOFF_SLOT_CFG: u32 = 0x1104;
 pub const CH_TIME_CFG: u32 = 0x110c;
+/// Autodespertar: adelanto (7:0), balizas que se salta (14:8) y activo (15).
+pub const AUTOWAKEUP_CFG: u32 = 0x1208;
 pub const BCN_TIME_CFG: u32 = 0x1114;
 pub const TBTT_SYNC_CFG: u32 = 0x1118;
 pub const INT_TIMER_CFG: u32 = 0x1128;

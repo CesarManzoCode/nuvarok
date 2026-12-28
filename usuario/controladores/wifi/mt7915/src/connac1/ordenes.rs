@@ -92,7 +92,7 @@ pub fn bss(b: &Bss) -> Vec<u8> {
     r.tlv(1, |e| {
         e.le32(RED_INFRA).u8(u8::from(b.activo)).u8(0).le16(b.intervalo).bytes(&b.bssid);
         e.u8(b.wmm).u8(b.dtim).u8(b.fila as u8).u8(0);
-        e.u8(crate::ordenes::modos(b.banda, true, b.vht)).u8(0).u8(0).u8((b.fila >> 8) as u8).ceros(2);
+        e.u8(crate::ordenes::modos(b.banda, true, b.vht, false)).u8(0).u8(0).u8((b.fila >> 8) as u8).ceros(2);
     });
     r.fin()
 }

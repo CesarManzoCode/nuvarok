@@ -23,6 +23,7 @@ use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::bytes::{Escritor, le32};
 use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::registros::{Bus, esperar};
 use mediatek_wifi::trama::{self, Cabecera};
 use mediatek_wifi::tasas;
@@ -103,6 +104,8 @@ pub(crate) struct Par {
     secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     ventanas: [u16; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 /// Una clave puesta y su número de paquete.
@@ -153,6 +156,7 @@ pub struct Chip {
     /// Lo que quedaba por enviar y cuántos periodos lleva igual.
     quieto: (usize, u8),
     rearranques: u32,
+    reloj: Reloj,
 }
 
 fn le16_de(d: &[u8], o: usize) -> u16 {
@@ -205,6 +209,7 @@ impl Chip {
             proximo: 0,
             quieto: (0, 0),
             rearranques: 0,
+            reloj: Reloj::nuevo(),
         }
     }
 
@@ -354,7 +359,7 @@ impl Chip {
         let objetivo = if objetivo & 0x40 != 0 { -((objetivo & 0x3f) as i16) } else { i16::from(objetivo) };
         let mayor = (0..14).map(|i| i16::from(con_signo(self.e(0xa0 + i)))).max().unwrap_or(0).max(0);
         let placa = objetivo + mayor;
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         // Con dos cadenas cada una lleva 3 dB menos.
         let region = i16::from(dbm) * 2 - if self.antenas == 3 { 6 } else { 0 };
         placa.min(region).clamp(-64, 63) as i8
@@ -476,6 +481,7 @@ impl Chip {
         let ms = if activa { rec.que.activa_ms.max(20) } else { rec.que.pasiva_ms.max(100) };
         rec.plazo = ahora().saturating_add(i64::from(ms) * 1_000_000);
         self.recorrido = Some(rec);
+        self.programar_reloj();
     }
 
     /// Pone una trama ya armada en una cola; `false` si no cabe.
@@ -624,6 +630,16 @@ impl Chip {
         }
     }
 
+    /// Pide el aviso para lo primero que venza antes de la vigilancia.
+    pub fn programar_reloj(&mut self) {
+        let proximos = [self.recorrido.as_ref().map(|r| r.plazo), self.permanencia.map(|(_, t)| t)];
+        if let Some(t) = proximos.into_iter().flatten().min()
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: la búsqueda va al paso de la vigilancia");
+        }
+    }
+
     fn recoger(&mut self, numero: u32) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida || self.perdido.is_some() {
@@ -663,6 +679,7 @@ impl Chip {
         let _ = self.m.vectores.confirmar(0);
         n.hay_lugar = hay_lugar;
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         if !self.m.pendientes.is_empty() {
             self.avisarse();

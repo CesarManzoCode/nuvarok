@@ -21,8 +21,10 @@ use crate::regs::{self, Mapa};
 
 /// Envíos que el firmware puede tener en su poder a la vez.
 const FICHAS: usize = 512;
-/// Lo que se reserva para la trama de cada uno.
-const TAM_FICHA: usize = 2560;
+/// Lo que se reserva para la trama de cada uno: un A-MSDU de 7935 bytes.
+const TAM_FICHA: usize = 8192;
+/// Fichas por bloque contiguo de memoria (512 KiB cada bloque).
+const POR_BLOQUE: usize = 64;
 /// El descriptor del chip y la lista de trozos para el firmware.
 const TXWI: usize = 32 + 44;
 /// El comienzo de la trama que el firmware mira junto al descriptor.
@@ -82,7 +84,7 @@ pub struct Tarjeta {
     /// Los del MCU (eventos y envíos terminados) y después los de datos.
     rx: Vec<Recepciones>,
     /// Las tramas en poder del firmware.
-    cuerpos: Coherente,
+    cuerpos: Vec<Coherente>,
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
@@ -171,7 +173,7 @@ impl Tarjeta {
         for &(motor, cola, n) in llegadas {
             anillos.push(Recepciones::nuevo(&dma, n, 2048, rx(motor, cola))?);
         }
-        let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
+        let cuerpos = (0..FICHAS / POR_BLOQUE).map(|_| dma.coherente(POR_BLOQUE * TAM_FICHA)).collect::<Result<Vec<_>, _>>()?;
         Ok(Tarjeta {
             pcie,
             vectores,
@@ -436,8 +438,10 @@ impl Tarjeta {
             return Err(ErrorTx::ColaLlena);
         };
         self.ocupada[usize::from(ficha) % FICHAS] = true;
-        let o = usize::from(ficha) * TAM_FICHA;
-        self.cuerpos.copiar_a(o, s.trama);
+        let o = usize::from(ficha) % POR_BLOQUE * TAM_FICHA;
+        let Some(cuerpos) = self.cuerpos.get(usize::from(ficha) / POR_BLOQUE) else { return Err(ErrorTx::Medida) };
+        cuerpos.copiar_a(o, s.trama);
+        let trama_en_bus = cuerpos.bus_en(o);
 
         // El descriptor (8 palabras), la lista de trozos y la vista.
         let mut d = [0u8; TXWI + VISTA];
@@ -457,7 +461,7 @@ impl Tarjeta {
         // Sin reenvío WDS.
         d[37..39].copy_from_slice(&0x3ffu16.to_le_bytes());
         d[39] = 1;
-        d[40..44].copy_from_slice(&(self.cuerpos.bus_en(o) as u32).to_le_bytes());
+        d[40..44].copy_from_slice(&(trama_en_bus as u32).to_le_bytes());
         d[64..66].copy_from_slice(&(s.trama.len() as u16).to_le_bytes());
         let vista = s.trama.len().min(VISTA);
         d[TXWI..TXWI + vista].copy_from_slice(&s.trama[..vista]);

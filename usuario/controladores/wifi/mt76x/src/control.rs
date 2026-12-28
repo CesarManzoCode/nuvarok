@@ -6,11 +6,13 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Ahorro,
     AccionBa, Acceso, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::{MEDIATEK, bssid, edca, proteccion, ranura_y_preambulo, umbral_rts};
@@ -21,6 +23,9 @@ use crate::eeprom::LeerEeprom;
 use crate::mac;
 use crate::medio::{INFO_80211, INFO_EDCA, INFO_SIN_IV, Medio, cola_de};
 use crate::regs as r;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 3839;
 
 /// El máximo de una baliza con su TXWI.
 const BALIZA_MAXIMA: usize = 1024;
@@ -227,6 +232,7 @@ impl<M: Medio + LeerEeprom> Comun for Chip<M> {
     }
 
     fn suspender(&mut self) -> Vec<String> {
+        self.dejar_de_vigilar();
         if self.encendida {
             self.apagar_mac();
         }
@@ -287,6 +293,7 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         }
         self.recorrido = None;
         self.permanencia = None;
+        self.dejar_de_vigilar();
         self.contextos.clear();
         self.canal = None;
         if self.encendida {
@@ -416,6 +423,19 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         Ok(())
     }
 
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if let Some(x) = self.recorrido.take() {
+            self.eventos.push(Evento::FinBusqueda { interfaz: x.que.interfaz, cancelada: true });
+        }
+        self.oir_radar(canal, ms)?;
+        self.programar_reloj();
+        Ok(())
+    }
+
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
         self.listo()?;
         if !self.encendida {
@@ -458,6 +478,17 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         Ok(())
     }
 
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: no hay con qué dormirlo entre balizas.
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
+        self.listo()?;
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        Ok(())
+    }
+
     fn estacion(&mut self, e: &Estacion, estado: EstadoEstacion) -> Result<(), Fallo> {
         let _ = estado;
         self.listo()?;
@@ -474,7 +505,10 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         mac::clave_de_fila(&mut self.m, fila, None);
         mac::poner_fila(&mut self.m, fila, bss, &dir);
         mac::retener_fila(&mut self.m, fila, false);
+        self.eventos.push(junta::inicial(e.id, JUNTA));
+        self.avisarse();
         self.pares.push(Par {
+            junta: 0,
             fila,
             datos: e.clone(),
             senal: 0,
@@ -546,6 +580,12 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = usize::from(tid & 7);
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
         let siguiente = (p.secuencia[tid] + 1) & 0xfff;

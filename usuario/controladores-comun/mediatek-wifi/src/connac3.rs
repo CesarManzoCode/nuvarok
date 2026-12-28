@@ -249,3 +249,47 @@ pub fn leer_liberados(p: &[u8]) -> Vec<Liberado> {
     }
     v
 }
+
+/// El cuerpo de `STA_REC_EHT`, sacado de las capacidades EHT y HE de la otra
+/// estación. `dos`: el enlace es de 2,4 GHz. `None` si no alcanzan.
+pub fn registro_eht(eht: &[u8], he: &[u8], dos: bool) -> Option<Vec<u8>> {
+    // MAC (2) y PHY (9).
+    let fijo: &[u8; 11] = eht.first_chunk()?;
+    let anchos = he.get(6).copied()?;
+    let mapas = eht.get(11..)?;
+    // Solo de 20 MHz: ni 40 en 2,4 GHz ni 40, 80 o 160 en las otras.
+    let solo_20 = anchos & (0x02 | 0x04 | 0x08) == 0;
+    let mut en_20 = [0u8; 4];
+    let mut en_80 = [0u8; 3];
+    let mut en_160 = [0u8; 3];
+    let mut en_320 = [0u8; 3];
+    let copiar = |a: &mut [u8], desde: usize| {
+        if let Some(t) = mapas.get(desde..desde + a.len()) {
+            a.copy_from_slice(t);
+        }
+    };
+    if solo_20 {
+        copiar(&mut en_20, 0);
+    } else {
+        copiar(&mut en_80, 0);
+        let hay_160 = !dos && anchos & 0x08 != 0;
+        if hay_160 {
+            copiar(&mut en_160, 3);
+        }
+        if fijo[2] & 0x02 != 0 {
+            copiar(&mut en_320, if hay_160 { 6 } else { 3 });
+        }
+    }
+    let mut r = Vec::with_capacity(36);
+    // Todos los TID; las capacidades MAC, 8 bytes de PHY y el noveno.
+    r.extend_from_slice(&[0xff, 0, fijo[0], fijo[1]]);
+    r.extend_from_slice(&fijo[2..10]);
+    r.push(fijo[10]);
+    r.extend_from_slice(&[0; 7]);
+    r.extend_from_slice(&en_20);
+    r.extend_from_slice(&en_80);
+    r.extend_from_slice(&en_160);
+    r.extend_from_slice(&en_320);
+    r.extend_from_slice(&[0; 3]);
+    Some(r)
+}

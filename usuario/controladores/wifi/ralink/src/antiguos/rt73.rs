@@ -26,6 +26,12 @@ use super::{
 
 /// Pedidos de fabricante.
 const MODO: u8 = 1;
+/// En el pedido `MODO`: dormir y despertar.
+const DORMIR: u16 = 7;
+const DESPERTAR: u16 = 9;
+/// Autodespertar: retardo tras la baliza (7:0), balizas que se salta (14:8),
+/// activo (15) y lo que tarda en despertar (19:16).
+const MAC_CSR11: u32 = 0x302c;
 const ESCRIBIR: u8 = 6;
 const LEER: u8 = 7;
 const LEER_EEPROM: u8 = 9;
@@ -275,6 +281,24 @@ impl Chip {
 }
 
 impl Circuito for Chip {
+    fn dormir(&mut self, balizas: u8, intervalo: u16) -> Result<(), Fallo> {
+        let v = u32::from(intervalo.saturating_sub(10).min(0xff)) | u32::from(balizas.clamp(1, 128) - 1) << 8 | 5 << 16;
+        // Se apaga antes de encenderlo.
+        self.r.escribir(MAC_CSR11, v);
+        self.r.escribir(MAC_CSR11, v | 1 << 15);
+        self.r.0.control_escribir(MODO, 0, DORMIR, 0, &[]).con("dormir el chip")
+    }
+
+    fn despertar(&mut self) -> Result<(), Fallo> {
+        let v = self.r.leer(MAC_CSR11);
+        self.r.escribir(MAC_CSR11, v & !0x000f_ffff);
+        self.r.0.control_escribir(MODO, 0, DESPERTAR, 0, &[]).con("despertar el chip")
+    }
+
+    fn despierta_solo(&self) -> bool {
+        false
+    }
+
     fn nombre(&self) -> String {
         format!("RT2573 rev. {}, radio {}, USB", self.revision & 0xf, self.rf)
     }

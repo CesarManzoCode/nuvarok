@@ -17,6 +17,7 @@ mod m7603;
 mod mac;
 mod medio;
 mod phy;
+mod radar;
 mod regs;
 mod tablas0;
 mod x0;

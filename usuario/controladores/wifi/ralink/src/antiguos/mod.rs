@@ -121,6 +121,12 @@ pub trait Circuito: Send {
     /// Deja la baliza que el chip repite, o la quita.
     fn baliza(&mut self, b: Option<&Salida<'_>>) -> Result<(), Fallo>;
     fn recoger(&mut self, numero: u32) -> Llegada;
+    /// Duerme la radio hasta poco antes de la baliza que hace `balizas`, con
+    /// `intervalo` TU entre ellas.
+    fn dormir(&mut self, balizas: u8, intervalo: u16) -> Result<(), Fallo>;
+    fn despertar(&mut self) -> Result<(), Fallo>;
+    /// El chip se despierta solo antes de la baliza.
+    fn despierta_solo(&self) -> bool;
     fn ausente(&self) -> bool;
     fn fallo(&self) -> Option<String>;
     fn despertar_bus(&mut self) -> Result<(), Fallo> {

@@ -14,39 +14,25 @@ use mediatek_wifi::bytes;
 use mediatek_wifi::connac::{self, paquete};
 use mediatek_wifi::mcu::{self, Generacion, Mensajero, Orden};
 use mediatek_wifi::registros::{Bus, esperar};
+use mediatek_wifi::sdio::{
+    Funcion, WHCR, WHIER, WHISR, WHLPCR, WHLPCR_DRIVER_OWN, WHLPCR_FW_OWN_REQ_CLR, WHLPCR_FW_OWN_REQ_SET, WHLPCR_INT_EN_CLR, WHLPCR_INT_EN_SET, WRDR0,
+    WSICR, WTDR1,
+};
 
 use crate::bus::{Llegada, Transporte};
 use crate::regs;
 
 const AVISO: u32 = 1;
 
-// Registros de la función SDIO.
-const WHLPCR: u32 = 0x04;
-const WHCR: u32 = 0x0c;
-const WHISR: u32 = 0x10;
-const WHIER: u32 = 0x14;
-const WSICR: u32 = 0x24;
-const WTDR1: u32 = 0x34;
-const WRDR0: u32 = 0x50;
-const H2DSM0R: u32 = 0x70;
-const H2DSM1R: u32 = 0x74;
-const D2HRM1R: u32 = 0x7c;
+// Registros de la función SDIO propios de este chip.
 const D2HRM3R: u32 = 0x174;
 
-const WHLPCR_INT_EN_SET: u32 = 1 << 0;
-const WHLPCR_INT_EN_CLR: u32 = 1 << 1;
-/// Al escribir pide devolver el chip al firmware; al leer, «es del sistema».
-const WHLPCR_FW_OWN_REQ_SET: u32 = 1 << 8;
-const WHLPCR_FW_OWN_REQ_CLR: u32 = 1 << 9;
-const WHLPCR_DRIVER_OWN: u32 = 1 << 8;
 const WHCR_W_INT_CLR_CTRL: u32 = 1 << 1;
 const WHCR_WF_SYS_RSTB: [u32; 2] = [1 << 5, 1 << 6];
 const WHCR_MAX_RX_LEN: u32 = 0x7f00;
 const WHCR_WF_RST_DONE: u32 = 1 << 15;
 /// Envíos hechos y las dos colas de recepción.
 const WHIER_USADAS: u32 = 0x7;
-const H2D_SW_INT_READ: u32 = 1 << 16;
-const H2D_SW_INT_WRITE: u32 = 1 << 17;
 const H2D_CLEAR_MAILBOX_ACK: u32 = 1 << 22;
 const D2HRM3R_DRIVER_OWN: u32 = 1 << 0;
 
@@ -75,7 +61,7 @@ struct Cupo {
 }
 
 pub struct TarjetaSd {
-    a: Box<dyn AparatoSdio>,
+    f: Funcion,
     chip: (u16, u8),
     /// El firmware corre: registros y cupo van por él.
     corriendo: bool,
@@ -83,27 +69,23 @@ pub struct TarjetaSd {
     pendientes: VecDeque<Vec<u8>>,
     secuencia: u8,
     esperando: u8,
-    errores: u32,
-    fallo: Option<String>,
 }
 
 impl TarjetaSd {
     pub fn abrir(a: Box<dyn AparatoSdio>, avisos: &Avisos) -> Result<TarjetaSd, Fallo> {
         a.habilitar(1000).map_err(|f| f.en("encender la función SDIO"))?;
         let mut t = TarjetaSd {
-            a,
+            f: Funcion::nueva(a),
             chip: (0, 0),
             corriendo: false,
             cupo: Cupo::default(),
             pendientes: VecDeque::new(),
             secuencia: 0,
             esperando: 0,
-            errores: 0,
-            fallo: None,
         };
         t.tomar()?;
-        t.a.fijar_bloque(BLOQUE as u16)?;
-        t.a.vincular_interrupcion(avisos, AVISO)?;
+        t.f.a.fijar_bloque(BLOQUE as u16)?;
+        t.f.a.vincular_interrupcion(avisos, AVISO)?;
         t.configurar()?;
         let chip = t.leer(regs::HW_CHIPID) as u16;
         if chip == 0xffff || chip == 0 {
@@ -114,45 +96,12 @@ impl TarjetaSd {
         Ok(t)
     }
 
-    fn anotar(&mut self, f: Fallo) {
-        self.errores = self.errores.saturating_add(1);
-        self.fallo = Some(alloc::format!("{}", f));
-    }
-
-    fn sd_leer(&mut self, registro: u32) -> u32 {
-        let mut b = [0u8; 4];
-        match self.a.leer(registro, &mut b, false) {
-            Ok(()) => u32::from_le_bytes(b),
-            Err(f) => {
-                self.anotar(f);
-                u32::MAX
-            }
-        }
-    }
-
-    fn sd_escribir(&mut self, registro: u32, valor: u32) {
-        if let Err(f) = self.a.escribir(registro, &valor.to_le_bytes(), false) {
-            self.anotar(f);
-        }
-    }
-
-    fn sondear_registro(&mut self, plazo_us: u64, registro: u32, mascara: u32, esperado: u32, que: &str) -> Result<(), Fallo> {
-        let listo = espera::hasta(plazo_us, || {
-            let v = self.sd_leer(registro);
-            (v != u32::MAX && v & mascara == esperado) || self.a.ausente()
-        });
-        if self.a.ausente() {
-            return Err(Fallo::nuevo(Causa::Ausente, "la tarjeta se sacó"));
-        }
-        if listo { Ok(()) } else { Err(Fallo::plazo(que)) }
-    }
-
     /// El sistema se hace dueño del chip.
     fn tomar(&mut self) -> Result<(), Fallo> {
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_CLR | WHLPCR_FW_OWN_REQ_CLR);
-        self.sondear_registro(1_000_000, WHLPCR, WHLPCR_DRIVER_OWN, WHLPCR_DRIVER_OWN, "el chip no se entrega al sistema")?;
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_CLR | WHLPCR_FW_OWN_REQ_CLR);
+        self.f.sondear(1_000_000, WHLPCR, WHLPCR_DRIVER_OWN, WHLPCR_DRIVER_OWN, "el chip no se entrega al sistema")?;
         if self.corriendo {
-            self.sondear_registro(1_000_000, D2HRM3R, D2HRM3R_DRIVER_OWN, D2HRM3R_DRIVER_OWN, "el firmware no confirma la entrega")?;
+            self.f.sondear(1_000_000, D2HRM3R, D2HRM3R_DRIVER_OWN, D2HRM3R_DRIVER_OWN, "el firmware no confirma la entrega")?;
         }
         Ok(())
     }
@@ -161,9 +110,9 @@ impl TarjetaSd {
     fn soltar(&mut self) -> Result<(), Fallo> {
         if self.corriendo {
             let listo = espera::hasta(1_000_000, || {
-                let v = self.sd_leer(D2HRM3R);
+                let v = self.f.leer(D2HRM3R);
                 if v != 0 {
-                    self.sd_escribir(WSICR, H2D_CLEAR_MAILBOX_ACK);
+                    self.f.escribir(WSICR, H2D_CLEAR_MAILBOX_ACK);
                 }
                 v & D2HRM3R_DRIVER_OWN == 0
             });
@@ -171,53 +120,33 @@ impl TarjetaSd {
                 return Err(Fallo::plazo("el firmware no libera el buzón"));
             }
         }
-        self.sd_escribir(WHLPCR, WHLPCR_FW_OWN_REQ_SET);
-        self.sondear_registro(1_000_000, WHLPCR, WHLPCR_DRIVER_OWN, 0, "el chip no vuelve al firmware")
+        self.f.escribir(WHLPCR, WHLPCR_FW_OWN_REQ_SET);
+        self.f.sondear(1_000_000, WHLPCR, WHLPCR_DRIVER_OWN, 0, "el chip no vuelve al firmware")
     }
 
     fn configurar(&mut self) -> Result<(), Fallo> {
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_SET);
-        self.sd_escribir(WHIER, WHIER_USADAS);
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_SET);
+        self.f.escribir(WHIER, WHIER_USADAS);
         // El estado se borra al leerlo y sin límite de tramas por lectura.
-        let v = self.sd_leer(WHCR);
-        self.sd_escribir(WHCR, v & !(WHCR_MAX_RX_LEN | WHCR_W_INT_CLR_CTRL));
-        match self.fallo.clone() {
-            Some(f) if self.a.ausente() => Err(Fallo::nuevo(Causa::Ausente, f)),
+        let v = self.f.leer(WHCR);
+        self.f.escribir(WHCR, v & !(WHCR_MAX_RX_LEN | WHCR_W_INT_CLR_CTRL));
+        match self.f.fallo.clone() {
+            Some(f) if self.f.a.ausente() => Err(Fallo::nuevo(Causa::Ausente, f)),
             _ => Ok(()),
         }
     }
 
     /// Reinicia el subsistema Wi-Fi entero.
     fn reiniciar_radio(&mut self) -> Result<(), Fallo> {
-        let v = self.sd_leer(WHCR);
-        self.sd_escribir(WHCR, v & !WHCR_WF_SYS_RSTB[0]);
+        let v = self.f.leer(WHCR);
+        self.f.escribir(WHCR, v & !WHCR_WF_SYS_RSTB[0]);
         espera::pausa_ms(50);
-        let v = self.sd_leer(WHCR);
-        self.sd_escribir(WHCR, v & !WHCR_WF_SYS_RSTB[1]);
+        let v = self.f.leer(WHCR);
+        self.f.escribir(WHCR, v & !WHCR_WF_SYS_RSTB[1]);
         espera::pausa_ms(2);
-        let v = self.sd_leer(WHCR);
-        self.sd_escribir(WHCR, v | WHCR_WF_SYS_RSTB[0]);
-        self.sondear_registro(2_000_000, WHCR, WHCR_WF_RST_DONE, WHCR_WF_RST_DONE, "el subsistema Wi-Fi no terminó de reiniciarse")
-    }
-
-    /// Una operación del buzón: dirección, orden y su acuse.
-    fn buzon(&mut self, registro: u32, valor: Option<u32>) -> u32 {
-        let marca = if valor.is_some() { H2D_SW_INT_WRITE } else { H2D_SW_INT_READ };
-        self.sd_escribir(H2DSM0R, registro);
-        if let Some(v) = valor {
-            self.sd_escribir(H2DSM1R, v);
-        }
-        self.sd_escribir(WSICR, marca);
-        if let Err(f) = self.sondear_registro(1_000_000, WHISR, marca, marca, "el buzón de la tarjeta no contestó") {
-            self.anotar(f);
-            return u32::MAX;
-        }
-        self.sd_escribir(WHISR, marca);
-        if self.sd_leer(H2DSM0R) != registro {
-            self.anotar(Fallo::protocolo("el buzón contestó por otro registro"));
-            return u32::MAX;
-        }
-        if valor.is_some() { 0 } else { self.sd_leer(D2HRM1R) }
+        let v = self.f.leer(WHCR);
+        self.f.escribir(WHCR, v | WHCR_WF_SYS_RSTB[0]);
+        self.f.sondear(2_000_000, WHCR, WHCR_WF_RST_DONE, WHCR_WF_RST_DONE, "el subsistema Wi-Fi no terminó de reiniciarse")
     }
 
     /// Manda una orden de registro al firmware y devuelve su secuencia.
@@ -245,7 +174,7 @@ impl TarjetaSd {
             if let Some(i) = self.pendientes.iter().position(de_esta) {
                 valor = self.pendientes.remove(i).and_then(|p| bytes::le32(&p, mcu::CABECERA_EVENTO + 4));
             }
-            valor.is_some() || self.a.ausente()
+            valor.is_some() || self.f.a.ausente()
         });
         valor.ok_or_else(|| Fallo::plazo("el firmware no contestó la lectura de un registro"))
     }
@@ -254,7 +183,7 @@ impl TarjetaSd {
         if self.pendientes.len() < PENDIENTES {
             self.pendientes.push_back(p);
         } else {
-            self.errores = self.errores.saturating_add(1);
+            self.f.errores = self.f.errores.saturating_add(1);
         }
     }
 
@@ -262,8 +191,8 @@ impl TarjetaSd {
     /// llegado. Devuelve si trajo algo.
     fn sondear(&mut self) -> bool {
         let mut e = [0u8; ESTADO];
-        if let Err(f) = self.a.leer(WHISR, &mut e, true) {
-            self.anotar(f);
+        if let Err(f) = self.f.a.leer(WHISR, &mut e, true) {
+            self.f.anotar(f);
             return false;
         }
         let palabra = |n: usize| bytes::le32(&e, 4 + n * 4).unwrap_or(0);
@@ -283,7 +212,7 @@ impl TarjetaSd {
                 continue;
             }
             if n > maximo {
-                self.anotar(Fallo::protocolo("la tarjeta anuncia más tramas de las que caben"));
+                self.f.anotar(Fallo::protocolo("la tarjeta anuncia más tramas de las que caben"));
                 continue;
             }
             let mut total = 0usize;
@@ -293,8 +222,8 @@ impl TarjetaSd {
             }
             let total = if total > BLOQUE { total.next_multiple_of(BLOQUE) } else { total };
             let mut b = alloc::vec![0u8; total];
-            if let Err(f) = self.a.leer(WRDR0 + cola * 4, &mut b, true) {
-                self.anotar(f);
+            if let Err(f) = self.f.a.leer(WRDR0 + cola * 4, &mut b, true) {
+                self.f.anotar(f);
                 continue;
             }
             let mut o = 0usize;
@@ -326,10 +255,10 @@ impl TarjetaSd {
         if !self.corriendo || v.len() > BLOQUE {
             v.resize(v.len().next_multiple_of(BLOQUE), 0);
         }
-        let r = self.a.escribir(WTDR1, &v, true);
+        let r = self.f.a.escribir(WTDR1, &v, true);
         if let Err(f) = &r {
-            self.errores = self.errores.saturating_add(1);
-            self.fallo = Some(alloc::format!("{}", f));
+            self.f.errores = self.f.errores.saturating_add(1);
+            self.f.fallo = Some(alloc::format!("{}", f));
         }
         r
     }
@@ -346,12 +275,12 @@ impl TarjetaSd {
 impl Bus for TarjetaSd {
     fn leer(&mut self, registro: u32) -> u32 {
         if !self.corriendo {
-            return self.buzon(registro, None);
+            return self.f.buzon(registro, None);
         }
         match self.leer_por_mcu(registro) {
             Ok(v) => v,
             Err(f) => {
-                self.anotar(f);
+                self.f.anotar(f);
                 u32::MAX
             }
         }
@@ -359,18 +288,18 @@ impl Bus for TarjetaSd {
 
     fn escribir(&mut self, registro: u32, valor: u32) {
         if !self.corriendo {
-            self.buzon(registro, Some(valor));
+            self.f.buzon(registro, Some(valor));
         } else if let Err(f) = self.orden_de_registro(false, registro, valor) {
-            self.anotar(f);
+            self.f.anotar(f);
         }
     }
 
     fn ausente(&self) -> bool {
-        self.a.ausente()
+        self.f.a.ausente()
     }
 
     fn fallo(&self) -> Option<String> {
-        self.fallo.clone()
+        self.f.fallo.clone()
     }
 }
 
@@ -382,7 +311,7 @@ impl Mensajero for TarjetaSd {
                 if self.cupo.ordenes == 0 {
                     self.sondear();
                 }
-                self.cupo.ordenes > 0 || self.a.ausente()
+                self.cupo.ordenes > 0 || self.f.a.ausente()
             });
             if hay {
                 self.cupo.ordenes = self.cupo.ordenes.saturating_sub(1);
@@ -398,9 +327,9 @@ impl Mensajero for TarjetaSd {
             if let Some(i) = self.pendientes.iter().position(|p| connac::clase(p) == Some(paquete::EVENTO)) {
                 hallado = self.pendientes.remove(i);
             }
-            hallado.is_some() || self.a.ausente()
+            hallado.is_some() || self.f.a.ausente()
         });
-        if hallado.is_none() && self.a.ausente() {
+        if hallado.is_none() && self.f.a.ausente() {
             return Err(Fallo::nuevo(Causa::Ausente, "la tarjeta se sacó"));
         }
         Ok(hallado)
@@ -469,7 +398,7 @@ impl Transporte for TarjetaSd {
     }
 
     fn transmitir(&mut self, txd: &[u32; 16], trama: &[u8], acceso: Acceso) -> Result<(), ErrorTx> {
-        if self.a.ausente() {
+        if self.f.a.ausente() {
             return Err(ErrorTx::Ausente);
         }
         if trama.len() > 0x2000 {
@@ -485,7 +414,7 @@ impl Transporte for TarjetaSd {
             d[i * 4..i * 4 + 4].copy_from_slice(&palabra.to_le_bytes());
         }
         if self.escribir_paquete(TIPO_DATOS, &[&d, trama]).is_err() {
-            return Err(if self.a.ausente() { ErrorTx::Ausente } else { ErrorTx::ColaLlena });
+            return Err(if self.f.a.ausente() { ErrorTx::Ausente } else { ErrorTx::ColaLlena });
         }
         self.cupo.paginas -= paginas;
         self.cupo.descriptores -= 1;
@@ -494,7 +423,7 @@ impl Transporte for TarjetaSd {
 
     fn recoger(&mut self, _numero: u32) -> Llegada {
         let mut llegada = Llegada::default();
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_CLR);
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_CLR);
         // Un tope de vueltas: una tarjeta trabada no debe retener el hilo.
         let mut vueltas = 0;
         while self.sondear() && vueltas < 16 {
@@ -505,9 +434,9 @@ impl Transporte for TarjetaSd {
         if self.esperando != 0 && self.cupo.paginas > 0 && self.cupo.descriptores > 0 {
             llegada.hay_lugar = core::mem::take(&mut self.esperando);
         }
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_SET);
-        if let Err(f) = self.a.confirmar_interrupcion() {
-            self.anotar(f);
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_SET);
+        if let Err(f) = self.f.a.confirmar_interrupcion() {
+            self.f.anotar(f);
         }
         llegada
     }
@@ -517,13 +446,13 @@ impl Transporte for TarjetaSd {
     }
 
     fn detener(&mut self) {
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_CLR);
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_CLR);
     }
 
     fn dormir(&mut self) -> Vec<String> {
         let mut avisos = Vec::new();
-        self.sd_escribir(WHLPCR, WHLPCR_INT_EN_CLR);
-        if let Err(f) = self.a.mantener_encendida(true) {
+        self.f.escribir(WHLPCR, WHLPCR_INT_EN_CLR);
+        if let Err(f) = self.f.a.mantener_encendida(true) {
             avisos.push(alloc::format!("la tarjeta perderá la corriente al dormir: {}", f));
         }
         if let Err(f) = self.soltar() {
@@ -533,7 +462,7 @@ impl Transporte for TarjetaSd {
     }
 
     fn despertar(&mut self) -> Result<(), Fallo> {
-        if self.a.ausente() {
+        if self.f.a.ausente() {
             return Err(Fallo::nuevo(Causa::Ausente, "la tarjeta ya no está"));
         }
         self.tomar()?;
@@ -541,15 +470,15 @@ impl Transporte for TarjetaSd {
     }
 
     fn presente(&mut self) -> bool {
-        !self.a.ausente()
+        !self.f.a.ausente()
     }
 
     fn resumen(&self) -> String {
         alloc::format!(
             "SDIO; errores {}, páginas libres {}{}",
-            self.errores,
+            self.f.errores,
             self.cupo.paginas,
-            self.fallo.as_ref().map(|f| alloc::format!("; último fallo: {}", f)).unwrap_or_default()
+            self.f.fallo.as_ref().map(|f| alloc::format!("; último fallo: {}", f)).unwrap_or_default()
         )
     }
 }

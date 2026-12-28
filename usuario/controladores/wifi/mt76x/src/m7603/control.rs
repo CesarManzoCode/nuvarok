@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::{Bus, hubo};
 use mediatek_wifi::{aire, tasas, trama};
@@ -22,6 +23,9 @@ use super::regs as r;
 use super::tramas;
 use super::{Anotada, Chip, ESTACIONES, MAX_GRUPO, Par, Vif};
 use crate::chip::ahora;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 3839;
 
 /// Los bits de RFCR que dependen del filtro.
 const FILTRADOS: u32 = r::RFCR_OTRO_BSS
@@ -465,6 +469,7 @@ impl ControladorWifi for Chip {
             self.sintonizar(&canal)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         // La radio ya está en el canal.
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();
@@ -547,7 +552,10 @@ impl ControladorWifi for Chip {
         hw::poner_fila(&mut self.m.pcie, fila, Some(propia), &dir);
         self.soltar_fila(fila);
         hw::capacidades_de_fila(&mut self.m.pcie, fila, ht);
+        self.eventos.push(junta::inicial(e.id, JUNTA));
+        self.avisarse();
         self.pares.push(Par {
+            junta: 0,
             fila,
             datos: e.clone(),
             senal: 0,
@@ -621,6 +629,12 @@ impl ControladorWifi for Chip {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
         let i = usize::from(tid);

@@ -6,12 +6,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
-    Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion, Evento, Mac, Modo,
-    Novedades, Region, Reparto, limite, recibida, sabe,
+    Ancho, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion, Evento, Mac, Modo,
+    Novedades, Region, Reparto, descarga, limite, recibida, sabe,
 };
 use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::recorrido::Recorrido;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 use mediatek_wifi::tablas::direccion;
 use mediatek_wifi::trama::Cabecera;
@@ -21,6 +22,7 @@ use crate::eeprom::{Eeprom, LeerEeprom, Recepcion, leer_efuse};
 use crate::mac;
 use crate::medio::Medio;
 use crate::phy::Calibracion;
+use crate::radar;
 use crate::regs as r;
 use crate::x0::Estado0;
 
@@ -67,6 +69,8 @@ pub struct Par {
     pub secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     pub ventanas: [u8; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Chip<M: Medio> {
@@ -104,6 +108,9 @@ pub struct Chip<M: Medio> {
     pub cuentas: Contadores,
     proximo_ajuste: i64,
     rearranques: u32,
+    /// El canal que se vigila por radares.
+    pub vigia: Option<radar::Vigia>,
+    reloj: Reloj,
 }
 
 impl<M: Medio + LeerEeprom> Chip<M> {
@@ -139,6 +146,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             cuentas: Contadores::default(),
             proximo_ajuste: 0,
             rearranques: 0,
+            vigia: None,
+            reloj: Reloj::nuevo(),
         }
     }
 
@@ -383,7 +392,18 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             self.encender_mac()?;
         }
         self.canal = Some(*canal);
+        self.reponer_detector(canal);
         r
+    }
+
+    /// Pide el aviso para lo primero que venza antes de la vigilancia.
+    pub fn programar_reloj(&mut self) {
+        let proximos = [self.recorrido.as_ref().map(|r| r.plazo), self.permanencia.map(|(_, t)| t), self.plazo_de_radar()];
+        if let Some(t) = proximos.into_iter().flatten().min()
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: la búsqueda va al paso de la vigilancia");
+        }
     }
 
     pub fn flujos(&self) -> u8 {
@@ -406,7 +426,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
 
     /// El máximo del canal en medios dBm.
     pub fn limite(&self, canal: &Canal) -> i8 {
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         // Con dos antenas cada una lleva 3 dB menos.
         let reparto = if self.cero { 0 } else { 6 };
         (i16::from(dbm) * 2 - reparto).clamp(0, 63) as i8
@@ -443,7 +463,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         let bandas = [(g2, Banda::G2), (g5, Banda::G5)].into_iter().filter(|(si, _)| *si).map(|(_, b)| self.banda(b)).collect();
         Capacidades {
             reparto: Reparto::Equipo,
-            descarga: 0,
+            descarga: if self.detecta_radar() { descarga::RADAR } else { 0 },
+            radar_ancho_max: self.detecta_radar().then_some(Ancho::M80),
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
             bandas,
             cifrados: alloc::vec![Cifrado::Wep40, Cifrado::Wep104, Cifrado::Tkip, Cifrado::Ccmp128],
@@ -504,6 +525,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         let ms = if activa { rec.que.activa_ms.max(20) } else { rec.que.pasiva_ms.max(100) };
         rec.plazo = ahora().saturating_add(i64::from(ms) * 1_000_000);
         self.recorrido = Some(rec);
+        self.programar_reloj();
     }
 
     /// Vuelve al canal de la primera interfaz que tenga uno.
@@ -606,6 +628,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         n.hay_lugar = llegada.hay_lugar;
         self.estados(&mut n);
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         if llegada.quedan || self.m.hay_pendientes() {
             self.avisarse();
@@ -628,6 +651,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             self.permanencia = None;
             self.eventos.push(Evento::FinProteccion { interfaz });
         }
+        self.vigilar_radar(t);
         if t >= self.proximo_ajuste {
             self.proximo_ajuste = t.saturating_add(PERIODO_NS);
             if !self.m.presente() {
@@ -643,6 +667,9 @@ impl<M: Medio + LeerEeprom> Chip<M> {
                 let senal = self.pares.iter().map(|p| p.senal).filter(|s| *s != 0).min().unwrap_or(-75);
                 if let Err(f) = self.mantener(&c, senal) {
                     self.rearrancar(format!("ajustar el canal: {}", f));
+                } else if self.mirando() {
+                    // El ajuste cambió la ganancia: el detector va detrás.
+                    radar::ajustar_agc(&mut self.m, self.cero);
                 }
             }
         }
@@ -656,6 +683,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         self.recorrido = None;
         self.permanencia = None;
         self.marcas = [None; 256];
+        self.vigia = None;
         self.filtro = FILTRO;
         self.encendida = false;
     }

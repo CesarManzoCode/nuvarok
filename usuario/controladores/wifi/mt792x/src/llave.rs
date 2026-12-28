@@ -14,7 +14,7 @@ use mediatek_wifi::mcu::Mensajero;
 use mediatek_wifi::registros::{Bus, esperar};
 use mediatek_wifi::usb::Usb;
 
-use crate::bus::{Llegada, Transporte};
+use crate::bus::{Llegada, Transporte, es_siete};
 use crate::regs;
 
 pub const AVISO_RX: u32 = 1;
@@ -79,6 +79,10 @@ impl Llave {
         if chip == 0x7961 && l.leer(regs::HW_BOUND) & 1 << 7 != 0 {
             chip = 0x7920;
         }
+        // El MT7927 dice el número de su núcleo.
+        if chip == 0x6639 {
+            chip = 0x7927;
+        }
         let rev = l.leer(regs::HW_REV) as u8;
         l.chip = (chip, rev);
         Ok(l)
@@ -118,7 +122,7 @@ impl Llave {
         self.poner(regs::UDMA_WLCFG_0, regs::WL_RX_FLUSH);
         let _ = mediatek_wifi::registros::hubo(self, 1_000_000, regs::UDMA_WLCFG_0, regs::WL_RX_BUSY | regs::WL_TX_BUSY, 0);
         self.sin_reinicio_de_puntos();
-        if self.chip.0 == 0x7925 {
+        if es_siete(self.chip.0) {
             return self.reiniciar_radio_7925();
         }
         let v = self.leer_uhw(regs::CBTOP_WF_SUBSYS_RST);
@@ -218,7 +222,7 @@ impl Mensajero for Llave {
 
     fn evento_mcu(&mut self, plazo_us: u64) -> Result<Option<Vec<u8>>, Fallo> {
         let mut hallado = None;
-        let siete = self.chip.0 == 0x7925;
+        let siete = es_siete(self.chip.0);
         espera::hasta(plazo_us, || {
             for (_, p) in self.usb.recibidos() {
                 let clase = if siete { connac3::clase(&p) } else { connac::clase(&p) };

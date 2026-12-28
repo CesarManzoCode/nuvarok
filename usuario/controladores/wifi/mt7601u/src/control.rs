@@ -6,11 +6,13 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Ahorro,
     AccionBa, Acceso, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::{ClaveChip, MEDIATEK, bssid, codigo_de_cifrado, direccion, edca, proteccion, ranura_y_preambulo, umbral_rts};
@@ -20,6 +22,9 @@ use crate::bus::{INFO_80211, INFO_EDCA, INFO_SIN_IV};
 use crate::chip::{Chip, ESTACIONES, FILA_DE_GRUPO, FILTRO, Par, Vif, ahora};
 use crate::mac;
 use crate::regs as r;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 3839;
 
 fn sin_interfaz(id: u8) -> Fallo {
     Fallo::nuevo(Causa::Argumento, format!("la interfaz {} no está puesta", id))
@@ -306,6 +311,7 @@ impl ControladorWifi for Chip {
             self.sintonizar(&canal, false)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();
         Ok(())
@@ -376,6 +382,17 @@ impl ControladorWifi for Chip {
         Ok(())
     }
 
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: no hay con qué dormirlo entre balizas.
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
+        self.listo()?;
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        Ok(())
+    }
+
     fn estacion(&mut self, e: &Estacion, _estado: EstadoEstacion) -> Result<(), Fallo> {
         self.listo()?;
         self.vif(e.interfaz)?;
@@ -390,7 +407,10 @@ impl ControladorWifi for Chip {
             MEDIATEK.clave_de_fila(&mut self.m, fila, None);
             MEDIATEK.poner_fila(&mut self.m, fila, 0, &dir);
             MEDIATEK.retener_fila(&mut self.m, fila, false);
+            self.eventos.push(junta::inicial(e.id, JUNTA));
+            self.avisarse();
             self.pares.push(Par {
+                junta: 0,
                 fila,
                 datos: e.clone(),
                 senal: 0,
@@ -459,6 +479,12 @@ impl ControladorWifi for Chip {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
         let t = usize::from(tid);
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(sin_estacion)?;

@@ -11,14 +11,19 @@ use controlador::familias::wifi::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::connac::{self, COLA_BALIZA, COLA_GESTION};
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::trama;
 
+use crate::radar::{self, Vigilante};
 use crate::chip::{Chip, ESTACIONES, Par, Vif, ahora};
 use crate::ordenes::{self, id};
 use crate::tarjeta::Salida;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 7935;
 
 /// Largo máximo de la baliza que acepta el firmware.
 const BALIZA_MAXIMA: usize = 1308;
@@ -80,7 +85,7 @@ impl Chip {
         if v.bss && activo && v.radio != radio {
             self.poner_bss(indice, false)?;
         }
-        let flujos = self.radios[usize::from(radio & 1)].map(|r| r.flujos).unwrap_or(1);
+        let (flujos, flujos160) = self.radios[usize::from(radio & 1)].map(|r| (r.flujos, r.flujos160)).unwrap_or((1, 0));
         let propia_fila = self.fila_propia(indice);
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         let (punto, era, id_servicio, wmm) = (v.modo == Modo::PuntoAcceso, v.bss, v.id, v.enlace.wmm);
@@ -89,6 +94,9 @@ impl Chip {
         } else {
             self.pares.iter().find(|p| p.puesta && p.datos.interfaz == id_servicio).map(|p| p.fila).unwrap_or(propia_fila)
         };
+        // Con un punto que no es Wi-Fi 6 el BSS se queda sin HE.
+        let he = punto || self.pares.iter().any(|p| p.datos.interfaz == id_servicio && p.datos.enlaces.first().is_some_and(|e| e.he.is_some()));
+        let (color, rts_he) = (v.enlace.color, v.enlace.rts_he);
         let cuerpo = ordenes::bss(&ordenes::Bss {
             indice: indice as u8,
             radio: if activo { radio } else { v.radio },
@@ -101,8 +109,12 @@ impl Chip {
             cifrado: v.cifrado,
             canal,
             flujos,
-            ht: true,
+            flujos160,
+            ht: canal.banda != Banda::G6,
             vht: canal.banda == Banda::G5,
+            he,
+            color,
+            rts_he,
         });
         let edca = v.enlace.edca;
         self.ext(id::BSS, &cuerpo).map_err(|f| f.en(if activo { "poner el BSS" } else { "quitar el BSS" }))?;
@@ -131,7 +143,14 @@ impl Chip {
 
     /// El canal con que se arma un BSS antes de que haya contexto.
     fn canal_de_fabrica(&self) -> Option<Canal> {
-        Canal::de_20(if self.radio_de(Banda::G2).is_some() { 2412 } else { 5180 })
+        let mhz = if self.radio_de(Banda::G2).is_some() {
+            2412
+        } else if self.radio_de(Banda::G5).is_some() {
+            5180
+        } else {
+            5955
+        };
+        Canal::de_20(mhz)
     }
 
     fn poner_edca(&mut self, indice: usize) -> Result<(), Fallo> {
@@ -574,6 +593,13 @@ impl ControladorWifi for Chip {
 
     fn fijar_region(&mut self, region: &Region) -> Result<(), Fallo> {
         self.region = Some(region.clone());
+        if self.encendida {
+            for n in 0..2u8 {
+                if let Some(canal) = self.radios[usize::from(n)].and_then(|r| r.canal) {
+                    self.limitar_potencia(n, &canal)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -592,6 +618,19 @@ impl ControladorWifi for Chip {
             }
         }
         Ok(())
+    }
+
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if !radar::hay_region(self.region.as_ref()) {
+            return Err(Fallo::no_soportado("buscar radares sin saber la región"));
+        }
+        self.detener_busqueda(true);
+        let n = self.sintonizar(canal, radar::CAMBIO_RADAR)?;
+        self.empezar_a_vigilar(n, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
     }
 
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
@@ -654,7 +693,10 @@ impl ControladorWifi for Chip {
                     return Err(Fallo::nuevo(Causa::Lleno, "la tabla de estaciones del chip está llena"));
                 };
                 self.actualizar_fila(fila);
+                self.eventos.push(junta::inicial(e.id, JUNTA));
+                self.avisarse();
                 self.pares.push(Par {
+                    junta: 0,
                     fila,
                     datos: e.clone(),
                     estado,
@@ -748,6 +790,12 @@ impl ControladorWifi for Chip {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
         let p = self
             .pares
@@ -777,10 +825,15 @@ impl ControladorWifi for Chip {
         Ok(respuesta)
     }
 
-    fn ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: su firmware no sabe dormirlo como estación.
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
         self.listo()?;
-        self.vif(interfaz)?;
-        if a.activo { Err(Fallo::no_soportado("el ahorro de energía en estos chips de punto de acceso")) } else { Ok(()) }
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).and_then(Option::as_ref).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        Ok(())
     }
 
     fn medidas(&mut self, estacion: u16) -> Option<MedidasEstacion> {

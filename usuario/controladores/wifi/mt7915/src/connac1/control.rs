@@ -6,11 +6,13 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Intento,
     Acceso, AccionBa, Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx,
-    Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, UsoClave, cambio,
+    Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, UsoClave, cambio, descarga,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::trama;
@@ -20,6 +22,10 @@ use super::mac::{self, COLA_BALIZA, COLA_GESTION};
 use super::ordenes::{self, id};
 use super::tarjeta::DatosEnvio;
 use crate::ordenes as comunes;
+use crate::radar::{self, Vigilante};
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 7935;
 
 /// El mapa del TIM y la cabecera de la baliza caben en la orden.
 const BALIZA_MAXIMA: usize = 512;
@@ -31,6 +37,8 @@ fn ausente_de_interfaz(id: u8) -> Fallo {
 /// El código del chip para cada cifrado.
 fn cifrado_chip(c: Cifrado) -> Option<u8> {
     match c {
+        Cifrado::Wep40 => Some(1),
+        Cifrado::Wep104 => Some(5),
         Cifrado::Tkip => Some(2),
         Cifrado::Ccmp128 => Some(4),
         Cifrado::Ccmp256 => Some(10),
@@ -91,6 +99,26 @@ impl Chip {
     }
 
     /// La baliza del punto de acceso, con su TIM, al firmware.
+    /// Deja en la fila del par `n` la cadena pedida. `false`: el par aún no está
+    /// en la tabla.
+    fn encadenar(&mut self, n: usize, banda: Banda, basicas: u16, intentos: &[Intento]) -> Result<bool, Fallo> {
+        let Some(p) = self.pares.get(n).filter(|p| p.puesta) else { return Ok(false) };
+        let (fila, antes) = (p.fila, p.cadena);
+        let mut cadena = [(0u16, 0u8); 4];
+        for (i, puesto) in cadena.iter_mut().enumerate() {
+            // Faltando, se repite la última.
+            let cual = intentos.get(i).or_else(|| intentos.last());
+            *puesto = mac::tasa(banda, basicas, cual.map(|c| &c.tasa)).en_tabla();
+        }
+        if antes != Some(cadena) {
+            self.poner_tasas(fila, &cadena)?;
+            if let Some(p) = self.pares.get_mut(n) {
+                p.cadena = Some(cadena);
+            }
+        }
+        Ok(true)
+    }
+
     fn mandar_baliza(&mut self, indice: usize) -> Result<(), Fallo> {
         let banda = self.canal_de(indice).map(|c| c.banda).unwrap_or(Banda::G2);
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
@@ -154,13 +182,20 @@ impl Chip {
         // Con la clave de grupo, o antes de estar en la tabla, va por la fila de
         // la interfaz.
         let de_grupo = matches!(envio.clave, Some((_, false)));
+        // Con WEP la clave «de grupo» también es la de las tramas para el punto.
         let fila = match par.and_then(|n| self.pares.get(n)) {
-            Some(p) if !de_grupo && p.puesta => p.fila,
+            Some(p) if (!de_grupo || v.wep) && p.puesta => p.fila,
             _ => self.fila_propia(indice),
         };
         let pedida = envio.tasas.first();
         let tasa = mac::tasa(banda, basicas, pedida.map(|i| &i.tasa));
         let veces = if pedida.is_some() { mac::veces(envio.tasas) } else { 15 };
+        // Con varias tasas, los datos a una estación bajan por la tabla de su
+        // fila; lo demás sale a una tasa fija.
+        let en_tabla = match par.filter(|_| !gestion && !de_grupo && envio.tasas.len() > 1) {
+            Some(n) => self.encadenar(n, banda, basicas, envio.tasas).map_err(|_| ErrorTx::Ausente)?,
+            None => false,
+        };
         let marca = self.marcar(envio.marca, envio.estacion);
         let conexion = mac::Envio {
             wcid: fila,
@@ -171,7 +206,8 @@ impl Chip {
             bip: false,
             sin_acuse: envio.sin_acuse,
             agregable: envio.agregable,
-            tasa: Some((&tasa, veces)),
+            tasa: (!en_tabla).then_some((&tasa, veces)),
+            cadena: if en_tabla { veces } else { 0 },
             rts: pedida.is_some_and(|i| i.rts),
             ldpc: false,
             marca,
@@ -193,7 +229,7 @@ impl Chip {
 
 impl Comun for Chip {
     fn describir(&self) -> String {
-        format!("{} (PCIe)", self.nombre())
+        format!("{} ({})", self.nombre(), self.t.bus())
     }
 
     fn diario(&self) -> Vec<String> {
@@ -312,7 +348,7 @@ impl ControladorWifi for Chip {
             enlace.bssid = i.mac;
         }
         self.vifs[indice] =
-            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, tim: [0; 251] });
+            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, tim: [0; 251], wep: false });
         self.aplicar_filtro();
         self.avisarse();
         Ok(())
@@ -403,6 +439,22 @@ impl ControladorWifi for Chip {
         Ok(())
     }
 
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if !radar::hay_region(self.region.as_ref()) {
+            return Err(Fallo::no_soportado("buscar radares sin saber la región"));
+        }
+        if self.capacidades().descarga & descarga::RADAR == 0 {
+            return Err(Fallo::no_soportado("buscar radares con este chip"));
+        }
+        self.detener_busqueda(true);
+        self.sintonizar(canal, radar::CAMBIO_RADAR)?;
+        self.empezar_a_vigilar(0, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
+    }
+
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
         self.listo()?;
         if !self.encendida {
@@ -463,7 +515,10 @@ impl ControladorWifi for Chip {
                     return Err(Fallo::nuevo(Causa::Lleno, "la tabla de estaciones del chip está llena"));
                 };
                 self.actualizar_fila(fila);
+                self.eventos.push(junta::inicial(e.id, JUNTA));
+                self.avisarse();
                 self.pares.push(Par {
+                    junta: 0,
                     fila,
                     datos: e.clone(),
                     estado,
@@ -474,6 +529,7 @@ impl ControladorWifi for Chip {
                     ultima: ahora(),
                     fallidas: 0,
                     reintentos: 0,
+                    cadena: None,
                     secuencia: [0; 8],
                 });
                 self.pares.len() - 1
@@ -482,6 +538,8 @@ impl ControladorWifi for Chip {
         let Some(p) = self.pares.get_mut(n) else { return Ok(()) };
         p.datos = e.clone();
         p.estado = estado;
+        // El registro puede haber reescrito la fila: las tasas se ponen de nuevo.
+        p.cadena = None;
         let r = self.mandar_estacion(n);
         if estado == EstadoEstacion::Autorizada && !punto && self.permanencia.is_some_and(|(i, _)| i == e.interfaz) {
             self.dejar_de_permanecer();
@@ -503,6 +561,12 @@ impl ControladorWifi for Chip {
         };
         let n = self.vif(c.interfaz)?;
         let punto = self.vifs[n].as_ref().is_some_and(|v| v.modo == Modo::PuntoAcceso);
+        let wep = matches!(c.cifrado, Cifrado::Wep40 | Cifrado::Wep104);
+        // Cada fila guarda una clave: las WEP que no son la de envío las hace el
+        // servicio.
+        if wep && !c.para_enviar {
+            return Err(Fallo::no_soportado("una clave WEP que no es la de envío"));
+        }
         let fila = match c.estacion {
             Some(e) => {
                 self.pares
@@ -520,7 +584,16 @@ impl ControladorWifi for Chip {
         if c.cifrado == Cifrado::Tkip && punto {
             material[16..32].rotate_left(8);
         }
-        let r = self.clave_en_fila(fila, Some((codigo, c.indice, &material)));
+        let mut r = self.clave_en_fila(fila, Some((codigo, c.indice, &material)));
+        if wep && !punto {
+            let filas: Vec<u16> = self.pares.iter().filter(|p| p.datos.interfaz == c.interfaz && p.puesta).map(|p| p.fila).collect();
+            for f in filas {
+                r = r.and(self.clave_en_fila(f, Some((codigo, c.indice, &material))));
+            }
+        }
+        if let Some(v) = self.vifs[n].as_mut() {
+            v.wep = wep && !punto;
+        }
         material.fill(0);
         r.map_err(|f| f.en("instalar la clave"))?;
         Ok(UsoClave::default())
@@ -536,11 +609,23 @@ impl ControladorWifi for Chip {
             },
             None => self.fila_propia(n),
         };
+        if estacion.is_none() && self.vifs[n].as_mut().is_some_and(|v| core::mem::take(&mut v.wep)) {
+            let filas: Vec<u16> = self.pares.iter().filter(|p| p.datos.interfaz == interfaz && p.puesta).map(|p| p.fila).collect();
+            for f in filas {
+                self.clave_en_fila(f, None)?;
+            }
+        }
         self.clave_en_fila(fila, None)
     }
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
         let p = self
             .pares
@@ -566,7 +651,7 @@ impl ControladorWifi for Chip {
             AccionBa::DejarDeEnviar => (nada(true), 0),
         };
         let tabla = ordenes::agregacion_tabla(fila, mac_par, &a);
-        let r = if self.t.mapa.es_7663 {
+        let r = if self.t.mapa().es_7663 {
             self.ext(chip::ESTACION, &ordenes::agregacion_estacion(&propia, fila, &a, Some(&tabla)))
         } else {
             let registro = ordenes::agregacion_estacion(&propia, fila, &a, None);
@@ -581,10 +666,16 @@ impl ControladorWifi for Chip {
         Ok(respuesta)
     }
 
-    fn ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: el firmware que se carga no trae el ahorro (el de descarga,
+    /// `mt7663_n9_v3.bin`, sí, y habla otras órdenes).
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
         self.listo()?;
-        self.vif(interfaz)?;
-        if a.activo { Err(Fallo::no_soportado("el ahorro de energía en los MT7615 y MT7663")) } else { Ok(()) }
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).and_then(Option::as_ref).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        Ok(())
     }
 
     fn medidas(&mut self, estacion: u16) -> Option<MedidasEstacion> {

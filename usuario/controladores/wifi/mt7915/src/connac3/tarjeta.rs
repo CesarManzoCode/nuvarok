@@ -23,8 +23,10 @@ use super::regs::{self, Variante};
 
 /// Envíos que el firmware puede tener en su poder a la vez.
 const FICHAS: usize = 512;
-/// Lo que se reserva para la trama de cada uno.
-const TAM_FICHA: usize = 2560;
+/// Lo que se reserva para la trama de cada uno: un A-MSDU de 7935 bytes.
+const TAM_FICHA: usize = 8192;
+/// Fichas por bloque contiguo de memoria (512 KiB cada bloque).
+const POR_BLOQUE: usize = 64;
 /// El descriptor del chip y la lista de trozos para el firmware.
 const TXWI: usize = 32 + 44;
 /// La otra forma de la lista, para las peticiones de agregación.
@@ -91,7 +93,7 @@ pub struct Tarjeta {
     /// Las órdenes van al procesador de datos (desde que arranca).
     pub por_wa: bool,
     /// Las tramas en poder del firmware.
-    cuerpos: Coherente,
+    cuerpos: Vec<Coherente>,
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
@@ -126,7 +128,7 @@ impl Tarjeta {
             let tam = if cola == 0 { 4096 } else { 2048 };
             anillos.push(Recepciones::nuevo(&dma, n, tam, regs::WFDMA0 + regs::ANILLOS_RX + cola * 0x10)?);
         }
-        let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
+        let cuerpos = (0..FICHAS / POR_BLOQUE).map(|_| dma.coherente(POR_BLOQUE * TAM_FICHA)).collect::<Result<Vec<_>, _>>()?;
         Ok(Tarjeta {
             pcie,
             vectores,
@@ -380,9 +382,10 @@ impl Tarjeta {
             return Err(ErrorTx::ColaLlena);
         };
         self.ocupada[usize::from(ficha) % FICHAS] = true;
-        let o = usize::from(ficha) * TAM_FICHA;
-        self.cuerpos.copiar_a(o, s.trama);
-        let trama_en_bus = self.cuerpos.bus_en(o);
+        let o = usize::from(ficha) % POR_BLOQUE * TAM_FICHA;
+        let Some(cuerpos) = self.cuerpos.get(usize::from(ficha) / POR_BLOQUE) else { return Err(ErrorTx::Medida) };
+        cuerpos.copiar_a(o, s.trama);
+        let trama_en_bus = cuerpos.bus_en(o);
 
         // El descriptor (8 palabras), la lista de trozos y la vista.
         let mut d = [0u8; TXWI + VISTA];

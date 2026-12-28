@@ -4,7 +4,8 @@
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{Ancho, Banda, Canal, Edca, EnlaceEstacion};
-use mediatek_wifi::bytes::Escritor;
+use mediatek_wifi::aire;
+use mediatek_wifi::bytes::{Escritor, le16};
 
 /// Identificadores de las órdenes extendidas.
 pub mod id {
@@ -22,6 +23,8 @@ pub mod id {
     pub const TRADUCCION_RX: u8 = 0x47;
     pub const RUTA_RX: u8 = 0x4e;
     pub const EFUSE_LIBRE: u8 = 0x4f;
+    pub const POTENCIA: u8 = 0x58;
+    pub const TERMICO: u8 = 0x23;
 }
 
 /// Tipos de conexión: rol y red de infraestructura.
@@ -57,11 +60,13 @@ pub(crate) fn numero_de_centro(banda: Banda, mhz: u16) -> u8 {
     (mhz.saturating_sub(base) / 5) as u8
 }
 
-/// Los bits de modo de la banda: a, b, g, n, ac.
-pub fn modos(banda: Banda, ht: bool, vht: bool) -> u8 {
+/// Los bits de modo de la banda: a, b, g, n, ac, ax en 2,4 y ax en las demás.
+pub fn modos(banda: Banda, ht: bool, vht: bool, he: bool) -> u8 {
     match banda {
-        Banda::G2 => 1 << 1 | 1 << 2 | u8::from(ht) << 3,
-        Banda::G5 | Banda::G6 => 1 | u8::from(ht) << 4 | u8::from(vht) << 5,
+        Banda::G2 => 1 << 1 | 1 << 2 | u8::from(ht) << 3 | u8::from(he) << 6,
+        Banda::G5 => 1 | u8::from(ht) << 4 | u8::from(vht) << 5 | u8::from(he) << 7,
+        // En 6 GHz no se anuncian HT ni VHT, pero el chip los quiere puestos.
+        Banda::G6 => 1 | 1 << 4 | 1 << 5 | 1 << 7,
     }
 }
 
@@ -93,8 +98,14 @@ pub struct Bss {
     pub cifrado: u8,
     pub canal: Canal,
     pub flujos: u8,
+    /// Flujos en 160 MHz; 0 si no llega.
+    pub flujos160: u8,
     pub ht: bool,
     pub vht: bool,
+    pub he: bool,
+    /// El color de la red (0 apagado) y el umbral de RTS en HE.
+    pub color: u8,
+    pub rts_he: u16,
 }
 
 /// Cabecera de una orden de BSS o de estación y sus registros.
@@ -133,13 +144,15 @@ pub fn bss(b: &Bss) -> Vec<u8> {
     r.tlv(1, |e| {
         e.le32(RED_INFRA).u8(u8::from(b.activo)).u8(0).le16(b.intervalo).bytes(&b.bssid);
         e.u8(b.indice % 4).u8(b.dtim).u8(b.fila as u8).u8(b.cifrado);
-        e.u8(modos(banda, b.ht, b.vht)).u8(0).u8(0).u8((b.fila >> 8) as u8).ceros(2);
+        e.u8(modos(banda, b.ht, b.vht, b.he)).u8(0).u8(0).u8((b.fila >> 8) as u8).ceros(2);
     });
     if b.activo {
         let centro = numero_de_centro(banda, b.canal.centro);
         let segundo = if b.canal.centro2 != 0 { numero_de_centro(banda, b.canal.centro2) } else { 0 };
+        // Sin HE, o como punto de acceso, el chip no contesta disparos HE.
+        let sin_disparos = !b.he || b.punto;
         r.tlv(2, |e| {
-            e.u8(b.canal.numero()).u8(centro).u8(segundo).u8(ancho_mcu(b.canal.ancho)).ceros(4);
+            e.u8(b.canal.numero()).u8(centro).u8(segundo).u8(ancho_mcu(b.canal.ancho)).u8(0).u8(u8::from(sin_disparos)).ceros(2);
         });
         // Tasas de difusión: preámbulo corto en 2,4; OFDM de 6 en las demás.
         r.tlv(8, |e| {
@@ -161,6 +174,18 @@ pub fn bss(b: &Bss) -> Vec<u8> {
         r.tlv(11, |e| {
             e.le32(0xffff).le32(0xff7f_ffff).le16(2).u8(1).u8(0);
         });
+        if b.he {
+            r.tlv(12, |e| {
+                e.u8(u8::from(b.color == 0)).u8(b.color).ceros(2);
+            });
+            // Extensión de paquete 4 (16 µs) y el umbral de RTS en unidades de
+            // 32 µs; después, el mapa de MCS para 80, 160 y 80+80 MHz.
+            r.tlv(13, |e| {
+                let rts = if b.rts_he == 0 { 1023 } else { b.rts_he };
+                let mapa160 = if b.flujos160 == 0 { 0 } else { aire::mapa_he(b.flujos160) };
+                e.u8(4).u8(0).le16(rts).le16(aire::mapa_he(b.flujos)).le16(mapa160).le16(0).ceros(6);
+            });
+        }
     }
     r.fin()
 }
@@ -231,19 +256,24 @@ fn tabla(r: &mut Registros, p: &Propia, fila: u16, otra: Option<&Otra>) {
     if let Some(o) = otra {
         let ht = o.enlace.ht;
         let vht = o.enlace.vht;
+        // En 6 GHz no hay HT ni VHT: sus largos vienen en la capacidad HE.
+        let seis = o.enlace.he_6ghz.filter(|_| p.banda == Banda::G6);
         let mut factor = ht.map(|h| h[2] & 3).unwrap_or(0);
         if let Some(v) = vht {
             factor = factor.max((u32::from_le_bytes([v[0], v[1], v[2], v[3]]) >> 23 & 7) as u8);
         }
-        if let Some(h) = ht {
-            let ldpc = u8::from(h[0] & 1 != 0);
+        if let Some(c) = seis {
+            factor = (c >> 3 & 7) as u8;
+        }
+        let de_ht = ht.map(|h| (u8::from(h[0] & 1 != 0), h[2] >> 2 & 7)).or(seis.map(|c| (0, (c & 7) as u8)));
+        if let Some((ldpc, densidad)) = de_ht {
             t.tlv(2, |e| {
-                e.u8(1).u8(ldpc).u8(factor).u8(h[2] >> 2 & 7).ceros(4);
+                e.u8(1).u8(ldpc).u8(factor).u8(densidad).ceros(4);
             });
             n += 1;
         }
-        if let Some(v) = vht {
-            let ldpc = u8::from(v[0] & 1 << 4 != 0);
+        if vht.is_some() || seis.is_some() {
+            let ldpc = u8::from(vht.is_some_and(|v| v[0] & 1 << 4 != 0));
             t.tlv(3, |e| {
                 e.u8(ldpc).u8(0).u8(1).u8(0).ceros(4);
             });
@@ -299,7 +329,76 @@ pub fn estacion(p: &Propia, fila: u16, otra: Option<&Otra>, estado: u8, nueva: b
     if nueva || estado != DESCONECTADA {
         tabla(&mut r, p, fila, otra);
     }
+    if let Some(o) = otra
+        && estado != DESCONECTADA
+        && let Some(h) = o.enlace.he.as_deref().filter(|h| h.len() >= LARGO_DE_HE)
+    {
+        let en_160 = matches!(o.enlace.ancho, Ancho::M160 | Ancho::M80Mas80);
+        r.tlv(14, |e| {
+            he_de_estacion(e, h, en_160);
+        });
+        let vht_mu = o.enlace.vht.is_some_and(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) & 0x0008_0000 != 0);
+        r.tlv(18, |e| {
+            muru(e, h, vht_mu);
+        });
+    }
     r.fin()
+}
+
+/// El mínimo de un `HE Capabilities`: MAC (6), PHY (11) y los mapas de 80 MHz.
+const LARGO_DE_HE: usize = 21;
+
+/// El registro HE de una estación, sacado de su `HE Capabilities`.
+fn he_de_estacion(e: &mut Escritor, h: &[u8], en_160: bool) {
+    let mac = |i: usize| h.get(i).copied().unwrap_or(0);
+    let fis = |i: usize| h.get(6 + i).copied().unwrap_or(0);
+    // (byte, bit) de la capacidad y el bit del registro.
+    let marcas: [(u8, u8, u32); 21] = [
+        (mac(0), 0x01, 0),
+        (mac(4), 0x04, 1),
+        (mac(2), 0x08, 2),
+        (mac(3), 0x02, 3),
+        (mac(4), 0x40, 4),
+        (fis(1), 0x20, 6),
+        (fis(6), 0x10, 7),
+        (fis(6), 0x20, 8),
+        (fis(2), 0x04, 9),
+        (fis(2), 0x08, 10),
+        (fis(7), 0x40, 11),
+        (fis(7), 0x80, 12),
+        (fis(1), 0x40, 13),
+        (fis(7), 0x04, 14),
+        (fis(8), 0x10, 15),
+        (fis(8), 0x01, 16),
+        (fis(2), 0x02, 17),
+        (fis(0), 0x60, 18),
+        (fis(9), 0x04, 19),
+        (fis(9), 0x08, 20),
+        (0, 0, 31),
+    ];
+    let capacidad = marcas.iter().filter(|(v, m, _)| v & m != 0).fold(0u32, |c, (_, _, bit)| c | 1 << bit);
+    e.le32(capacidad);
+    // Relleno de los disparos, largo de A-MPDU, anchos, clase y preámbulo
+    // perforado.
+    e.u8((mac(1) & 0x0c) >> 2).u8((mac(3) & 0x18) >> 3).u8(fis(0) >> 1).u8((fis(1) & 0x10) >> 4);
+    // DCM al enviar y al recibir, RU máxima, preámbulo y extensión de paquete.
+    e.u8(fis(3) & 0x03).u8((fis(3) & 0x04) >> 2).u8((fis(3) & 0x18) >> 3).u8((fis(3) & 0x20) >> 5);
+    e.u8((fis(8) & 0xc0) >> 6).u8(fis(1) & 0x0f).u8(2).u8(0);
+    let mapa = |o: usize| le16(h, o).unwrap_or(0);
+    let mas_80 = fis(0) & 0x10 != 0;
+    e.le16(mapa(17)).le16(if en_160 { mapa(21) } else { 0 }).le16(if en_160 && mas_80 { mapa(25) } else { 0 }).ceros(2);
+}
+
+/// Lo que puede el reparto en frecuencia y antenas con esa estación.
+fn muru(e: &mut Escritor, h: &[u8], vht_mu: bool) {
+    let mac = |i: usize| h.get(i).copied().unwrap_or(0);
+    let fis = |i: usize| h.get(6 + i).copied().unwrap_or(0);
+    // Solo reparto en frecuencia al enviar: no hay sondeo de haces.
+    e.u8(1).u8(0).u8(0).u8(0).ceros(4);
+    e.u8(fis(1) & 0x0f).u8((fis(8) & 0x02) >> 1).u8((fis(8) & 0x04) >> 2).u8((fis(8) & 0x08) >> 3).ceros(4);
+    e.u8((mac(1) & 0x0c) >> 2).u8((mac(2) & 0x40) >> 6).u8((mac(3) & 0x04) >> 2).u8(0).u8(0).u8((mac(3) & 0x80) >> 7).ceros(2);
+    e.u8(u8::from(vht_mu)).u8((fis(6) & 0x40) >> 6).ceros(2);
+    e.u8((fis(2) & 0x40) >> 6).u8((fis(2) & 0x80) >> 7).ceros(2);
 }
 
 /// El control de tasas del firmware para una estación.
@@ -362,8 +461,23 @@ pub fn tasas(p: &Propia, fila: u16, o: &Otra, canal: &Canal, flujos: u8) -> Vec<
             };
         }
     }
+    let he = l.he.as_deref().filter(|h| h.len() >= LARGO_DE_HE);
+    if he.is_some() {
+        modo |= 1 << 4;
+        capacidad |= 1 << 28;
+        if let Some(c) = l.he_6ghz.filter(|_| p.banda == Banda::G6) {
+            factor = (c >> 3 & 7) as u8;
+        }
+    }
     let ancho = ancho_mcu(l.ancho).min(ancho_mcu(canal.ancho)).min(3);
-    let fase = modos(p.banda, l.ht.is_some(), l.vht.is_some());
+    let fase = modos(p.banda, l.ht.is_some(), l.vht.is_some(), he.is_some());
+    // El control de tasas lee de aquí lo de HE.
+    if let Some(h) = he {
+        let en_160 = matches!(l.ancho, Ancho::M160 | Ancho::M80Mas80);
+        r.tlv(14, |e| {
+            he_de_estacion(e, h, en_160);
+        });
+    }
     r.tlv(1, |e| {
         e.u8(1).u8(1).u8(fase).u8(canal.numero()).u8(ancho).u8(0).u8(0).u8(0);
         e.bytes(&ht_mcs).u8(mmps).u8(0).u8(factor).u8(0).u8((cck.count_ones() + ofdm.count_ones()) as u8);
@@ -509,6 +623,41 @@ pub fn canal(c: &Canal, banda: u8, flujos: u8, antenas_rx: u8, motivo: u8) -> Ve
     let mut e = Escritor::nuevo();
     e.u8(c.numero()).u8(centro).u8(ancho_mcu(c.ancho)).u8(flujos).u8(antenas_rx).u8(motivo).u8(banda).u8(segundo);
     e.le16(0).u8(banda_de_radio).u8(0).le32(0).ceros(3).ceros(57);
+    e.fin()
+}
+
+/// Cuánto puede transmitir la radio en cada uno de los cuatro niveles de la
+/// protección térmica (en %).
+pub fn ciclo_termico(banda: u8, nivel: u8, porciento: u8) -> [u8; 4] {
+    [4, banda, nivel, porciento]
+}
+
+/// Quita la protección térmica de la radio (para volver a ponerla).
+pub fn sin_termico(banda: u8) -> [u8; 4] {
+    [3, banda, 1, 1]
+}
+
+/// La activa: recorta a los `GRADOS_DE_RECORTE` y vuelve a lo normal al bajar
+/// a los `GRADOS_DE_VUELTA`.
+pub fn termico(banda: u8) -> Vec<u8> {
+    const GRADOS_DE_RECORTE: u32 = 120;
+    const GRADOS_DE_VUELTA: u32 = 100;
+    let mut e = Escritor::nuevo();
+    // Recortar el tiempo de envío al pasar el umbral alto, medido 10 veces.
+    e.u8(2).u8(banda).u8(1).u8(1).le32(GRADOS_DE_RECORTE).le32(GRADOS_DE_VUELTA).le16(10).ceros(2);
+    e.fin()
+}
+
+/// Activa los límites de potencia por tasa de la radio `banda`.
+pub fn activar_limites(banda: u8) -> [u8; 4] {
+    [0, 1, banda, 0]
+}
+
+/// El límite de cada tasa de la radio, en medios dBm por cadena: CCK (4), OFDM
+/// (8), HT (8 y 9), VHT (4 anchos de 12) y HE (7 unidades de 12).
+pub fn limites_por_tasa(banda: u8, tope: i8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.u8(4).u8(0).u8(banda).bytes(&[tope as u8; 161]);
     e.fin()
 }
 

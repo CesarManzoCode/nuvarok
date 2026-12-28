@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::wifi::{
+use controlador::familias::wifi::{Interfaz, 
     Acceso, Baliza, Banda, Buscar, Canal, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
     EstadoEstacion, Evento, Mac, Modo, Novedades, Region, Reparto, Tasa, descarga, recibida, sabe,
 };
@@ -18,7 +18,7 @@ use mediatek_wifi::mcu::{Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, leer_eve
 use mediatek_wifi::registros::{esperar, hubo};
 use mediatek_wifi::{aire, bytes, trama};
 
-use crate::bus::Transporte;
+use crate::bus::{Transporte, es_siete};
 use crate::ordenes::{self, id};
 use crate::regs;
 
@@ -48,6 +48,7 @@ fn firmware_de(chip: u16) -> Option<(&'static str, &'static str)> {
         0x7922 => ("mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7922_1.bin"),
         0x7902 => ("mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7902_1.bin"),
         0x7925 => ("mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"),
+        0x7927 => ("mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin", "mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin"),
         _ => return None,
     })
 }
@@ -67,10 +68,22 @@ pub struct Vif {
     pub cifrado: u8,
     /// Los AID con tramas esperando, un bit por cada uno.
     pub tim: [u8; 251],
+    /// El número con que la conoce el chip como MAC propia.
+    pub omac: u8,
+    /// La radio del chip que la lleva: en el MT7927, 1 en 5 y 6 GHz.
+    pub radio: u8,
+    /// La dirección del MLD, si es un enlace de una conexión de varios, y su número.
+    pub mld: Option<Mac>,
+    pub enlace_id: u8,
+    /// La estación cifra con WEP: la clave va también en la fila del punto y por
+    /// ella salen las tramas para él.
+    pub wep: bool,
 }
 
 /// Otra estación puesta.
 pub struct Par {
+    /// La interfaz del chip (índice en `vifs`) por la que habla con ella.
+    pub bss: usize,
     pub fila: u16,
     pub datos: Estacion,
     pub estado: EstadoEstacion,
@@ -82,6 +95,8 @@ pub struct Par {
     pub fallidas: u64,
     /// La última secuencia enviada de cada TID.
     pub secuencia: [u16; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Fase {
@@ -120,16 +135,24 @@ pub struct Chip<T: Transporte> {
     firmware: Firmware,
     pub mac: Mac,
     pub flujos: u8,
-    g2: bool,
-    g5: bool,
-    g6: bool,
+    pub g2: bool,
+    pub g5: bool,
+    pub g6: bool,
     ancho160: bool,
     pub ldpc: bool,
     stbc: bool,
     pub region: Option<Region>,
+    /// Las tablas de potencia por país del firmware.
+    pub clc: Vec<Vec<u8>>,
     pub encendida: bool,
     pub suspendida: bool,
     pub vifs: [Option<Vif>; INTERFACES],
+    /// La interfaz de varios enlaces: sus `vifs` nacen con cada enlace.
+    pub varias: Option<Interfaz>,
+    /// Contextos ya ligados a enlaces que aún no tienen interfaz del chip.
+    pub esperan: Vec<(u8, u8)>,
+    /// El firmware sabe unirse por varios enlaces.
+    pub mlo: bool,
     pub pares: Vec<Par>,
     pub contextos: Vec<(u8, Canal)>,
     pub busqueda: Option<Busqueda>,
@@ -149,7 +172,7 @@ pub struct Chip<T: Transporte> {
 
 impl<T: Transporte> Chip<T> {
     pub fn nuevo(t: T, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip<T> {
-        let siete = t.chip().0 == 0x7925;
+        let siete = es_siete(t.chip().0);
         Chip {
             t,
             siete,
@@ -166,9 +189,13 @@ impl<T: Transporte> Chip<T> {
             ldpc: false,
             stbc: false,
             region: None,
+            clc: Vec::new(),
             encendida: false,
             suspendida: false,
             vifs: [None, None, None, None],
+            varias: None,
+            esperan: Vec::new(),
+            mlo: false,
             pares: Vec::new(),
             contextos: Vec::new(),
             busqueda: None,
@@ -209,7 +236,7 @@ impl<T: Transporte> Chip<T> {
         let (chip, rev) = self.t.chip();
         let trozo = self.t.trozo();
         let Some((parche, ram)) = firmware_de(chip) else {
-            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922 ni MT7925)", chip)));
+            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922, MT7925 ni MT7927)", chip)));
         };
         self.t.preparar().map_err(|f| f.en("preparar el chip"))?;
         self.mcu.reiniciar();
@@ -224,6 +251,7 @@ impl<T: Transporte> Chip<T> {
         esperar(&mut self.t, "que el firmware arranque", 1_500_000, regs::CONN_ON_MISC, regs::MISC_FW_N9_RDY, regs::MISC_FW_N9_RDY)?;
         self.t.firmware_listo();
         self.preguntar_capacidades().map_err(|f| f.en("pedir las capacidades al firmware"))?;
+        self.cargar_clc(&imagen).map_err(|f| f.en("leer las tablas del país"))?;
         // La calibración sale de la memoria del chip.
         if self.siete {
             self.w7_efuse()
@@ -232,6 +260,9 @@ impl<T: Transporte> Chip<T> {
         }
         .map_err(|f| f.en("cargar la calibración del chip"))?;
         if self.siete { self.w7_iniciar_mac(FILA_RESERVADA + 1)? } else { self.iniciar_mac()? }
+        if chip == 0x7927 {
+            self.w7_dos_radios().map_err(|f| f.en("repartir las dos radios"))?;
+        }
         Ok(())
     }
 
@@ -255,6 +286,8 @@ impl<T: Transporte> Chip<T> {
                 self.g5 = dato[10] & 2 != 0;
             }
             0x18 => self.g6 = dato.first().is_some_and(|v| *v != 0),
+            // Capacidades del chip (MT7925): el bit 8 es el multienlace.
+            0x20 if self.siete && dato.len() >= 8 => self.mlo = bytes::le32(dato, 0).is_some_and(|v| v & 1 << 8 != 0),
             _ => {}
         }
     }
@@ -287,7 +320,7 @@ impl<T: Transporte> Chip<T> {
         if self.mac == [0; 6] || trama::es_grupo(&self.mac) {
             return Err(Fallo::protocolo("el firmware no dio una dirección MAC válida"));
         }
-        self.ancho160 = matches!(self.t.chip().0, 0x7922 | 0x7925);
+        self.ancho160 = matches!(self.t.chip().0, 0x7922 | 0x7925 | 0x7927);
         Ok(())
     }
 
@@ -340,12 +373,17 @@ impl<T: Transporte> Chip<T> {
         }
     }
 
+    /// La regla del país entera: sus tablas, sus canales y el tope de cada
+    /// tasa.
     pub fn mandar_canales(&mut self) -> Result<(), Fallo> {
-        if self.siete {
-            return self.w7_canales();
-        }
         let (pais, lista) = self.regla_de_canales();
-        self.ce(id::CE_CANALES, &ordenes::canales_permitidos(pais, &lista))
+        self.mandar_clc(pais)?;
+        if self.siete {
+            self.w7_canales()?;
+        } else {
+            self.ce(id::CE_CANALES, &ordenes::canales_permitidos(pais, &lista))?;
+        }
+        self.mandar_potencias(pais)
     }
 
     pub fn encender_radio(&mut self) -> Result<(), Fallo> {
@@ -368,6 +406,8 @@ impl<T: Transporte> Chip<T> {
     /// Olvida todo lo puesto en el firmware (tras reiniciarlo).
     pub fn olvidar(&mut self) {
         self.vifs = [None, None, None, None];
+        self.varias = None;
+        self.esperan.clear();
         self.pares.clear();
         self.contextos.clear();
         self.busqueda = None;
@@ -394,7 +434,7 @@ impl<T: Transporte> Chip<T> {
             vht,
             he: Some(aire::He { banda, flujos, ancho160 }.armar()),
             he_6ghz: (banda == Banda::G6).then(aire::he_6ghz),
-            eht: None,
+            eht: self.siete.then(|| aire::Eht { banda, flujos, ancho160, ancho320: self.t.chip().0 == 0x7927 }.armar()),
         }
     }
 
@@ -408,9 +448,19 @@ impl<T: Transporte> Chip<T> {
         Capacidades {
             reparto: Reparto::Equipo,
             descarga: descarga::BUSQUEDA | descarga::TASA | descarga::AHORRO,
-            sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
+            sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | if self.mlo { sabe::MULTIENLACE } else { 0 },
+            // Dos enlaces, sin EMLSR (pediría tramas de cambio de modo).
+            enlaces: if self.mlo { 2 } else { 1 },
             bandas,
-            cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
+            cifrados: alloc::vec![
+                Cifrado::Wep40,
+                Cifrado::Wep104,
+                Cifrado::Tkip,
+                Cifrado::Ccmp128,
+                Cifrado::Ccmp256,
+                Cifrado::Gcmp128,
+                Cifrado::Gcmp256,
+            ],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,
@@ -576,10 +626,16 @@ impl<T: Transporte> Chip<T> {
         }
         let destino = trama::Cabecera::de(&r.trama.datos).map(|c| (c.direccion1(), c.direccion2()));
         // La fila de la tabla dice de quién es; si no, la dirección.
-        let par = self.pares.iter_mut().find(|x| x.fila == r.wcid || destino.is_some_and(|(_, de)| de == x.datos.mac));
+        let par = self.pares.iter_mut().find(|x| {
+            x.fila == r.wcid || destino.is_some_and(|(_, de)| de == x.datos.mac || x.datos.enlaces.first().is_some_and(|e| e.mac == de))
+        });
         if let Some(x) = par {
             r.trama.estacion = Some(x.datos.id);
             r.trama.interfaz = Some(x.datos.interfaz);
+            // Con varios enlaces, de cuál llegó (por él se eligen las claves de grupo).
+            if x.datos.multienlace {
+                r.trama.enlace = x.datos.enlaces.first().map(|e| e.enlace);
+            }
             x.ultima = ahora();
             if r.trama.senal != 0 {
                 // Promedio móvil: la nueva pesa un octavo.
@@ -589,7 +645,7 @@ impl<T: Transporte> Chip<T> {
                 x.tasa_rx = r.trama.tasa;
             }
         } else if let Some((a, _)) = destino {
-            r.trama.interfaz = self.vifs.iter().flatten().find(|v| v.mac == a).map(|v| v.id);
+            r.trama.interfaz = self.vifs.iter().flatten().find(|v| v.mac == a || v.mld == Some(a)).map(|v| v.id);
         }
         if monitor.is_some() {
             r.trama.interfaz = monitor;

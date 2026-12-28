@@ -15,13 +15,17 @@ use mediatek_wifi::mcu::Mensajero;
 use mediatek_wifi::pcie::Pcie;
 use mediatek_wifi::registros::{Bus, esperar};
 
-use crate::bus::{Llegada, Transporte};
+use crate::bus::{Llegada, Transporte, es_siete};
 use crate::regs;
 
 /// Envíos que el firmware puede tener en su poder a la vez.
 const FICHAS: usize = 256;
-/// Lo que se reserva para la trama de cada uno.
-const TAM_FICHA: usize = 2560;
+/// Lo que se reserva para la trama de cada uno: un A-MSDU de 7935 bytes.
+const TAM_FICHA: usize = 8192;
+/// Fichas por bloque contiguo de memoria (512 KiB cada bloque).
+const POR_BLOQUE: usize = 64;
+/// Lo más que cabe en un trozo de la lista del hardware, múltiplo de cuatro.
+const TROZO_MAXIMO: usize = 4092;
 /// El identificador de envío va marcado como válido; y el último trozo también.
 const FICHA_VALIDA: u16 = 1 << 15;
 const ULTIMO_TROZO: u16 = 1 << 15;
@@ -166,8 +170,10 @@ fn traducir_7925(r: &Registros, direccion: u32) -> Option<usize> {
 
 pub struct Tarjeta {
     pcie: Pcie,
-    /// Es un MT7925.
+    /// Es un MT7925 o un MT7927.
     siete: bool,
+    /// Es un MT7927: otros anillos de recepción y otro reinicio.
+    veintisiete: bool,
     vectores: Vectores,
     chip: (u16, u8),
     datos: Envios,
@@ -178,7 +184,7 @@ pub struct Tarjeta {
     rx_mcu_2: Option<Recepciones>,
     rx_datos: Recepciones,
     /// Las tramas en poder del firmware.
-    cuerpos: Coherente,
+    cuerpos: Vec<Coherente>,
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
@@ -190,7 +196,7 @@ pub struct Tarjeta {
 
 /// El anillo del MCU y la distribución de la precarga cambian con el chip.
 fn cola_de_ordenes(chip: u16) -> u32 {
-    if matches!(chip, 0x7902 | 0x7925) { 15 } else { 17 }
+    if matches!(chip, 0x7902 | 0x7925 | 0x7927) { 15 } else { 17 }
 }
 
 fn tomar_propiedad(pcie: &mut Pcie) -> Result<(), Fallo> {
@@ -207,9 +213,15 @@ fn tomar_propiedad(pcie: &mut Pcie) -> Result<(), Fallo> {
 }
 
 impl Tarjeta {
-    pub fn abrir(aparato: Aparato, avisos: &Avisos, siete: bool) -> Result<Tarjeta, Fallo> {
-        let (minimo, mapa): (usize, mediatek_wifi::pcie::Traductor) =
-            if siete { (0x16_0000, traducir_7925) } else { (0x10_0000, traducir) };
+    /// `siete`: identificador PCI de MT7925; `veintisiete`: de MT7927.
+    pub fn abrir(aparato: Aparato, avisos: &Avisos, siete: bool, veintisiete: bool) -> Result<Tarjeta, Fallo> {
+        let siete = siete || veintisiete;
+        let (minimo, mapa): (usize, mediatek_wifi::pcie::Traductor) = match (siete, veintisiete) {
+            // El reinicio del MT7927 usa registros más allá de 0x1f8000.
+            (_, true) => (0x20_0000, traducir_7925),
+            (true, false) => (0x16_0000, traducir_7925),
+            _ => (0x10_0000, traducir),
+        };
         let mut pcie = Pcie::abrir(aparato, minimo, mapa)?;
         tomar_propiedad(&mut pcie)?;
         let mut chip = pcie.leer(regs::HW_CHIPID) as u16;
@@ -219,8 +231,11 @@ impl Tarjeta {
         if chip == 0x7961 && pcie.leer(regs::HW_BOUND) & 1 << 7 != 0 {
             chip = 0x7920;
         }
+        if veintisiete {
+            chip = 0x7927;
+        }
         if siete {
-            if chip != 0x7925 {
+            if !es_siete(chip) {
                 return Err(Fallo::no_soportado(&alloc::format!("un MediaTek {:04x} con el identificador PCI del MT7925", chip)));
             }
             // Sin esto el chip no protege sus accesos al dormir.
@@ -234,13 +249,25 @@ impl Tarjeta {
         let ordenes = Envios::nuevo(&dma, 64, 2048, en(regs::TX_RING, cola_de_ordenes(chip)))?;
         let descarga = Envios::nuevo(&dma, 32, 4096, en(regs::TX_RING, 16))?;
         let solo_uno = matches!(chip, 0x7902 | 0x7925);
-        let rx_mcu = Recepciones::nuevo(&dma, if solo_uno { 512 } else { 64 }, 2048, en(regs::RX_RING, 0))?;
-        let rx_mcu_2 = if solo_uno { None } else { Some(Recepciones::nuevo(&dma, 256, 2048, en(regs::RX_RING, 4))?) };
-        let rx_datos = Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 2))?;
-        let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
+        // El MT7927: eventos en el anillo 6, datos en el 4 y más datos en el 7.
+        let (rx_mcu, rx_mcu_2, rx_datos) = if veintisiete {
+            (
+                Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 6))?,
+                Some(Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 7))?),
+                Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 4))?,
+            )
+        } else {
+            (
+                Recepciones::nuevo(&dma, if solo_uno { 512 } else { 64 }, 2048, en(regs::RX_RING, 0))?,
+                if solo_uno { None } else { Some(Recepciones::nuevo(&dma, 256, 2048, en(regs::RX_RING, 4))?) },
+                Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 2))?,
+            )
+        };
+        let cuerpos = (0..FICHAS / POR_BLOQUE).map(|_| dma.coherente(POR_BLOQUE * TAM_FICHA)).collect::<Result<Vec<_>, _>>()?;
         Ok(Tarjeta {
             pcie,
             siete,
+            veintisiete,
             vectores,
             chip: (chip, rev),
             datos,
@@ -259,7 +286,33 @@ impl Tarjeta {
         })
     }
 
+    /// El MT7927 reinicia la radio por su bloque de reinicios y espera a que su
+    /// ROM quede ociosa, mirando antes y después el semáforo de propiedad.
+    fn reiniciar_radio_7927(&mut self) -> Result<(), Fallo> {
+        let semaforo = |p: &mut Pcie, registro: u32| {
+            let antes = p.leer(regs::PCIE2AP_REMAP_WF_0_54);
+            p.escribir(regs::PCIE2AP_REMAP_WF_0_54, (antes & 0xffff_0000) | 0x1807);
+            espera::pausa_us(15);
+            let _ = p.leer(registro);
+            p.escribir(regs::PCIE2AP_REMAP_WF_0_54, antes);
+            espera::pausa_us(15);
+        };
+        let p = &mut self.pcie;
+        semaforo(p, regs::SEMA_OWN_STA);
+        p.poner(regs::CBINFRA_RGU_WF_RST, regs::CBINFRA_WF_SUBSYS);
+        espera::pausa_ms(2);
+        p.quitar(regs::CBINFRA_RGU_WF_RST, regs::CBINFRA_WF_SUBSYS);
+        espera::pausa_ms(8);
+        p.escribir(regs::CBINFRA_MCU_OWN_SET, 1);
+        esperar(p, "el reinicio del subsistema Wi-Fi", 200_000, regs::ROMCODE_INDEX, 0xffff, regs::MCU_OCIOSO)?;
+        semaforo(p, regs::SEMA_OWN_STA_REP);
+        Ok(())
+    }
+
     fn reiniciar_radio(&mut self) -> Result<(), Fallo> {
+        if self.veintisiete {
+            return self.reiniciar_radio_7927();
+        }
         let registro = if self.siete { regs::WFSYS_SW_RST_B_7925 } else { regs::WFSYS_SW_RST_B };
         let p = &mut self.pcie;
         p.quitar(registro, regs::WFSYS_RST_B);
@@ -285,11 +338,30 @@ impl Tarjeta {
         p.poner(regs::DMASHDL_SW_CONTROL, regs::DMASHDL_BYPASS);
         p.quitar(regs::RST, regs::RST_LOGICA | regs::RST_DMASHDL);
         p.poner(regs::RST, regs::RST_LOGICA | regs::RST_DMASHDL);
+        if self.veintisiete {
+            p.escribir(regs::RST_DTX_PTR, u32::MAX);
+            p.escribir(regs::RST_DRX_PTR, u32::MAX);
+        }
         Ok(())
     }
 
     /// Cuánto puede adelantar el chip de cada anillo, y dónde lo guarda.
     fn precarga(&mut self) {
+        if self.veintisiete {
+            let p = &mut self.pcie;
+            let v = p.leer(regs::PREFETCH_CTRL);
+            p.escribir(regs::PREFETCH_CTRL, v);
+            for (i, v) in [0x0066_0077u32, 0x1100, 0x0030_004f, 0x0054_2200].into_iter().enumerate() {
+                p.escribir(regs::PREFETCH_CFG0 + i as u32 * 4, v);
+            }
+            for (anillo, base, cuanto) in [(4u32, 0u32, 8u32), (6, 0x80, 8), (7, 0x100, 4)] {
+                p.escribir(regs::RX_EXT_CTRL + anillo * 4, base << 16 | cuanto);
+            }
+            for (anillo, base, cuanto) in [(16u32, 0x140u32, 4u32), (15, 0x180, 0x10), (0, 0x280, 4)] {
+                p.escribir(regs::TX_EXT_CTRL + anillo * 4, base << 16 | cuanto);
+            }
+            return;
+        }
         if self.siete {
             for (anillo, base) in [(0u32, 0u32), (1, 0x40), (2, 0x80), (3, 0xc0)] {
                 self.pcie.escribir(regs::RX_EXT_CTRL + anillo * 4, base << 16 | 4);
@@ -332,6 +404,9 @@ impl Tarjeta {
                 | regs::GLO_OMIT_RX_INFO_PFET2,
         );
         self.pcie.poner(regs::GLO_CFG, regs::GLO_TX_DMA_EN | regs::GLO_RX_DMA_EN);
+        if self.veintisiete {
+            self.pcie.cambiar(regs::GLO_CFG, regs::GLO_CSR_LBK_RX_Q_SEL_EN, regs::GLO_ADDR_EXT_EN | regs::GLO_FW_DWLD_BYPASS_DMASHDL);
+        }
         if self.siete {
             // Prioridades de los anillos.
             self.pcie.poner(regs::UWFDMA0_GLO_CFG_EXT1, 1 << 28);
@@ -346,7 +421,13 @@ impl Tarjeta {
 
     /// Las interrupciones que se atienden.
     fn causas(&self) -> u32 {
-        if self.siete { regs::INT_TODAS_7925 } else { regs::INT_TODAS }
+        if self.veintisiete {
+            regs::INT_TODAS_7927
+        } else if self.siete {
+            regs::INT_TODAS_7925
+        } else {
+            regs::INT_TODAS
+        }
     }
 
     fn clase(&self, p: &[u8]) -> Option<u32> {
@@ -520,7 +601,6 @@ impl Transporte for Tarjeta {
         if self.pcie.ausente() {
             return Err(ErrorTx::Ausente);
         }
-        // El largo del trozo va en 12 bits.
         if trama.len() > TAM_FICHA {
             return Err(ErrorTx::Medida);
         }
@@ -534,16 +614,27 @@ impl Transporte for Tarjeta {
             return Err(ErrorTx::ColaLlena);
         };
         self.ocupada[usize::from(ficha)] = true;
-        let o = usize::from(ficha) * TAM_FICHA;
-        self.cuerpos.copiar_a(o, trama);
+        let o = usize::from(ficha) % POR_BLOQUE * TAM_FICHA;
+        let Some(cuerpos) = self.cuerpos.get(usize::from(ficha) / POR_BLOQUE) else { return Err(ErrorTx::Medida) };
+        cuerpos.copiar_a(o, trama);
+        let bus = cuerpos.bus_en(o) as u32;
         // El descriptor (8 palabras) y la lista de trozos.
         let mut d = [0u8; 64];
         for (i, palabra) in txd.iter().take(8).enumerate() {
             d[i * 4..i * 4 + 4].copy_from_slice(&palabra.to_le_bytes());
         }
         d[32..34].copy_from_slice(&(ficha | FICHA_VALIDA).to_le_bytes());
-        d[40..44].copy_from_slice(&(self.cuerpos.bus_en(o) as u32).to_le_bytes());
-        d[44..46].copy_from_slice(&(trama.len() as u16 | ULTIMO_TROZO).to_le_bytes());
+        // El largo de cada trozo va en 12 bits: una trama larga va en dos.
+        let primero = trama.len().min(TROZO_MAXIMO);
+        let resto = trama.len() - primero;
+        d[40..44].copy_from_slice(&bus.to_le_bytes());
+        if resto == 0 {
+            d[44..46].copy_from_slice(&(primero as u16 | ULTIMO_TROZO).to_le_bytes());
+        } else {
+            d[44..46].copy_from_slice(&(primero as u16).to_le_bytes());
+            d[46..48].copy_from_slice(&(resto as u16 | ULTIMO_TROZO).to_le_bytes());
+            d[48..52].copy_from_slice(&(bus + primero as u32).to_le_bytes());
+        }
         self.datos.poner_datos(&d);
         self.datos.empujar(&mut self.pcie);
         Ok(())

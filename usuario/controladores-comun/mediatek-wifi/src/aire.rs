@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use controlador::familias::wifi::{Banda, CanalChip, limite, mhz_de};
+use controlador::familias::wifi::{Banda, Canal, CanalChip, Region, limite, mhz_de};
 
 use crate::bytes::Escritor;
 
@@ -27,6 +27,50 @@ pub fn canales(banda: Banda, potencia: i8) -> Vec<CanalChip> {
             limites: if mhz == 2484 { limite::SIN_40_ABAJO | limite::SIN_40_ARRIBA | limite::SIN_HE } else { 0 },
         })
         .collect()
+}
+
+/// El tope del país (dBm PIRE) de todo lo que ocupa el canal: el menor de sus
+/// trozos de 20 MHz. Sin región puesta, 20; si el primario no está en ella, 0.
+pub fn tope(region: Option<&Region>, canal: &Canal) -> i8 {
+    let Some(r) = region else { return 20 };
+    let Some(primario) = r.canales.iter().find(|c| c.mhz == canal.primario) else { return 0 };
+    let (bajo, alto) = canal.bordes();
+    let dentro = |m: u16| (m > bajo && m < alto) || (canal.centro2 != 0 && m.abs_diff(canal.centro2) < 40);
+    r.canales.iter().filter(|c| dentro(c.mhz)).map(|c| c.potencia_max).fold(primario.potencia_max, i8::min)
+}
+
+/// El tope del país (dBm) de un número de canal de las tablas de potencia, que
+/// además de los de 20 MHz lleva los centros de 40, 80, 160 y 320: el menor de
+/// los canales que ese centro cubre.
+pub fn tope_de_numero(region: Option<&Region>, banda: Banda, numero: u8) -> i8 {
+    let Some(r) = region else { return 20 };
+    // Cuántos números a cada lado abarca el centro.
+    let medio: u8 = match banda {
+        Banda::G2 => 0,
+        Banda::G5 => {
+            let desde = if numero < 100 { 36 } else if numero < 149 { 100 } else { 149 };
+            let d = numero.saturating_sub(desde);
+            if d % 8 == 2 { 2 } else if d % 16 == 6 { 6 } else if d % 32 == 14 { 14 } else { 0 }
+        }
+        Banda::G6 => match () {
+            _ if numero % 8 == 3 => 2,
+            _ if numero % 16 == 7 => 6,
+            _ if numero % 32 == 15 => 14,
+            _ if numero % 64 == 31 => 30,
+            _ => 0,
+        },
+    };
+    let desde = mhz_de(banda, numero.saturating_sub(medio).max(1));
+    let hasta = mhz_de(banda, numero.saturating_add(medio));
+    let (Some(desde), Some(hasta)) = (desde, hasta) else { return 0 };
+    r.canales.iter().filter(|c| c.mhz >= desde && c.mhz <= hasta).map(|c| c.potencia_max).min().unwrap_or(0)
+}
+
+/// Lo que puede sacar cada cadena, en medios dBm, para que entre todas no pasen
+/// de `tope`: 3 dB menos con dos, 4,5 con tres, 6 con cuatro, 7 con cinco.
+pub fn por_cadena(tope: i8, cadenas: u8) -> i8 {
+    let suman = [0i16, 6, 9, 12, 14][usize::from(cadenas.clamp(1, 5) - 1)];
+    (i16::from(tope) * 2 - suman).clamp(-64, 63) as i8
 }
 
 /// El elemento `HT Capabilities` (802.11-2020, 9.4.2.55).
@@ -110,6 +154,50 @@ impl Vht {
     }
 }
 
+/// El cuerpo de `EHT Capabilities`, sin conformado de haces ni umbrales PPE.
+pub struct Eht {
+    pub banda: Banda,
+    pub flujos: u8,
+    pub ancho160: bool,
+    pub ancho320: bool,
+}
+
+impl Eht {
+    pub fn armar(&self) -> Vec<u8> {
+        let ancho160 = self.ancho160 && self.banda != Banda::G2;
+        let ancho320 = self.ancho320 && self.banda == Banda::G6;
+        // MAC: acceso prioritario de emergencia y control del modo de operación.
+        let mac = [0x03, 0];
+        let mut phy = [0u8; 9];
+        // NDP con 4x EHT-LTF, y 320 MHz en 6 GHz.
+        phy[0] = 0x08 | if ancho320 { 0x02 } else { 0 };
+        // Relleno nominal de 16 us y EHT-LTF de más; hasta 5 EHT-LTF.
+        phy[5] = 0x20 | 0x40;
+        // MCS 15 en los anchos que se dan.
+        let anchos: u8 = match (self.banda, ancho160, ancho320) {
+            (_, _, true) => 0x0f,
+            (_, true, false) => 0x07,
+            (Banda::G2, ..) => 0x01,
+            _ => 0x03,
+        };
+        phy[6] = 0x04 | anchos << 3;
+        // Un byte por tramo de MCS (hasta 9, 11 y 13): flujos al recibir y al enviar.
+        let n = self.flujos.clamp(1, 8);
+        let tramos = [n | n << 4; 3];
+        let mut e = Vec::with_capacity(20);
+        e.extend_from_slice(&mac);
+        e.extend_from_slice(&phy);
+        e.extend_from_slice(&tramos);
+        if ancho160 {
+            e.extend_from_slice(&tramos);
+        }
+        if ancho320 {
+            e.extend_from_slice(&tramos);
+        }
+        e
+    }
+}
+
 /// El mapa de MCS 0 a 11 de HE para `flujos`.
 pub fn mapa_he(flujos: u8) -> u16 {
     (0..8u16).fold(0u16, |m, n| m | (if n < u16::from(flujos) { 2 } else { 3 }) << (2 * n))
@@ -143,6 +231,11 @@ pub struct He {
 
 impl He {
     pub fn armar(&self) -> Vec<u8> {
+        self.armar_con_160(self.flujos)
+    }
+
+    /// Con otros flujos en 160 MHz que en 80.
+    pub fn armar_con_160(&self, flujos160: u8) -> Vec<u8> {
         let mac: [u8; 6] = [0x01, 0x08, 0x00, 0x1a, 0x40, 0x00];
         let mut phy = [0u8; 11];
         phy[0] = if self.banda == Banda::G2 { 0x22 } else { 0x44 };
@@ -165,7 +258,8 @@ impl He {
         let mut e = Escritor::nuevo();
         e.bytes(&mac).bytes(&phy).le16(mapa).le16(mapa);
         if ancho160 {
-            e.le16(mapa).le16(mapa);
+            let mapa160 = mapa_he(flujos160);
+            e.le16(mapa160).le16(mapa160);
         }
         e.bytes(&ppe(self.flujos, self.banda));
         e.fin()

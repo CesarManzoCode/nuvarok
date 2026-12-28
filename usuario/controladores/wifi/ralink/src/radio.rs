@@ -20,6 +20,51 @@ const TOPE_5G: i8 = 0x2b;
 /// Lo que se anuncia que transmite el chip, en dBm.
 pub const POTENCIA_MAXIMA: i8 = 20;
 
+/// Los registros de potencia por tasa del RT3593: 0 a 9 y las extensiones 0 a
+/// 4, que llevan la tercera cadena.
+const REGISTROS_3593: [u32; 15] =
+    [0x1314, 0x1318, 0x131c, 0x1320, 0x1324, 0x1384, 0x1388, 0x13d4, 0x13d8, 0x13dc, 0x1390, 0x1394, 0x1398, 0x139c, 0x13a0];
+
+/// Dónde va cada valor de la EEPROM de un RT3593: (palabra, medio byte, destinos),
+/// y cada destino es (registro de la lista, medios bytes que lo llevan).
+type Destinos = (usize, u32, &'static [(usize, u8)]);
+const TASAS_3593: &[Destinos] = &[
+    // CCK 1 y 5,5; OFDM 6 y 12.
+    (0, 0, &[(0, 0x03), (10, 0x01)]),
+    (0, 1, &[(0, 0x0c), (10, 0x04)]),
+    (0, 2, &[(0, 0x30), (10, 0x10)]),
+    (0, 3, &[(0, 0xc0), (10, 0x40)]),
+    // OFDM 24, 48 y 54.
+    (1, 0, &[(1, 0x03), (11, 0x01)]),
+    (1, 1, &[(1, 0x0c), (11, 0x04)]),
+    (1, 2, &[(7, 0x07)]),
+    // MCS 0, 2, 4 y 6.
+    (2, 0, &[(1, 0x30), (11, 0x10)]),
+    (2, 1, &[(1, 0xc0), (11, 0x40)]),
+    (2, 2, &[(2, 0x03), (12, 0x01)]),
+    (2, 3, &[(2, 0x0c), (12, 0x04)]),
+    // MCS 7, 8, 10 y 12.
+    (3, 0, &[(7, 0x70)]),
+    (3, 1, &[(2, 0x30), (12, 0x10)]),
+    (3, 2, &[(2, 0xc0), (12, 0x40)]),
+    (3, 3, &[(3, 0x03), (13, 0x01)]),
+    // MCS 14, 15, 16 y 18.
+    (4, 0, &[(3, 0x0c), (13, 0x04)]),
+    (4, 1, &[(8, 0x07)]),
+    (4, 2, &[(5, 0x07)]),
+    (4, 3, &[(5, 0x70)]),
+    // MCS 20, 22 y 23.
+    (5, 0, &[(6, 0x07)]),
+    (5, 1, &[(6, 0x70)]),
+    (5, 2, &[(8, 0x70)]),
+    // STBC.
+    (6, 0, &[(3, 0x30), (13, 0x10)]),
+    (6, 1, &[(3, 0xc0), (13, 0x40)]),
+    (6, 2, &[(4, 0x03), (14, 0x01)]),
+    (6, 3, &[(4, 0x0c), (14, 0x04)]),
+    (7, 0, &[(9, 0x07)]),
+];
+
 /// Cómo está sintonizada la radio.
 #[derive(Clone, Copy)]
 pub struct Sintonia {
@@ -172,6 +217,88 @@ impl Chip {
     }
 
     /// Lo común de RF3070, 3290 y 53xx: canal en RFCSR 8, 9 y 11.
+    /// RF3053, la de tres cadenas.
+    fn radio_3053(&mut self, i: usize, s: &Sintonia, p1: i8, p2: i8) {
+        let [n, rr, k] = c::RF3XXX[i];
+        let (rx, tx) = (self.rx, self.tx);
+        let p3 = self.ee.potencia_tercera(s.centro);
+        let filtro = self.filtro[usize::from(s.ancho40)];
+        let bajo = s.centro <= 14;
+        let [bbp25, bbp26] = if bajo { self.bbp25_26 } else { [0x09, 0xff] };
+        let m = &mut *self.m;
+        // Sin ajuste fino de potencia por cadena.
+        bbp_escribir(m, 109, 0);
+        bbp_cambiar(m, 110, 0x0f, 0);
+        // Corrección de fase IQ.
+        bbp_escribir(m, 25, bbp25);
+        bbp_escribir(m, 26, bbp26);
+        rf_escribir(m, 8, n);
+        rf_escribir(m, 9, k & 0x0f);
+        rf_cambiar(m, 11, 0x03, rr & 0x03);
+        rf_cambiar(m, 11, 0x0c, if bajo { 0x04 } else { 0x08 } | 0x40);
+        for (registro, p) in [(53, p1), (55, p2), (54, p3)] {
+            let p = p as u8;
+            if bajo {
+                rf_escribir(m, registro, p & 0x1f);
+            } else {
+                rf_cambiar(m, registro, 0x3f, (p & 0x18) << 1 | p & 7);
+            }
+        }
+        // Las cadenas que hay, con el PLL y el bloque de radio encendidos.
+        let mut r1 = 0x03u8;
+        for cadena in 0..3 {
+            r1 |= u8::from(rx > cadena) << (2 + 2 * cadena) | u8::from(tx > cadena) << (3 + 2 * cadena);
+        }
+        let v = rf_leer(m, 1) & !0xfc | r1;
+        rf_escribir(m, 1, v);
+        self.ajustar_frecuencia();
+        let m = &mut *self.m;
+        let h20m = filtro & 0x20 != 0;
+        rf_escribir(m, 31, if bajo { 0xa0 } else { 0x80 });
+        rf_cambiar(m, 30, 0x06, if h20m { 0x06 } else { 0 });
+        rf_cambiar(m, 36, 0x80, if bajo { 0x80 } else { 0 });
+        rf_escribir(m, 34, if bajo { 0x3c } else { 0x20 });
+        rf_escribir(m, 12, if bajo { 0x1a } else { 0x12 });
+        rf_cambiar(m, 6, 0xc0, if matches!(s.centro, 36..=128) { 0x80 } else { 0x40 });
+        rf_cambiar(m, 30, 0x18, 0x10);
+        rf_escribir(m, 46, 0x60);
+        rf_escribir(m, 10, if bajo { 0xd3 } else { 0xd8 });
+        rf_escribir(m, 13, if bajo { 0x12 } else { 0x23 });
+        rf_cambiar(m, 51, 0x03, 0x01);
+        rf_cambiar(m, 51, 0xfc, if bajo { 5 << 2 | 3 << 5 } else { 4 << 2 | 2 << 5 });
+        rf_cambiar(m, 49, 0x1c, if bajo { 3 << 2 } else { 2 << 2 });
+        rf_cambiar(m, 50, 0x20, 0);
+        rf_cambiar(m, 57, 0xfc, if bajo { 0x1b << 2 } else { 0x0f << 2 });
+        rf_escribir(m, 44, if bajo { 0x93 } else { 0x9b });
+        rf_escribir(m, 52, if bajo { 0x45 } else { 0x05 });
+        // Calibrar el oscilador.
+        rf_cambiar(m, 3, 0, if bajo { 0x80 } else { 0xbe });
+        let (r39, r45) = match s.centro {
+            1..=14 => (0x23, 0xbb),
+            36..=64 => (0x36, 0xeb),
+            100..=128 => (0x32, 0xb3),
+            _ => (0x30, 0x9b),
+        };
+        rf_escribir(m, 39, r39);
+        rf_escribir(m, 45, r45);
+    }
+
+    /// El cambio de canal del BBP, los amplificadores y el AGC del RT3593.
+    fn bandas_3593(&mut self, s: &Sintonia, lna: u8) {
+        let bajo = s.centro <= 14;
+        let (lna_2g, lna_5g) = (self.ee.lna_externo_2g(), self.ee.lna_externo_5g());
+        let m = &mut *self.m;
+        bbp_escribir(m, 70, if bajo { 0x0a } else { 0 });
+        bbp_escribir(m, 105, if s.ancho40 { 0x04 } else { 0x34 });
+        for reg in [62, 63, 64] {
+            bbp_escribir(m, reg, 0x37u8.wrapping_sub(lna));
+        }
+        bbp_escribir(m, 77, 0x98);
+        bbp_escribir(m, 82, if bajo { 0x62 } else { 0x82 });
+        bbp_escribir(m, 75, if (bajo && lna_2g) || (!bajo && lna_5g) { 0x46 } else { 0x50 });
+        bbp_escribir(m, 83, if bajo { 0x8a } else { 0x9a });
+    }
+
     fn radio_sintetizador(&mut self, i: usize, p1: i8) {
         let [n, rr, k] = c::RF3XXX[i];
         let m = &mut *self.m;
@@ -399,6 +526,9 @@ impl Chip {
         }
         bbp_escribir(m, 3, r3);
         bbp_escribir(m, 1, r1);
+        if rt == RT3593 {
+            bbp_escribir(m, 86, if rx == 1 { 0 } else { 0x46 });
+        }
     }
 
     /// La potencia de cada tasa según la EEPROM, el ancho, la temperatura y la
@@ -408,7 +538,7 @@ impl Chip {
         let mut delta: i32 = 0;
         // Compensación de 40 MHz.
         let d = self.ee.palabra(eeprom::DELTA_POTENCIA);
-        if s.ancho40 && d != 0xffff {
+        if s.ancho40 && d != 0xffff && self.rt != RT3593 {
             let campo = if es_5g { d >> 8 } else { d };
             if campo & 0x80 != 0 {
                 let v = i32::from(campo & 0x3f);
@@ -428,10 +558,18 @@ impl Chip {
             }
         }
         let tope = self.ee.eirp(es_5g);
-        let criterio = i32::from(self.ee.palabra(eeprom::POTENCIA_POR_TASA + 1) & 0xf);
+        // Las cadenas se suman en el aire: a cada una le toca menos (3 dB con
+        // dos, 4,5 redondeados a 5 con tres).
+        let region = i32::from(s.region) - match self.tx {
+            0 | 1 => 0,
+            2 => 3,
+            _ => 5,
+        };
+        let base = self.ee.potencia_por_tasa();
+        let criterio = i32::from(self.ee.palabra(base + 1) & 0xf);
         if tope.is_none() {
             // Sin tope declarado: lo que la regla baja del máximo anunciado.
-            delta += i32::from(s.region.min(POTENCIA_MAXIMA)) - i32::from(POTENCIA_MAXIMA);
+            delta += region.min(i32::from(POTENCIA_MAXIMA)) - i32::from(POTENCIA_MAXIMA);
         }
         // El BBP baja todo en pasos de 6 dB.
         let control = if delta <= -12 {
@@ -443,11 +581,39 @@ impl Chip {
         } else {
             0
         };
+        // Lo que queda de un valor de fábrica; `cck`: 802.11b radia 4 dB más.
+        let recortar = |fabrica: u16, cck: bool| -> u32 {
+            let fabrica = i32::from(fabrica & 0xf);
+            let sobra = tope.map_or(0, |t| (i32::from(t) + fabrica - criterio + if cck { 4 } else { 0 } + delta - region).max(0));
+            (fabrica + delta - sobra).clamp(0, 0xc) as u32
+        };
+        if self.rt == RT3593 {
+            // La tabla de 5 GHz y la de 40 MHz van a continuación.
+            let desde = base + if es_5g { 16 } else { 0 } + if s.ancho40 { 8 } else { 0 };
+            let mut registros = [0u32; REGISTROS_3593.len()];
+            for &(palabra, tasa, destinos) in TASAS_3593 {
+                let v = recortar(self.ee.palabra(desde + palabra) >> (4 * tasa), palabra == 0 && tasa < 2);
+                for &(registro, medios) in destinos {
+                    for k in 0..8 {
+                        if medios & 1 << k != 0
+                            && let Some(x) = registros.get_mut(registro)
+                        {
+                            *x |= v << (4 * k);
+                        }
+                    }
+                }
+            }
+            let m = &mut *self.m;
+            bbp_cambiar(m, 1, 0x03, control);
+            for (registro, v) in REGISTROS_3593.into_iter().zip(registros) {
+                m.escribir(registro, v);
+            }
+            return;
+        }
         let mut palabras = [0u16; 9];
         for (i, p) in palabras.iter_mut().enumerate() {
-            *p = self.ee.palabra(eeprom::POTENCIA_POR_TASA + i);
+            *p = self.ee.palabra(base + i);
         }
-        let region = i32::from(s.region);
         let m = &mut *self.m;
         bbp_cambiar(m, 1, 0x03, control);
         for i in (0..9).step_by(2) {
@@ -455,10 +621,8 @@ impl Chip {
             let mut v = m.leer(registro);
             for k in 0..8 {
                 let Some(p) = palabras.get(i + k / 4) else { break };
-                let fabrica = i32::from(p >> (4 * (k % 4)) & 0xf);
-                // En el primer grupo las cuatro primeras son 802.11b (+4 dB).
-                let sobra = tope.map_or(0, |t| (i32::from(t) + fabrica - criterio + if i == 0 && k < 4 { 4 } else { 0 } + delta - region).max(0));
-                let nueva = (fabrica + delta - sobra).clamp(0, 0xc) as u32;
+                // En el primer grupo las cuatro primeras son 802.11b.
+                let nueva = recortar(p >> (4 * (k % 4)), i == 0 && k < 4);
                 v = v & !(0xf << (4 * k)) | nueva << (4 * k);
             }
             m.escribir(registro, v);
@@ -476,6 +640,7 @@ impl Chip {
         match self.rf {
             RF2020 | RF3020 | RF3021 | RF3022 | RF3320 => self.radio_3xxx(i, s, p1, p2),
             RF3052 => self.radio_3052(i, s, p1, p2),
+            RF3053 => self.radio_3053(i, s, p1, p2),
             RF3290 => self.radio_3290(i, s, p1),
             RF3070 | RF5360 | RF5362 | RF5370 | RF5372 | RF5390 | RF5392 => self.radio_53xx(i, s, p1, p2),
             RF5592 => self.radio_5592(i, s, p1, p2),
@@ -488,20 +653,25 @@ impl Chip {
         }
         let (rt, lna, bajo) = (self.rt, self.lna(s), s.centro <= 14);
         let (lna_2g, lna_5g) = (self.ee.lna_externo_2g(), self.ee.lna_externo_5g());
-        let m = &mut *self.m;
-        for reg in [62, 63, 64] {
-            bbp_escribir(m, reg, 0x37u8.wrapping_sub(lna));
-        }
-        bbp_escribir(m, 86, 0);
-        if bajo {
-            if !matches!(rt, RT5390 | RT5392) {
-                bbp_escribir(m, 82, if lna_2g { 0x62 } else { 0x84 });
-                bbp_escribir(m, 75, if lna_2g { 0x46 } else { 0x50 });
-            }
+        if rt == RT3593 {
+            self.bandas_3593(s, lna);
         } else {
-            bbp_escribir(m, 82, if rt == RT3572 { 0x94 } else { 0xf2 });
-            bbp_escribir(m, 75, if lna_5g { 0x46 } else { 0x50 });
+            let m = &mut *self.m;
+            for reg in [62, 63, 64] {
+                bbp_escribir(m, reg, 0x37u8.wrapping_sub(lna));
+            }
+            bbp_escribir(m, 86, 0);
+            if bajo {
+                if !matches!(rt, RT5390 | RT5392) {
+                    bbp_escribir(m, 82, if lna_2g { 0x62 } else { 0x84 });
+                    bbp_escribir(m, 75, if lna_2g { 0x46 } else { 0x50 });
+                }
+            } else {
+                bbp_escribir(m, 82, if rt == RT3572 { 0x94 } else { 0xf2 });
+                bbp_escribir(m, 75, if lna_5g { 0x46 } else { 0x50 });
+            }
         }
+        let m = &mut *self.m;
         // HT40−, banda A y banda BG.
         m.cambiar(r::TX_BAND_CFG, 0x7, u32::from(s.debajo) | if bajo { 4 } else { 2 });
         if rt == RT3572 {
@@ -514,6 +684,15 @@ impl Chip {
             rf_escribir(&mut *self.m, 8, 0x80);
             let agc = if bajo { 0x1c + 2 * lna16 } else { 0x22 + lna16 * 5 / 3 };
             self.bbp66_por_cadena(agc.min(0xff) as u8);
+        }
+        if rt == RT3593 {
+            if self.m.es_pcie() {
+                // GPIO 8 elige la banda y GPIO 4 enciende los amplificadores.
+                self.m.cambiar(r::GPIO_CTRL, 1 << 24 | 1 << 16 | 1 << 12 | 1 << 4, u32::from(bajo) << 16 | 1 << 4);
+            }
+            let agc = if bajo { 0x1c + 2 * lna16 } else { 0x22 + lna16 * 5 / 3 };
+            self.bbp66_por_cadena(agc.min(0xff) as u8);
+            espera::pausa_us(1000);
         }
         if rt == RT5592 {
             glrt(&mut *self.m, 141, if s.ancho40 { 0x10 } else { 0x1a });
@@ -553,22 +732,24 @@ impl Chip {
             if matches!(rt, RT2860 | RT2872) { 0x2e + lna } else { 0x1c + 2 * lna }
         } else if rt == RT5592 {
             0x24 + 2 * lna
+        } else if rt == RT3593 {
+            0x20 + lna * 5 / 3
         } else {
             (if s.ancho40 { 0x3a } else { 0x32 }) + lna * 5 / 3
         };
         if let Some(rssi) = rssi {
             vgc += match rt {
-                RT3572 if rssi > -65 => {
+                RT3572 | RT3593 if rssi > -65 => {
                     if bajo { 0x20 } else { 0x10 }
                 }
                 RT5592 if rssi > -65 => 0x20,
-                RT3572 | RT5592 => 0,
+                RT3572 | RT3593 | RT5592 => 0,
                 _ if rssi > -80 => 0x10,
                 _ => 0,
             };
         }
         let vgc = vgc.min(0xff) as u8;
-        if rt == RT3572 {
+        if matches!(rt, RT3572 | RT3593) {
             self.bbp66_por_cadena(vgc);
         } else if rt == RT5592 {
             bbp_escribir(&mut *self.m, 83, if rssi.is_some_and(|v| v > -65) { 0x4a } else { 0x7a });

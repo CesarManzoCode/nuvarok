@@ -32,6 +32,13 @@ fn codigo_ancho(a: Ancho) -> u32 {
     }
 }
 
+impl TasaFija {
+    /// El número de doce bits de la tabla de tasas y el código del ancho.
+    pub fn en_tabla(&self) -> (u16, u8) {
+        (self.valor as u16 & 0xfff, self.ancho as u8 & 3)
+    }
+}
+
 /// La tasa pedida tal como la entiende el chip; las que no sabe (HE, EHT) y
 /// las CCK fuera de 2,4 GHz caen a la más baja obligatoria.
 pub fn tasa(banda: Banda, basicas: u16, pedida: Option<&Tasa>) -> TasaFija {
@@ -73,6 +80,9 @@ pub struct Envio<'a> {
     pub agregable: bool,
     /// La tasa de la trama y cuántas veces intentarla; sin ella, la del chip.
     pub tasa: Option<(&'a TasaFija, u8)>,
+    /// Sin ella y distinto de cero: van las de la tabla de la fila, con tantos
+    /// intentos en total.
+    pub cadena: u8,
     pub rts: bool,
     pub ldpc: bool,
     /// El número con que volverá su estado; 0 si no se pide.
@@ -98,7 +108,7 @@ pub fn txd(e: &Envio<'_>, datos: &[u8]) -> Option<[u32; 8]> {
     if !e.agregable {
         d[2] |= 1 << 29;
     }
-    let mut veces = 15u32;
+    let mut veces = if e.cadena > 0 { u32::from(e.cadena.min(30)) } else { 15 };
     if let Some((t, n)) = e.tasa {
         d[2] |= 1 << 31;
         d[6] = t.valor << 16 | 1 << 2 | t.ancho;

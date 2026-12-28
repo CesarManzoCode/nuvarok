@@ -278,7 +278,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         self.cal.tssi = false;
         self.cal.tssi_pendiente = false;
         self.cal.dpd = false;
-        if !self.solo_escuchar(canal) {
+        if !self.solo_escuchar(canal) && !self.oyendo(canal) {
             if cinco {
                 self.calibrar(CAL_LC, 0)?;
             }

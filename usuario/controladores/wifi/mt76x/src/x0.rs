@@ -575,13 +575,15 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         }
         self.rf_cambiar(rf(0, 4), 0, 0x80)?;
         if buscando {
+            // Las sondas también salen con el máximo del país en este canal.
+            self.poner_potencia0(canal);
             return Ok(());
         }
         self.c0.ganancia_inicial = (self.m.leer(BBP_AGC_8) >> 8) as u8 & 0x7f;
         self.c0.ajuste_agc = 0;
         self.c0.nivel = -1;
         let _ = self.m.leer(BBP_AGC_9);
-        if !self.solo_escuchar(canal) {
+        if !self.solo_escuchar(canal) && !self.oyendo(canal) {
             // La primera vez, además, las de encendido.
             let primera = !self.c0.calibrado;
             self.calibrar_canal(canal, primera)?;
@@ -844,7 +846,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     /// Lo periódico del canal.
     pub fn mantener0(&mut self, canal: &Canal, senal: i8) -> Result<(), Fallo> {
         self.ganancia0(canal, senal);
-        if self.es_7630() || self.solo_escuchar(canal) {
+        if self.es_7630() || self.solo_escuchar(canal) || self.oyendo(canal) {
             return Ok(());
         }
         let r = if self.ee.tssi() { self.compensar_potencia(canal) } else { self.vigilar_temperatura(canal) };

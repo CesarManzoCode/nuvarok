@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, Firmware};
 use mediatek_wifi::recorrido::Recorrido;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 use mediatek_wifi::tablas::{MEDIATEK, direccion};
 use mediatek_wifi::trama::{Cabecera, es_grupo, gestion};
@@ -57,6 +58,8 @@ pub struct Par {
     pub secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     pub ventanas: [u8; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Chip {
@@ -91,6 +94,7 @@ pub struct Chip {
     /// Desvío y modulación de la última baliza de la red propia.
     desvio: Option<(i8, u8)>,
     rearranques: u32,
+    reloj: Reloj,
 }
 
 impl Chip {
@@ -123,6 +127,7 @@ impl Chip {
             proximo_cristal: 0,
             desvio: None,
             rearranques: 0,
+            reloj: Reloj::nuevo(),
         }
     }
 
@@ -226,9 +231,12 @@ impl Chip {
         }
         self.mac = mac;
         direccion(&mut self.m, &mac);
-        for (i, registro) in self.ee.registros.iter().enumerate() {
-            if let Some(v) = registro {
-                self.m.escribir(r::TX_PWR_CFG_0 + i as u32 * 4, *v);
+        // Las que la EEPROM no trae quedan con las del chip, leídas una vez.
+        for (i, registro) in self.ee.registros.iter_mut().enumerate() {
+            let direccion = r::TX_PWR_CFG_0 + i as u32 * 4;
+            match registro {
+                Some(v) => self.m.escribir(direccion, *v),
+                None => *registro = Some(self.m.leer(direccion)),
             }
         }
         // Las potencias de HT con un flujo, repetidas donde el MAC las busca.
@@ -304,7 +312,7 @@ impl Chip {
 
     /// La potencia de fábrica del canal sin pasar del máximo (medios dBm).
     pub fn limitar_potencia(&self, canal: &Canal, fabrica: u8) -> u8 {
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         fabrica.min((i16::from(dbm) * 2).clamp(0, 63) as u8)
     }
 
@@ -381,6 +389,7 @@ impl Chip {
         let ms = if activa { rec.que.activa_ms.max(20) } else { rec.que.pasiva_ms.max(100) };
         rec.plazo = ahora().saturating_add(i64::from(ms) * 1_000_000);
         self.recorrido = Some(rec);
+        self.programar_reloj();
     }
 
     pub fn terminar_recorrido(&mut self, interfaz: u8, cancelada: bool) {
@@ -471,6 +480,16 @@ impl Chip {
         }
     }
 
+    /// Pide el aviso para lo primero que venza antes de la vigilancia.
+    pub fn programar_reloj(&mut self) {
+        let proximos = [self.recorrido.as_ref().map(|r| r.plazo), self.permanencia.map(|(_, t)| t)];
+        if let Some(t) = proximos.into_iter().flatten().min()
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: la búsqueda va al paso de la vigilancia");
+        }
+    }
+
     pub fn avisarse(&self) {
         let _ = self.avisos.avisar(AVISO_SEGUIR, [0; 4]);
     }
@@ -488,6 +507,7 @@ impl Chip {
         n.hay_lugar = llegada.hay_lugar;
         self.estados(&mut n);
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         n
     }

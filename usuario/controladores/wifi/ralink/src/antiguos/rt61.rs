@@ -15,7 +15,7 @@ use controlador::pci::dma::{publicar, recoger};
 use controlador::pci::{Dma, Vectores};
 use controlador::{Avisos, Con, Fallo, Firmware};
 use mediatek_wifi::pcie::Pcie;
-use mediatek_wifi::registros::{Bus, esperar};
+use mediatek_wifi::registros::{Bus, esperar, hubo};
 
 use super::anillo::{Anillo, DEL_CHIP, ENTRADAS, TAM, Vuelo, identidad};
 use super::mac61::{self, Antena, MAC_CSR0, MAC_CSR6, MAC_CSR10, MAC_CSR13, TXRX_CSR0, cola_de};
@@ -31,6 +31,13 @@ const SOFT_RESET: u32 = 0x0010;
 const MCU_INT_SOURCE: u32 = 0x0014;
 const MCU_INT_MASK: u32 = 0x0018;
 const H2M_MAILBOX: u32 = 0x2100;
+/// Autodespertar: retardo tras la baliza (7:0), balizas que se salta (14:8),
+/// activo (15) y lo que tarda en despertar (19:16).
+const MAC_CSR11: u32 = 0x302c;
+const PCI_USEC: u32 = 0x001c;
+const IO_CNTL: u32 = 0x3498;
+const MCU_DORMIR: u8 = 0x30;
+const MCU_DESPERTAR: u8 = 0x31;
 const M2H_CMD_DONE: u32 = 0x2104;
 const HW_BEACON: u32 = 0x2c00;
 const STA_CSR4: u32 = 0x30d0;
@@ -380,6 +387,19 @@ fn cerrar(l: &mut Llegada, v: Vuelo, bien: bool, intentos: u8) {
     }
 }
 
+impl Chip {
+    /// Una orden al 8051: argumentos en cero y ficha sin respuesta.
+    fn orden_mcu(&mut self, orden: u8) -> Result<(), Fallo> {
+        // Está libre cuando el byte de dueño del buzón vuelve a cero.
+        if !hubo(&mut self.pcie, 10_000, H2M_MAILBOX, 0xff00_0000, 0) {
+            return Err(Fallo::plazo("que el MCU suelte su buzón"));
+        }
+        self.pcie.escribir(H2M_MAILBOX, 1 << 24 | 0xff << 16);
+        self.pcie.escribir(HOST_CMD, u32::from(orden) | 0x80);
+        Ok(())
+    }
+}
+
 impl Circuito for Chip {
     fn nombre(&self) -> String {
         let chip = match self.producto {
@@ -557,6 +577,29 @@ impl Circuito for Chip {
             let _ = self.vectores.confirmar(0);
         }
         l
+    }
+
+    fn dormir(&mut self, balizas: u8, intervalo: u16) -> Result<(), Fallo> {
+        let v = u32::from(intervalo.saturating_sub(10).min(0xff)) | u32::from(balizas.clamp(1, 128) - 1) << 8 | 5 << 16;
+        // Se apaga antes de encenderlo.
+        self.pcie.escribir(MAC_CSR11, v);
+        self.pcie.escribir(MAC_CSR11, v | 1 << 15);
+        self.pcie.escribir(SOFT_RESET, 0x05);
+        self.pcie.escribir(IO_CNTL, 0x1c);
+        self.pcie.escribir(PCI_USEC, 0x60);
+        self.orden_mcu(MCU_DORMIR)
+    }
+
+    fn despertar(&mut self) -> Result<(), Fallo> {
+        self.pcie.quitar(MAC_CSR11, 0x000f_ffff);
+        self.pcie.escribir(SOFT_RESET, 0x07);
+        self.pcie.escribir(IO_CNTL, 0x18);
+        self.pcie.escribir(PCI_USEC, 0x20);
+        self.orden_mcu(MCU_DESPERTAR)
+    }
+
+    fn despierta_solo(&self) -> bool {
+        true
     }
 
     fn ausente(&self) -> bool {

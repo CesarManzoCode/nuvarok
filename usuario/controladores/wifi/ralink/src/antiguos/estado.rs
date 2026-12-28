@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Ahorro,
     Acceso, Banda, Baliza, Canal, Capacidades, Combinacion, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa,
     Trama, cambio, limite, sabe,
@@ -18,9 +19,11 @@ use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo};
 use mediatek_wifi::recorrido::baliza_con_tim;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::{tasas, trama};
 
 use super::{Circuito, Erp, Filtrado, Salida, Sincronia};
+use crate::siesta::{AVISO_SIESTA, Siesta, Toca};
 
 /// Aviso propio: hay eventos que entregar.
 const AVISO_SEGUIR: u32 = 3;
@@ -80,13 +83,21 @@ pub struct Antiguo {
     al_despertar: bool,
     perdido: Option<String>,
     proxima_vigilancia: i64,
+    siesta: Siesta,
+    /// Lo que dijo la última baliza del punto, por aplicar.
+    toca: Toca,
+    reloj: Reloj,
 }
 
 impl Antiguo {
     pub fn nuevo(c: Box<dyn Circuito>, avisos: Avisos, mut diario: Diario) -> Result<Antiguo, Fallo> {
         let mac = c.mac();
         diario.anotar(c.nombre());
+        let siesta = Siesta::nueva(&avisos)?;
         Ok(Antiguo {
+            siesta,
+            toca: Toca::Nada,
+            reloj: Reloj::nuevo(),
             c,
             avisos,
             diario,
@@ -124,8 +135,9 @@ impl Antiguo {
         Ok(())
     }
 
-    fn prendido(&self) -> Result<(), Fallo> {
+    fn prendido(&mut self) -> Result<(), Fallo> {
         self.listo()?;
+        self.despabilar();
         if !self.encendida {
             return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
         }
@@ -274,7 +286,37 @@ impl Antiguo {
         self.comprobar()
     }
 
+    /// Levanta el chip si dormía entre balizas.
+    fn despabilar(&mut self) {
+        if self.siesta.despertar()
+            && self.encendida
+            && let Err(f) = self.c.despertar()
+        {
+            self.diario.avisar(format!("{}", f));
+        }
+    }
+
+    /// Duerme o despierta el chip según la última baliza del punto.
+    fn hacer_siesta(&mut self) {
+        match core::mem::replace(&mut self.toca, Toca::Nada) {
+            Toca::Nada => {}
+            Toca::Despertar => self.despabilar(),
+            Toca::Dormir(n) => {
+                if self.permanencia.is_some() || self.vifs.iter().any(|v| v.modo == Modo::Monitor) {
+                    return;
+                }
+                let intervalo = self.vifs.iter().find(|v| v.modo == Modo::Estacion).map_or(100, |v| v.enlace.intervalo);
+                match self.c.dormir(n, intervalo) {
+                    Ok(()) => self.siesta.duerme(n, intervalo, self.c.despierta_solo()),
+                    Err(f) => self.diario.avisar(format!("el chip no se durmió: {}", f)),
+                }
+            }
+        }
+    }
+
     fn apagar_radio(&mut self) {
+        self.despabilar();
+        self.siesta.olvidar();
         if self.encendida {
             self.c.apagar();
         }
@@ -283,6 +325,8 @@ impl Antiguo {
     }
 
     fn olvidar(&mut self) {
+        self.siesta.olvidar();
+        self.toca = Toca::Nada;
         self.vifs.clear();
         self.pares.clear();
         self.contextos.clear();
@@ -292,10 +336,22 @@ impl Antiguo {
         (self.ajenas, self.fcs_mal, self.control) = (false, false, false);
     }
 
+    /// Pide el aviso para el fin del canal retenido, si hay uno.
+    fn programar_reloj(&mut self) {
+        if let Some((_, t)) = self.permanencia
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: los plazos van al paso de la vigilancia");
+        }
+    }
+
     fn recoger(&mut self, numero: u32) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida || self.perdido.is_some() {
             return n;
+        }
+        if self.siesta.vencida(numero == AVISO_SIESTA) {
+            self.despabilar();
         }
         if self.encendida {
             self.cuentas.interrupciones = self.cuentas.interrupciones.saturating_add(1);
@@ -317,8 +373,10 @@ impl Antiguo {
             }
             n.enviadas = l.enviadas;
             n.hay_lugar = l.hay_lugar;
+            self.hacer_siesta();
         }
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         n
     }
@@ -331,6 +389,12 @@ impl Antiguo {
         if let Some(v) = self.vifs.iter().find(|v| v.modo == Modo::Monitor) {
             t.interfaz = Some(v.id);
             return;
+        }
+        if t.datos.first() == Some(&0x80)
+            && let Some(v) = self.vifs.iter().find(|v| v.modo == Modo::Estacion && v.enlace.asociado)
+            && t.datos.get(16..22) == Some(&v.enlace.bssid[..])
+        {
+            self.toca = self.siesta.baliza(&t.datos, v.enlace.aid);
         }
         let Some(c) = trama::Cabecera::de(&t.datos) else { return };
         let (a, de) = (c.direccion1(), c.direccion2());
@@ -358,7 +422,8 @@ impl Antiguo {
             self.volver_al_canal();
             self.eventos.push(Evento::FinProteccion { interfaz });
         }
-        if t >= self.proxima_vigilancia {
+        // Dormido no se le pregunta nada.
+        if t >= self.proxima_vigilancia && !self.siesta.dormido() {
             self.proxima_vigilancia = t.saturating_add(VIGILAR);
             if let Err(f) = self.comprobar() {
                 self.diario.avisar(format!("{}", f));
@@ -407,6 +472,12 @@ impl Antiguo {
             marca: envio.marca,
             estacion: envio.estacion,
         };
+        self.siesta.envia(envio.datos);
+        if self.siesta.despertar()
+            && let Err(f) = self.c.despertar()
+        {
+            self.diario.avisar(format!("{}", f));
+        }
         self.c.transmitir(&s)?;
         self.cuentas.tx_tramas = self.cuentas.tx_tramas.saturating_add(1);
         self.cuentas.tx_bytes = self.cuentas.tx_bytes.saturating_add(envio.datos.len() as u64);
@@ -598,6 +669,7 @@ impl ControladorWifi for Antiguo {
             self.sintonizar(&canal)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         // La radio ya está en el canal.
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();
@@ -629,10 +701,24 @@ impl ControladorWifi for Antiguo {
         if cambios & (cambio::EDCA | cambio::ASOCIADO) != 0 {
             self.c.edca(&enlace.edca);
         }
+        if modo == Modo::Estacion && !enlace.asociado && cambios & cambio::ASOCIADO != 0 {
+            self.siesta.olvidar();
+        }
         if modo == Modo::Estacion && cambios & cambio::ASOCIADO != 0 {
             self.c.sincronizar(if enlace.asociado { Sincronia::Estacion } else { Sincronia::Ninguna });
         }
         self.comprobar()
+    }
+
+    /// El servicio avisa al punto; aquí se duerme el chip entre balizas.
+    fn ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
+        self.prendido()?;
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        self.siesta.configurar(a);
+        Ok(())
     }
 
     fn estacion(&mut self, e: &Estacion, _estado: EstadoEstacion) -> Result<(), Fallo> {
@@ -652,6 +738,7 @@ impl ControladorWifi for Antiguo {
 
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {
         self.listo()?;
+        self.despabilar();
         self.pares.retain(|p| p.id != id);
         Ok(())
     }

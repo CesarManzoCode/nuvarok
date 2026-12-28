@@ -9,12 +9,12 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::{modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use controlador::familias::wifi::{
-    Acceso, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
-    EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, limite, recibida, sabe,
+    Acceso, Ancho, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
+    EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, descarga, limite, recibida, sabe,
 };
 use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, Firmware, espera};
-use mediatek_wifi::mcu::{Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE};
+use mediatek_wifi::mcu::{self, Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE};
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 use mediatek_wifi::{aire, bytes, trama};
@@ -22,9 +22,11 @@ use mediatek_wifi::{aire, bytes, trama};
 use super::mac::{self, COLA_GESTION};
 use super::ordenes::{self, id};
 use super::regs::{self as r};
-use super::tarjeta::{self, DatosEnvio, Tarjeta};
+use super::enlace::Enlace;
+use super::tarjeta::{self, DatosEnvio};
 use super::firmware;
 use crate::ordenes as comunes;
+use crate::radar::{self, Vigilante};
 
 pub const INTERFACES: usize = 4;
 /// El aviso con el que el controlador se llama a sí mismo.
@@ -71,6 +73,9 @@ pub struct Vif {
     pub baliza: Option<Baliza>,
     /// Los AID con tramas esperando, un bit por cada uno.
     pub tim: [u8; 251],
+    /// La estación cifra con WEP: la clave va también en la fila del punto y por
+    /// ella salen las tramas para él.
+    pub wep: bool,
 }
 
 impl Vif {
@@ -93,12 +98,16 @@ pub struct Par {
     pub ultima: i64,
     pub fallidas: u64,
     pub reintentos: u64,
+    /// La cadena de tasas que tiene su fila: número y ancho de cada una.
+    pub cadena: Option<[(u16, u8); 4]>,
     /// La última secuencia enviada de cada TID.
     pub secuencia: [u16; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Chip {
-    pub t: Tarjeta,
+    pub t: Enlace,
     pub mcu: Mcu,
     pub avisos: Avisos,
     pub diario: Diario,
@@ -125,6 +134,8 @@ pub struct Chip {
     marcas: [Option<(u32, Option<u16>)>; 128],
     siguiente_marca: u8,
     pub eventos: Vec<Evento>,
+    /// El canal que se vigila por radares.
+    pub vigia: Option<radar::Vigia>,
     pub cuentas: Contadores,
     pub rearrancar: Option<String>,
     rearranques: u32,
@@ -132,7 +143,7 @@ pub struct Chip {
 }
 
 impl Chip {
-    pub fn nuevo(t: Tarjeta, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
+    pub fn nuevo(t: Enlace, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
         Chip {
             t,
             mcu: Mcu::nuevo(Generacion::Connac1),
@@ -159,6 +170,7 @@ impl Chip {
             marcas: [None; 128],
             siguiente_marca: 1,
             eventos: Vec::new(),
+            vigia: None,
             cuentas: Contadores::default(),
             rearrancar: None,
             rearranques: 0,
@@ -167,7 +179,7 @@ impl Chip {
     }
 
     pub fn nombre(&self) -> &'static str {
-        match self.t.chip {
+        match self.t.chip() {
             0x7663 => "MediaTek MT7663",
             0x7611 => "MediaTek MT7611",
             _ => "MediaTek MT7615",
@@ -175,7 +187,7 @@ impl Chip {
     }
 
     fn es_7663(&self) -> bool {
-        self.t.mapa.es_7663
+        self.t.mapa().es_7663
     }
 
     // --- La tabla -----------------------------------------------------------------
@@ -196,7 +208,7 @@ impl Chip {
 
     /// Vacía los contadores de una fila.
     pub fn actualizar_fila(&mut self, fila: u16) {
-        let registro = self.t.mapa.wtbl_off + r::WTBL_UPDATE;
+        let registro = self.t.mapa().wtbl_off + r::WTBL_UPDATE;
         self.t.escribir(registro, u32::from(fila) | r::UPDATE_AIRE);
         let _ = hubo(&mut self.t, 5_000, registro, r::UPDATE_OCUPADO, 0);
     }
@@ -211,13 +223,13 @@ impl Chip {
     // --- Arranque -----------------------------------------------------------------
 
     fn cargar(&mut self) -> Result<(), Fallo> {
-        let nombres = archivos(self.t.chip);
+        let nombres = archivos(self.t.chip());
         if self.es_7663() {
-            if self.t.leer(r::CONN_ON_MISC) & r::FW_N9_LISTO != 0 {
+            let estado = self.t.mapa().conn_on_misc;
+            if self.t.leer(estado) & r::FW_N9_LISTO != 0 {
                 self.mcu.mandar(&mut self.t, Orden::Simple(REINICIAR_FIRMWARE), &[])?;
-                espera::exigir("que el firmware del MT7663 vuelva a su ROM", 1_000_000, || {
-                    self.t.leer(r::CONN_ON_MISC) & r::FW_N9_LISTO == 0
-                })?;
+                espera::exigir("que el firmware del MT7663 vuelva a su ROM", 1_000_000, || self.t.leer(estado) & r::FW_N9_LISTO == 0)?;
+                self.t.tras_reinicio()?;
             }
         } else if self.t.leer(r::TOP_MISC2) & r::FW_ESTADO != r::FW_DESCARGA {
             self.mcu.mandar(&mut self.t, Orden::Simple(REINICIAR_FIRMWARE), &[])?;
@@ -237,18 +249,18 @@ impl Chip {
             self.diario.anotar(texto.map_err(|f| f.en("cargar el firmware"))?);
         }
         if self.es_7663() {
-            esperar(&mut self.t, "que el firmware del MT7663 arranque", 1_500_000, r::CONN_ON_MISC, r::FW_N9_LISTO, r::FW_N9_LISTO)?;
+            let estado = self.t.mapa().conn_on_misc;
+            esperar(&mut self.t, "que el firmware del MT7663 arranque", 1_500_000, estado, r::FW_N9_LISTO, r::FW_N9_LISTO)?;
         } else {
             esperar(&mut self.t, "que el firmware del MT7615 arranque", 500_000, r::TOP_MISC2, r::FW_ESTADO, r::FW_LISTO)?;
         }
-        self.t.firmware_listo();
-        Ok(())
+        self.t.firmware_listo()
     }
 
     /// La memoria de fábrica entera, leída por sus registros.
     fn leer_efuse(&mut self) -> Result<Vec<u8>, Fallo> {
         let largo = if self.es_7663() { 1536 } else { 1024 };
-        let base = self.t.mapa.efuse;
+        let base = self.t.mapa().efuse;
         let ctrl = base + r::EFUSE_CTRL;
         let mut datos = alloc::vec![0u8; largo];
         if self.t.leer(base + r::EFUSE_BASE_CTRL) & r::EFUSE_VACIA != 0 {
@@ -277,7 +289,7 @@ impl Chip {
         let ee = self.leer_efuse()?;
         let byte = |i: usize| ee.get(i).copied().unwrap_or(0);
         self.mac = bytes::mac_en(&ee, 4).unwrap_or([0; 6]);
-        let tres = self.t.leer(self.t.mapa.hw + r::HW_STRAP) & r::STRAP_TRES_CADENAS != 0;
+        let tres = self.t.leer(self.t.mapa().hw + r::HW_STRAP) & r::STRAP_TRES_CADENAS != 0;
         let (pedidas, maximo) = if self.es_7663() {
             (byte(0x1b0) & 7, 2)
         } else {
@@ -286,8 +298,8 @@ impl Chip {
         self.cadenas = if pedidas == 0 || pedidas > maximo { maximo } else { pedidas };
         // 1: 5 GHz; 2: 2,4 GHz; si no, las dos.
         let bandas = if self.es_7663() { 0 } else { (byte(0x3e) >> 4) & 3 };
-        self.g2 = bandas != 1 && self.t.chip != 0x7611;
-        self.g5 = bandas != 2 || self.t.chip == 0x7611;
+        self.g2 = bandas != 1 && self.t.chip() != 0x7611;
+        self.g5 = bandas != 2 || self.t.chip() == 0x7611;
         let cuerpo = ordenes::calibracion(self.es_7663(), &ee);
         self.mcu
             .pedir(&mut self.t, Orden::Ext(CALIBRACION), &cuerpo, PLAZO_ARRANQUE)
@@ -297,7 +309,7 @@ impl Chip {
 
     /// Los registros del MAC que el firmware no pone.
     fn iniciar_mac(&mut self) -> Result<(), Fallo> {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let t = &mut self.t;
         t.poner(m.cfg + r::CFG_CCR, if m.es_7663 { r::CCR_BANDA0 } else { r::CCR_BANDA0 | r::CCR_BANDA1 });
         t.cambiar(m.tmac + r::TMAC_TRCR0, 0xf << 28, 2 << 30);
@@ -333,7 +345,7 @@ impl Chip {
     pub fn arrancar(&mut self) -> Result<(), Fallo> {
         self.t.preparar().map_err(|f| f.en("preparar el chip"))?;
         self.mcu.reiniciar();
-        let revision = self.t.leer(self.t.mapa.hw + r::HW_REV) as u8;
+        let revision = self.t.leer(self.t.mapa().hw + r::HW_REV) as u8;
         self.diario.anotar(format!("{} revisión {:#04x}", self.nombre(), revision));
         self.cargar()?;
         self.calibrar()?;
@@ -357,15 +369,12 @@ impl Chip {
 
     /// Potencia por cadena en medios dBm: la de la región menos lo que suman
     /// las antenas.
-    fn potencia(&self, mhz: u16) -> u8 {
-        let tope = self.region.as_ref().and_then(|x| x.canales.iter().find(|c| c.mhz == mhz)).map(|c| c.potencia_max);
-        let total = i16::from(tope.unwrap_or(17).clamp(0, 30)) * 2;
-        let suman = [0i16, 6, 9, 12][usize::from(self.cadenas.clamp(1, 4) - 1)];
-        (total - suman).clamp(0, 63) as u8
+    fn potencia(&self, canal: &Canal) -> u8 {
+        aire::por_cadena(aire::tope(self.region.as_ref(), canal), self.cadenas).max(0) as u8
     }
 
     fn tiempos(&mut self, canal: &Canal) {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let cinco = canal.banda != Banda::G2;
         let corta = cinco || self.vifs.iter().flatten().all(|v| v.enlace.ranura_corta);
         let ranura: u32 = if corta { 9 } else { 20 };
@@ -384,7 +393,7 @@ impl Chip {
         if !self.sirve(canal.banda) {
             return Err(Fallo::no_soportado(&format!("el canal de {} MHz", canal.primario)));
         }
-        let cuerpo = ordenes::canal(canal, self.es_7663(), self.cadenas, motivo, self.potencia(canal.primario));
+        let cuerpo = ordenes::canal(canal, self.es_7663(), self.cadenas, motivo, self.potencia(canal));
         self.ext(CANAL, &cuerpo).map_err(|f| f.en("cambiar de canal"))?;
         self.canal = Some(*canal);
         self.tiempos(canal);
@@ -400,7 +409,7 @@ impl Chip {
         self.ext(MAC, &comunes::mac(0, true)).map_err(|f| f.en("encender el MAC"))?;
         self.ext(PROTECCION, &comunes::umbral_rts(0, self.rts))?;
         let canal = self.canal_de_fabrica().ok_or_else(|| Fallo::no_soportado("un equipo sin banda que servir"))?;
-        let cuerpo = ordenes::canal(&canal, self.es_7663(), self.cadenas, ordenes::CAMBIO_NORMAL, self.potencia(canal.primario));
+        let cuerpo = ordenes::canal(&canal, self.es_7663(), self.cadenas, ordenes::CAMBIO_NORMAL, self.potencia(&canal));
         self.ext(RUTA_RX, &cuerpo).map_err(|f| f.en("preparar la recepción"))?;
         self.sintonizar(&canal, ordenes::CAMBIO_NORMAL)?;
         self.ext(id::POTENCIA, &ordenes::potencia_por_tasa())?;
@@ -410,6 +419,9 @@ impl Chip {
     }
 
     pub fn apagar_radio(&mut self) -> Result<(), Fallo> {
+        if let Err(f) = self.dejar_de_vigilar() {
+            self.diario.avisar(format!("parar el detector de radar: {}", f));
+        }
         self.encendida = false;
         self.ext(MAC, &comunes::mac(0, false))
     }
@@ -437,7 +449,7 @@ impl Chip {
         if !f.sondas && !punto && !monitor {
             v |= r::RFCR_PROBEREQ;
         }
-        let base = self.t.mapa.rmac;
+        let base = self.t.mapa().rmac;
         self.t.escribir(base + r::RFCR, v);
         if f.control || monitor {
             self.t.quitar(base + r::RFCR1, r::RFCR1_CONTROL);
@@ -592,9 +604,9 @@ impl Chip {
     /// Escribe la clave de una fila en la tabla (`None` la quita). El chip pone
     /// y quita la cabecera y los números de paquete.
     pub fn clave_en_fila(&mut self, fila: u16, material: Option<(u8, u8, &[u8; 32])>) -> Result<(), Fallo> {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let actualizar = m.wtbl_off + r::WTBL_UPDATE;
-        let base = r::WTBL + u32::from(fila) * r::WTBL_FILA;
+        let base = self.t.mapa().wtbl + u32::from(fila) * r::WTBL_FILA;
         esperar(&mut self.t, "que la tabla de estaciones esté libre", 5_000, actualizar, r::UPDATE_OCUPADO, 0)?;
         let (cifrado, indice, datos) = material.map_or((0, 0, &[0u8; 32]), |(c, i, d)| (c, i, d));
         self.t.cambiar(base + 8, r::W2_TIPO_CLAVE, u32::from(cifrado) << 4);
@@ -611,6 +623,48 @@ impl Chip {
         self.t.escribir(m.wtbl_on + r::WTBL_RICR1, w1);
         self.t.escribir(actualizar, u32::from(fila) | r::UPDATE_RXINFO);
         esperar(&mut self.t, "que la tabla tome la clave", 5_000, actualizar, r::UPDATE_OCUPADO, 0).map(|_| ())
+    }
+
+    /// Pone la cadena de tasas de una fila: el chip baja por ella al reintentar,
+    /// dos veces en cada puesto. La primera va dos puestos (el de prueba y el
+    /// suyo) y las demás, dos cada una.
+    pub fn poner_tasas(&mut self, fila: u16, cadena: &[(u16, u8); 4]) -> Result<(), Fallo> {
+        let m = self.t.mapa();
+        let actualizar = m.wtbl_off + r::WTBL_UPDATE;
+        let base = self.t.mapa().wtbl + u32::from(fila) * r::WTBL_FILA;
+        esperar(&mut self.t, "que la tabla de estaciones esté libre", 5_000, actualizar, r::UPDATE_OCUPADO, 0)?;
+        let [a, b, c, d] = cadena.map(|x| u64::from(x.0 & 0xfff));
+        let ancho = u32::from(cadena[3].1);
+        // El puesto en que el ancho deja de ser el de las primeras.
+        let (mut cambio, mut antes) = (0u32, cadena[0].1);
+        for (i, puesto) in [(1usize, 3u32), (2, 5), (3, 7)] {
+            if antes != 0 {
+                cambio = puesto;
+                antes = cadena[i].1;
+            }
+        }
+        // Ocho puestos de doce bits: prueba, primera, segunda dos veces, y así.
+        let puestos = [a, a, b, b, c, c, d, d];
+        let mut palabras = [0u32; 3];
+        for (i, v) in puestos.into_iter().enumerate() {
+            let bit = i * 12;
+            let corrido = v << (bit % 32);
+            if let Some(p) = palabras.get_mut(bit / 32) {
+                *p |= corrido as u32;
+            }
+            if let Some(p) = palabras.get_mut(bit / 32 + 1) {
+                *p |= (corrido >> 32) as u32;
+            }
+        }
+        let w5 = self.t.leer(base + 5 * 4) & !r::W5_CUENTAS_Y_ANCHO;
+        let w5 = w5 | ancho << 12 | if cambio > 0 { cambio - 1 } else { 7 } << 5;
+        self.t.escribir(m.wtbl_on + r::WTBL_RIUCR0, w5);
+        for (i, p) in palabras.into_iter().enumerate() {
+            self.t.escribir(m.wtbl_on + r::WTBL_RIUCR0 + 4 + 4 * i as u32, p);
+        }
+        self.t.escribir(actualizar, u32::from(fila) | r::UPDATE_TASAS | r::UPDATE_CUENTA);
+        self.t.cambiar(base + 27 * 4, 3 << 5, ancho << 5);
+        esperar(&mut self.t, "que la tabla tome las tasas", 5_000, actualizar, r::UPDATE_OCUPADO, 0).map(|_| ())
     }
 
     // --- Envíos -------------------------------------------------------------------
@@ -639,6 +693,7 @@ impl Chip {
             sin_acuse: true,
             agregable: false,
             tasa: Some((&tasa, 1)),
+            cadena: 0,
             rts: false,
             ldpc: false,
             marca: 0,
@@ -672,13 +727,23 @@ impl Chip {
         let antenas = (1u8 << self.cadenas.clamp(1, 4)) - 1;
         Capacidades {
             reparto: Reparto::Equipo,
+            descarga: if self.vigila_radar() { descarga::RADAR } else { 0 },
+            radar_ancho_max: self.vigila_radar().then_some(Ancho::M80),
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
             bandas,
-            cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
+            cifrados: alloc::vec![
+                Cifrado::Wep40,
+                Cifrado::Wep104,
+                Cifrado::Tkip,
+                Cifrado::Ccmp128,
+                Cifrado::Ccmp256,
+                Cifrado::Gcmp128,
+                Cifrado::Gcmp256,
+            ],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,
-            intentos_tasa: 1,
+            intentos_tasa: 4,
             nombres_por_busqueda: 4,
             extra_busqueda: 300,
             ventana_rx: 64,
@@ -829,8 +894,31 @@ impl Chip {
         }
     }
 
+    /// Un evento del MCU sin pedir: de ellos solo importa el del radar.
+    fn evento(&mut self, p: &[u8]) {
+        let generacion = Generacion::Connac1;
+        let Some(e) = mcu::leer_evento(generacion, p) else { return };
+        if e.eid != radar::EVENTO_EXTENDIDO || e.ext != radar::EXTENDIDO_RADAR {
+            return;
+        }
+        // La banda y si fue un pulso largo, de repetición constante o escalonada.
+        let Some(r) = p.get(generacion.cabecera_evento()..generacion.cabecera_evento() + 4) else { return };
+        if r[1..].iter().all(|x| *x == 0) {
+            return;
+        }
+        if let Some(mhz) = self.radar_visto(r[0]) {
+            self.eventos.push(Evento::Radar { mhz });
+        }
+    }
+
+    /// El MT7663 no tiene detector de radar.
+    fn vigila_radar(&self) -> bool {
+        !self.es_7663() && self.sirve(Banda::G5)
+    }
+
     fn procesar(&mut self, p: &[u8], n: &mut Novedades) {
         match tarjeta::clase(p) {
+            Some(tarjeta::CLASE_EVENTO) => self.evento(p),
             Some(tarjeta::CLASE_DATOS | tarjeta::CLASE_DATOS_DEL_MCU) => self.recibir(p, n),
             Some(tarjeta::CLASE_ESTADO) => self.estados(p, n),
             // Los eventos sin pedir (registro, temperatura) no cambian nada.
@@ -852,7 +940,10 @@ impl Chip {
         for p in &llegada.paquetes {
             self.procesar(p, &mut n);
         }
-        self.mcu.sueltos.clear();
+        // Los que llegaron mientras se esperaba la respuesta de una orden.
+        for p in core::mem::take(&mut self.mcu.sueltos) {
+            self.evento(&p);
+        }
         n.hay_lugar = llegada.hay_lugar;
         if llegada.errores != 0 {
             self.rearrancar = Some(format!("el firmware dio el error {:#010x}", llegada.errores));
@@ -872,6 +963,7 @@ impl Chip {
 
     /// Olvida todo lo puesto en el firmware (tras reiniciarlo).
     pub fn olvidar(&mut self) {
+        self.vigia = None;
         self.vifs = [None, None, None, None];
         self.pares.clear();
         self.contextos.clear();
@@ -905,6 +997,14 @@ impl Chip {
 
     fn vigilar(&mut self) {
         let t = ahora();
+        match self.repasar_radar(t) {
+            Ok(Some(c)) => match self.sintonizar(&c, ordenes::CAMBIO_NORMAL) {
+                Ok(()) => self.eventos.push(Evento::CanalLibre { mhz: c.primario }),
+                Err(f) => self.diario.avisar(format!("volver al canal tras oír los radares: {}", f)),
+            },
+            Ok(None) => {}
+            Err(f) => self.diario.avisar(format!("vigilar radares: {}", f)),
+        }
         if self.permanencia.is_some_and(|(_, hasta)| t >= hasta) {
             self.dejar_de_permanecer();
         }
@@ -914,5 +1014,41 @@ impl Chip {
         if self.rearrancar.is_none() && self.mcu.sin_respuesta == 0 && self.encendida && self.cuentas.rx_tramas > 0 {
             self.rearranques = 0;
         }
+    }
+}
+
+impl Vigilante for Chip {
+    fn detector(&self) -> radar::Detector {
+        radar::Detector::Mt7615
+    }
+
+    fn vigia(&mut self) -> &mut Option<radar::Vigia> {
+        &mut self.vigia
+    }
+
+    fn region_de_radar(&self) -> u8 {
+        self.region.as_ref().map_or(0, |r| r.radar)
+    }
+
+    fn orden_de_radar(&mut self, m: radar::Mando) -> Result<(), Fallo> {
+        match m {
+            radar::Mando::Extendida(orden, cuerpo) => self.ext(orden, &cuerpo),
+            radar::Mando::Unificada(..) => Err(Fallo::no_soportado("esa orden del detector de radar")),
+        }
+    }
+
+    fn canal_de_la_banda(&self, rdd: u8) -> Option<Canal> {
+        self.canal.filter(|_| rdd == 0)
+    }
+
+    fn punto_con_radar(&self) -> Option<(u8, Canal)> {
+        if !self.vigila_radar() {
+            return None;
+        }
+        self.vifs.iter().enumerate().find_map(|(i, v)| {
+            v.as_ref().filter(|v| v.modo == Modo::PuntoAcceso && v.bss)?;
+            let c = self.canal_de(i).filter(|c| radar::pide_vigilar(self.region.as_ref(), c))?;
+            Some((0, c))
+        })
     }
 }
