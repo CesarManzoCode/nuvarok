@@ -19,6 +19,8 @@ pub struct Paquete<'a> {
     pub ppdu: u8,
     /// Al principio de los datos van los del MAC.
     pub datos_mac: bool,
+    /// La banda base (0 o 1) que la recibió.
+    pub banda: u8,
     /// Los 802.11be codifican de otra forma la tasa y la cabecera del informe.
     be: bool,
     tasa: u16,
@@ -95,6 +97,7 @@ pub fn paquete_be(b: &[u8]) -> Option<Paquete<'_>> {
         datos,
         ppdu: ((w4 >> 8) & 0x7) as u8,
         datos_mac: tipo == INFORME,
+        banda: u8::from(w0 & 1 << 30 != 0),
         be: true,
         tasa: (w4 >> 20) as u16,
         ancho: ((w4 >> 12) & 0x7) as u8,
@@ -135,6 +138,7 @@ impl<'a> Iterator for Paquetes<'a> {
             datos,
             ppdu: ((w1 >> 4) & 0x7) as u8,
             datos_mac: w0 & 1 << 23 != 0,
+            banda: 0,
             be: false,
             tasa: ((w1 >> 16) & 0x1ff) as u16,
             ancho: (w1 >> 30) as u8,

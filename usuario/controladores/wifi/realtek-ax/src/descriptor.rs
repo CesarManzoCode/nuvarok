@@ -12,10 +12,13 @@ use crate::chip::Chip;
 /// Las colas del planificador: las de acceso son 0 a 3.
 pub const COLA_ALTA: u8 = 0x11;
 pub const COLA_GESTION: u8 = 0x12;
+/// La gestión por la segunda banda de los 802.11be.
+pub const COLA_GESTION_1: u8 = 0x1a;
 
 /// Los canales de envío.
 pub const CANAL_GESTION: u8 = 8;
 pub const CANAL_ALTA: u8 = 9;
+const CANAL_GESTION_1: u8 = 10;
 
 /// El cifrado como lo numera el motor del chip.
 #[derive(Clone, Copy)]
@@ -65,6 +68,11 @@ pub struct Descriptor {
     pub intentos: Option<u8>,
     /// Pedir el informe de entrega con este número (0 a 15).
     pub informe: Option<u8>,
+    /// Entre MLD: el chip pone en la cabecera las direcciones del enlace.
+    pub mld: bool,
+    /// Sale por el enlace de su MACID; si no, el MACID es el principal y el
+    /// chip elige el enlace (solo se mira entre MLD).
+    pub enlace_fijo: bool,
 }
 
 fn si(v: bool, bit: u32) -> u32 {
@@ -169,8 +177,9 @@ impl Descriptor {
             | si(self.agregar.is_some(), 14)
             | si(self.cortar, 15)
             | u32::from(self.largo & 0x3fff);
-        // La secuencia del equipo, y sin reparto entre enlaces.
-        cuerpo[3] = u32::from(self.secuencia & 0x0fff) | 1 << 13;
+        // La secuencia del equipo y, entre MLD, quién elige el enlace.
+        cuerpo[3] = u32::from(self.secuencia & 0x0fff) | si(self.mld, 12) | si(!self.mld || self.enlace_fijo, 13);
+        cuerpo[6] = si(self.mld, 13);
         if let Some(n) = numero {
             let n = n.to_le_bytes();
             cuerpo[4] = u32::from(n[0]) << 16 | u32::from(n[1]) << 24;
@@ -209,6 +218,7 @@ pub fn canal_de(chip: Chip, via: Via, cola: u8) -> u8 {
     let dos = via == Via::Usb && matches!(chip, Chip::R8852a | Chip::R8852c);
     match cola {
         COLA_GESTION => CANAL_GESTION,
+        COLA_GESTION_1 => CANAL_GESTION_1,
         COLA_ALTA if dos => CANAL_GESTION,
         COLA_ALTA => CANAL_ALTA,
         0 => 0,

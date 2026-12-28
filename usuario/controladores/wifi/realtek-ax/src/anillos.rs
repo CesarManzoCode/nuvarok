@@ -1,5 +1,5 @@
-//! Los anillos de envío por PCIe: seis canales (los cuatro de acceso, gestión y
-//! alta). Cada descriptor de búfer apunta a una página con el descriptor de
+//! Los anillos de envío por PCIe: los cuatro de acceso, gestión y alta, y en
+//! los 802.11be la gestión de la segunda banda. Cada descriptor de búfer apunta a una página con el descriptor de
 //! envío, el número de la página y dónde está la trama; el chip devuelve ese
 //! número en el informe de entrega y ahí se libera la página.
 
@@ -14,6 +14,7 @@ use crate::chip::Chip;
 use crate::descriptor::{self, Descriptor};
 
 const CANALES: [u8; 6] = [0, 1, 2, 3, 8, 9];
+const CANALES_BE: [u8; 7] = [0, 1, 2, 3, 8, 9, 10];
 /// Los bits de parada de estos canales en el registro de paradas.
 pub const BITS_DE_PARADA: u32 = 0x0003_0f00;
 /// El doble que páginas: el anillo nunca se llena.
@@ -79,6 +80,7 @@ fn registro(chip: Chip, canal: u8) -> Registro {
         let (numero, indice, base) = match canal {
             0..=3 => (0xb030 + 2 * c, 0xb100 + 4 * c, 0xb200 + 8 * c),
             8 => (0xb040, 0xb120, 0xb240),
+            10 => (0xb044, 0xb128, 0xb250),
             _ => (0xb042, 0xb124, 0xb248),
         };
         return Registro { numero, indice, base, reparto: None };
@@ -106,9 +108,10 @@ fn registro(chip: Chip, canal: u8) -> Registro {
 }
 
 impl Salidas {
-    pub fn nuevas(asignador: &Dma) -> Result<Salidas, Fallo> {
-        let mut canales = Vec::with_capacity(CANALES.len());
-        for numero in CANALES {
+    pub fn nuevas(asignador: &Dma, chip: Chip) -> Result<Salidas, Fallo> {
+        let numeros: &[u8] = if chip.es_be() { &CANALES_BE } else { &CANALES };
+        let mut canales = Vec::with_capacity(numeros.len());
+        for &numero in numeros {
             canales.push(Canal {
                 numero,
                 anillo: asignador.coherente(ENTRADAS * 8)?,

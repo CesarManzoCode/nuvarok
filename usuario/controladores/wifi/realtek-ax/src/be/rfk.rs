@@ -27,7 +27,7 @@ const CLASE_AVISAR: u32 = 0xa;
 const HECHO: u8 = 1;
 /// El primer firmware con el formato de aviso previo que se manda aquí, y el
 /// primero que ya no lo necesita.
-const VERSION_MINIMA: u32 = 0x0023_3100;
+pub const VERSION_MINIMA: u32 = 0x0023_3100;
 const VERSION_SIN_AVISO: u32 = 0x0023_5400;
 
 /// Lo que llegó mientras se esperaba una calibración, para atenderlo después.
@@ -45,6 +45,21 @@ pub struct Calibrador<'a> {
     /// La versión del firmware en marcha.
     pub version: u32,
     pub corte: u8,
+    /// Con las dos bandas base en uso: la que se calibra y el canal de cada
+    /// una. Cada una tiene su cadena (la 0 con la A y la 1 con la B).
+    pub enlaces: Option<(u8, [Sintonia; 2])>,
+}
+
+/// El registro de canal de la radio, como se escribe en ella.
+fn registro_de_canal(s: &Sintonia) -> u32 {
+    let banda = if s.seis {
+        0x3 << 16
+    } else if s.cinco {
+        0x1 << 16 | 0x1 << 8
+    } else {
+        0
+    };
+    u32::from(s.central) | u32::from(s.ancho) << 10 | banda
 }
 
 impl Calibrador<'_> {
@@ -85,50 +100,54 @@ impl Calibrador<'_> {
         }
     }
 
-    /// Le cuenta al firmware en qué canal va a calibrar. Con un solo enlace,
-    /// sus resultados van siempre al primer juego de tablas.
+    /// La banda base que se calibra y sus cadenas (bit 0 la A, bit 1 la B).
+    fn donde(&self) -> (u8, u8) {
+        self.enlaces.map_or((0, 3), |(banda, _)| (banda, 1 << banda))
+    }
+
+    /// Le cuenta al firmware en qué canal va a calibrar, y en qué canal está
+    /// cada cadena. Sus resultados van siempre al primer juego de tablas.
     fn avisar_canal(&mut self, r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {
         if self.version < VERSION_MINIMA {
             return Err(Fallo::nuevo(Causa::NoSoportado, "el firmware es anterior al 0.35.49"));
         }
-        let banda = if s.seis { 2u32 } else { u32::from(s.cinco) };
-        let canal = u32::from(s.central);
-        let ancho = u32::from(s.ancho);
-        // Dos cadenas en la primera banda base.
-        const MODO: u32 = 0x1002;
+        // El modo: las dos cadenas en la primera banda base o una en cada una.
+        let (phy, canales, modo, partidas) = match self.enlaces {
+            Some((phy, canales)) => (u32::from(phy), canales, 0x1011u32, 1u32),
+            None => (0, [*s, *s], 0x1002, 0),
+        };
+        let banda = |x: &Sintonia| if x.seis { 2u32 } else { u32::from(x.cinco) };
         if self.version < VERSION_SIN_AVISO {
             let mut p = [0u32; 21];
-            // Por cadena, tres juegos de (canal) y tres de (banda).
-            for cadena in 0..2 {
-                p[cadena * 3] = canal;
-                p[6 + cadena * 3] = banda;
-                p[13 + cadena] = canal;
-                p[15 + cadena] = banda;
-                p[19 + cadena] = ancho;
+            // Por cadena, tres juegos de (canal) y tres de (banda); después el
+            // modo, lo puesto en cada una, la banda base y si van partidas.
+            for (cadena, c) in canales.iter().enumerate() {
+                p[cadena * 3] = u32::from(c.central);
+                p[6 + cadena * 3] = banda(c);
+                p[13 + cadena] = u32::from(c.central);
+                p[15 + cadena] = banda(c);
+                p[19 + cadena] = u32::from(c.ancho);
             }
-            p[12] = MODO;
-            // El registro de canal de la radio, como se escribe en ella.
+            p[12] = modo;
+            p[17] = phy;
+            p[18] = partidas;
             let carga: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
             self.pedir(r, 0x8, &carga, 5, "de aviso previo")?;
         }
-        let mut rf18 = canal | ancho << 10;
-        if s.seis {
-            rf18 |= 0x3 << 16;
-        } else if s.cinco {
-            rf18 |= 0x1 << 16 | 0x1 << 8;
-        }
+        let rf18 = registro_de_canal(s);
+        let [a, b] = canales.map(|c| registro_de_canal(&c));
         // Antes: tres juegos por cadena y el puesto en cada una. Después:
-        // los juegos compartidos, el de cada cadena, el modo y, detrás, la
-        // banda base y el juego que usa.
+        // los juegos compartidos, el de cada cadena, el modo, si van partidas
+        // y, detrás, la banda base y el juego que usa.
         let nuevo = self.version >= VERSION_SIN_AVISO;
         let v: &[u32] = if nuevo {
-            &[rf18, 0, 0, rf18, rf18, MODO, 0]
+            &[rf18, 0, 0, a, b, modo, partidas]
         } else {
-            &[rf18, rf18, 0, 0, 0, 0, rf18, rf18, MODO]
+            &[a, b, 0, 0, 0, 0, a, b, modo]
         };
         let mut carga: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
         if nuevo {
-            carga.extend_from_slice(&[0, 0]);
+            carga.extend_from_slice(&[phy as u8, 0]);
         }
         self.mandar(r, CLASE_AVISAR, 0xf, &carga)
     }
@@ -143,7 +162,8 @@ impl Calibrador<'_> {
 
     fn continua_de_recepcion(&mut self, r: &mut Regs<Bus>, s: &Sintonia, del_canal: bool, ms: u64) -> Result<(), Fallo> {
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
-        let mut p = [8, 0, 0, 3, banda, s.ancho, s.central, 0, u8::from(del_canal)];
+        let (phy, cadenas) = self.donde();
+        let mut p = [8, phy, 0, cadenas, banda, s.ancho, s.central, 0, u8::from(del_canal)];
         // Los firmware viejos no llevan el último dato.
         let largo = if self.version < 0x0023_2a00 { 8 } else { 9 };
         p[0] = largo as u8;
@@ -158,17 +178,20 @@ impl Calibrador<'_> {
         s: &Sintonia,
         lazo: &Lazo,
     ) -> Result<(), Fallo> {
-        let abiertas = r.l32(0x1_0398);
-        r.e32(0x1_0398, abiertas & !0x3_ffff);
+        // Las colas del MAC de la banda base que se calibra.
+        let colas = 0x1_0398 + 0x4000 * u32::from(self.donde().0);
+        let abiertas = r.l32(colas);
+        r.e32(colas, abiertas & !0x3_ffff);
         let hecho = self.calibrar(r, s, lazo);
-        r.e32(0x1_0398, abiertas);
+        r.e32(colas, abiertas);
         hecho?;
         r.comprobar("calibrar el canal")
     }
 
     fn calibrar(&mut self, r: &mut Regs<Bus>, s: &Sintonia, lazo: &Lazo) -> Result<(), Fallo> {
         // Las dos cadenas fuera del modo de envío.
-        for cadena in 0..2 {
+        let (_, cadenas) = self.donde();
+        for cadena in (0..2).filter(|c| cadenas & 1 << c != 0) {
             let mut modo = 2;
             espera::hasta(5_000, || {
                 modo = phy::rf_leer(r, cadena, 0x00, 0xf_0000).unwrap_or(2);
@@ -177,19 +200,21 @@ impl Calibrador<'_> {
         }
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
         self.avisar_canal(r, s)?;
-        let comun = [8, 2, 0, 3, banda, s.ancho, s.central, self.corte];
+        let (phy, cadenas) = self.donde();
+        let comun = [8, 2, phy, cadenas, banda, s.ancho, s.central, self.corte];
         self.pedir(r, 0x4, &comun, 54, "de la ganancia de envío")?;
-        let iq = [8, 0, 0, 3, banda, s.ancho, s.central, self.corte];
+        let iq = [8, 0, phy, cadenas, banda, s.ancho, s.central, self.corte];
         self.pedir(r, 0x1, &iq, 84, "del desequilibrio I/Q")?;
-        self.pedir(r, 0x0, &lazo.orden(s, false, self.corte), 20, "del lazo de potencia")?;
-        let dpd = [8, 0, 1, 3, banda, s.ancho, s.central, 0];
+        self.pedir(r, 0x0, &lazo.orden(s, false, self.corte, phy), 20, "del lazo de potencia")?;
+        let dpd = [8, phy, 1, cadenas, banda, s.ancho, s.central, 0];
         self.pedir(r, 0x3, &dpd, 34, "de la predistorsión")?;
         self.continua_de_recepcion(r, s, true, 32)
     }
 
     /// El ajuste rápido del lazo al recorrer otra banda.
     pub fn al_recorrer(&mut self, r: &mut Regs<Bus>, s: &Sintonia, lazo: &Lazo) -> Result<(), Fallo> {
-        self.pedir(r, 0x0, &lazo.orden(s, true, self.corte), 6, "del lazo de potencia al recorrer")
+        let (phy, _) = self.donde();
+        self.pedir(r, 0x0, &lazo.orden(s, true, self.corte, phy), 6, "del lazo de potencia al recorrer")
             .con("ajustar la potencia en la banda nueva")
     }
 }
@@ -240,12 +265,12 @@ impl Lazo {
 
     /// La orden del lazo: los ajustes de fábrica del canal y las tablas de
     /// cuánto cambia la potencia con la temperatura.
-    fn orden(&self, s: &Sintonia, al_recorrer: bool, corte: u8) -> Vec<u8> {
+    fn orden(&self, s: &Sintonia, al_recorrer: bool, corte: u8, phy: u8) -> Vec<u8> {
         const LARGO: usize = 300;
         let mut p = alloc::vec![0u8; LARGO];
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
         let cabecera =
-            [LARGO as u8, (LARGO >> 8) as u8, 0, s.central, s.ancho, banda, 1, corte];
+            [LARGO as u8, (LARGO >> 8) as u8, phy, s.central, s.ancho, banda, 1, corte];
         for (d, v) in p.iter_mut().zip(cabecera) {
             *d = v;
         }

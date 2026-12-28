@@ -1,7 +1,8 @@
 //! La banda base y la radio de los 802.11be: sus registros, las tablas que
 //! trae el archivo de firmware, lo que se ajusta al encender y el cambio de
 //! canal. El chip tiene dos bandas base; con un solo enlace la primera usa las
-//! dos cadenas y la segunda queda preparada y sin canal.
+//! dos cadenas y la segunda queda preparada y sin canal, y con dos enlaces
+//! cada una lleva el suyo con una cadena.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -57,6 +58,19 @@ fn en_la_segunda(d: u32) -> u32 {
         0x04..=0x0f | 0x20..=0x2b | 0x40..=0x4f | 0x60..=0x6f | 0xe4..=0xe5 | 0xe8..=0xed => d + 0x1000,
         _ => d,
     }
+}
+
+/// El registro de la banda base `banda` que en la primera está en `d`.
+fn en_la_banda(banda: u8, d: u32) -> u32 {
+    if banda == 1 { en_la_segunda(d) } else { d }
+}
+
+/// Las dos bandas base en uso, cada una con su canal y su cadena (la 0 con la
+/// A y la 1 con la B): cuál se sintoniza y el ancho de cada una.
+#[derive(Clone, Copy)]
+pub struct Reparto {
+    pub banda: u8,
+    pub anchos: [u8; 2],
 }
 
 /// Un campo que se escribe en las dos bandas base.
@@ -232,7 +246,7 @@ fn tramo(s: &Sintonia) -> u32 {
     }
 }
 
-fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia) {
+fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia, base: u8) {
     let banda = tramo(s);
     // Un juego para 20 y 40 MHz y otro para los anchos mayores.
     let ancho = u32::from(s.ancho >= 2);
@@ -250,7 +264,7 @@ fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia) {
                 let desde = if bw == 3 && sub != 0 { 4 } else { 0 };
                 if let Some(sitios) = RPL.get(bw) {
                     for (&(d, m), &v) in sitios.iter().skip(desde).take(4).zip(&bytes) {
-                        poner_campo(r, d + paso, m, u32::from(v));
+                        poner_campo(r, en_la_banda(base, d + paso), m, u32::from(v));
                     }
                 }
                 continue;
@@ -267,7 +281,7 @@ fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia) {
         };
         for (&(baja, alta), &v) in sitios.iter().skip(desde).take(cuantos).zip(&bytes) {
             let (d, m) = if s.cinco { alta } else { baja };
-            poner_campo(r, d + paso, m, u32::from(v));
+            poner_campo(r, en_la_banda(base, d + paso), m, u32::from(v));
         }
     }
 }
@@ -451,9 +465,20 @@ fn reiniciar_potencia(r: &mut Regs<Bus>) {
 }
 
 /// Los sintetizadores de la radio: con las dos cadenas en una banda base basta
-/// el de la primera.
-fn sintetizadores(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
-    if corte == 0 {
+/// el de la primera; con una en cada banda base van los dos.
+fn sintetizadores(r: &mut Regs<Bus>, corte: u8, los_dos: bool) -> Result<(), Fallo> {
+    if los_dos {
+        for cadena in 0..2 {
+            if corte == 0 {
+                for v in [0x3, 0x2, 0x3] {
+                    rf_escribir(r, cadena, 0xa0, 0xc, v)?;
+                }
+            } else {
+                rf_escribir(r, cadena, 0xa0, 0xf, 0xf)?;
+            }
+        }
+        Ok(())
+    } else if corte == 0 {
         for v in [0x3, 0x2, 0x3] {
             rf_escribir(r, 0, 0xa0, 0xc, v)?;
         }
@@ -480,15 +505,19 @@ fn juego_de_calibracion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// El convertidor de una cadena: el de 160 MHz va con otros valores.
+fn convertidor(r: &mut Regs<Bus>, paso: u32, ancho: u8) {
+    let (a, b) = if ancho >= 3 { (0xd, 0x6) } else { (0xe, 0x7) };
+    poner_campo(r, 0x2a5c + paso, 0xf800_0000, a);
+    poner_campo(r, 0x2a60 + paso, 0x7, b);
+}
+
 /// La salida de las dos cadenas hacia la primera banda base.
 fn un_enlace(r: &mut Regs<Bus>, ancho: u8) {
     poner_campo(r, 0x6b48, 0x1, 0);
     poner_campo(r, 0x703c, 0x1000, 1);
-    // El convertidor de 160 MHz va con otros valores.
-    let (a, b) = if ancho >= 3 { (0xd, 0x6) } else { (0xe, 0x7) };
     for paso in [0, 0x100] {
-        poner_campo(r, 0x2a5c + paso, 0xf800_0000, a);
-        poner_campo(r, 0x2a60 + paso, 0x7, b);
+        convertidor(r, paso, ancho);
     }
     repartir(r);
 }
@@ -586,7 +615,7 @@ pub fn encender(
     r.quitar32(0x1_5a40, 1 << 16);
     un_enlace(r, 0);
     envoltura_de_potencia(r);
-    sintetizadores(r, corte).con("encender los sintetizadores")?;
+    sintetizadores(r, corte, false).con("encender los sintetizadores")?;
     juego_de_calibracion(r)?;
     relojes(r).con("ajustar los relojes de la radio")?;
     preparar_calibracion(r, calibracion, rfe, corte)?;
@@ -621,8 +650,9 @@ fn subcanal(s: &Sintonia) -> (u32, u32, u32) {
     }
 }
 
-/// La parte del cambio de canal que toca al MAC.
-fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia) {
+/// La parte del cambio de canal que toca al MAC `mac`.
+fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia, mac: u8) {
+    let paso = 0x4000 * u32::from(mac);
     let (de_20, de_40, de_80) = subcanal(s);
     let (modo, reparto) = match s.ancho {
         0 => (0, 0),
@@ -630,13 +660,13 @@ fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia) {
         2 => (2, de_20 | de_40 << 4),
         _ => (3, de_20 | de_40 << 4 | de_80 << 8),
     };
-    r.poner_campo8(0x1_0010, 0x7, modo);
-    r.e32(0x1_0088, reparto | (1 << de_20) << 16);
-    r.quitar8(0x1_0828, 0x13);
-    r.poner8(0x1_0828, if s.cinco { 0x03 } else { 0x10 });
+    r.poner_campo8(0x1_0010 + paso, 0x7, modo);
+    r.e32(0x1_0088 + paso, reparto | (1 << de_20) << 16);
+    r.quitar8(0x1_0828 + paso, 0x13);
+    r.poner8(0x1_0828 + paso, if s.cinco { 0x03 } else { 0x10 });
     let (normal, por_turnos) = if s.ancho > 0 { (0x41, 0x41) } else { (0x3f, 0x3e) };
-    r.poner_campo32(0x1_033c, 0x7f, normal);
-    r.poner_campo32(0x1_0370, 0x007f_0000, por_turnos);
+    r.poner_campo32(0x1_033c + paso, 0x7f, normal);
+    r.poner_campo32(0x1_0370 + paso, 0x007f_0000, por_turnos);
 }
 
 /// Los factores de corrección de portadora de cada canal de 2,4 GHz.
@@ -653,57 +683,57 @@ const CCK: [u32; 14] = [
 const FILTRO: [u32; 8] = [0x3a63ca, 0x2a833f, 0x1491f8, 0x03c0b0, 0xfccff1, 0xfccfc3, 0xfebfdc, 0xffdff7];
 const FILTRO_14: [u32; 8] = [0x3b13ff, 0x1c42de, 0xfdb0ad, 0xf60f6e, 0xfd8f92, 0x02d011, 0x01c02c, 0xfff00a];
 
-fn canal_de_banda_base(r: &mut Regs<Bus>, g: &Ganancias, f: &Fabrica, s: &Sintonia) {
+fn canal_de_banda_base(r: &mut Regs<Bus>, g: &Ganancias, f: &Fabrica, s: &Sintonia, base: u8) {
+    let bb = |d: u32| en_la_banda(base, d);
     let dos = !s.cinco;
     if dos {
         let i = usize::from(s.primario.saturating_sub(1)).min(13);
-        poner_campo(r, 0x6758, 0x7_ffff, BARKER.get(i).copied().unwrap_or(0));
-        poner_campo(r, 0x675c, 0x7_ffff, CCK.get(i).copied().unwrap_or(0));
+        poner_campo(r, bb(0x6758), 0x7_ffff, BARKER.get(i).copied().unwrap_or(0));
+        poner_campo(r, bb(0x675c), 0x7_ffff, CCK.get(i).copied().unwrap_or(0));
     }
 
-    poner_ganancias(r, g, s);
+    poner_ganancias(r, g, s, base);
     for d in [0x4160, 0x4560] {
-        poner_campo(r, d, 1 << 26, u32::from(dos));
+        poner_campo(r, bb(d), 1 << 26, u32::from(dos));
     }
     ganancia_de_fabrica(r, f, s);
     let mhz = u32::from(s.centro_mhz).max(1);
-    poner_campo(r, 0x6b4c, 0x1fff, mhz);
-    poner_campo(r, 0x6b50, 0x7f, ((1 << 18) + mhz / 2) / mhz);
+    poner_campo(r, bb(0x6b4c), 0x1fff, mhz);
+    poner_campo(r, bb(0x6b50), 0x7f, ((1 << 18) + mhz / 2) / mhz);
     if dos {
         let filtro = if s.central == 14 { &FILTRO_14 } else { &FILTRO };
         for (i, &v) in (0u32..).zip(filtro) {
-            poner_campo(r, 0x6684 + 4 * i, 0x00ff_ffff, v);
+            poner_campo(r, bb(0x6684 + 4 * i), 0x00ff_ffff, v);
         }
     }
-    poner_campo(r, 0x0734, 0x00ff_0000, indice_de_canal(s, s.primario));
+    poner_campo(r, bb(0x0734), 0x00ff_0000, indice_de_canal(s, s.primario));
 
     // El ancho.
     let (de_20, ..) = subcanal(s);
-    poner_campo(r, 0x6b54, 0x7000, u32::from(s.ancho));
-    poner_campo(r, 0x6b50, 0xc000_0000, 0);
-    poner_campo(r, 0x6b54, 0x0f00, if s.ancho == 0 { 0 } else { de_20 });
-    poner_campo(r, 0x625c, 0xc000_0000, 1);
+    poner_campo(r, bb(0x6b54), 0x7000, u32::from(s.ancho));
+    poner_campo(r, bb(0x6b50), 0xc000_0000, 0);
+    poner_campo(r, bb(0x6b54), 0x0f00, if s.ancho == 0 { 0 } else { de_20 });
+    poner_campo(r, bb(0x625c), 0xc000_0000, 1);
     let anchas = u32::from(s.ancho >= 2);
-    poner_campo(r, 0xe44c, 0x1, anchas);
-    poner_campo(r, 0xe54c, 0x1, anchas);
-    poner_campo(r, 0x6b4c, 1 << 31, u32::from(s.ancho == 1));
+    poner_campo(r, bb(0xe44c), 0x1, anchas);
+    poner_campo(r, bb(0xe54c), 0x1, anchas);
+    poner_campo(r, bb(0x6b4c), 1 << 31, u32::from(s.ancho == 1));
 
     // CCK solo existe en 2,4 GHz.
-    poner_campo(r, 0x0520, 0x1, u32::from(!dos));
-    poner_campo(r, 0x0700, 0x20, u32::from(dos));
-    poner_campo(r, 0x0c80, 1 << 31, u32::from(!dos));
+    poner_campo(r, bb(0x0520), 0x1, u32::from(!dos));
+    poner_campo(r, bb(0x0700), 0x20, u32::from(dos));
+    poner_campo(r, bb(0x0c80), 1 << 31, u32::from(!dos));
 
     // No hay interferencias propias que anular en este chip.
-    poner_campo(r, 0x4d34, 0x1, 0);
+    poner_campo(r, bb(0x4d34), 0x1, 0);
     for d in [0x41a0, 0x41ac, 0x45a0, 0x45ac] {
-        poner_campo(r, d, 0x1000, 0);
+        poner_campo(r, bb(d), 0x1000, 0);
     }
-    poner_campo(r, 0x0704, 0x2, 1);
-    reiniciar_potencia(r);
+    poner_campo(r, bb(0x0704), 0x2, 1);
 }
 
-/// El canal en los dos sintetizadores.
-fn canal_de_radio(r: &mut Regs<Bus>, s: &Sintonia, corte: u8) -> Result<(), Fallo> {
+/// El canal en los sintetizadores de `cadenas`.
+fn canal_de_radio(r: &mut Regs<Bus>, s: &Sintonia, corte: u8, cadenas: core::ops::Range<u8>) -> Result<(), Fallo> {
     let mut valor = u32::from(s.central);
     if s.seis {
         valor |= 0x3 << 16;
@@ -712,7 +742,7 @@ fn canal_de_radio(r: &mut Regs<Bus>, s: &Sintonia, corte: u8) -> Result<(), Fall
     }
     valor |= u32::from(s.ancho) << 10;
     const CAMPOS: u32 = 0x0003_0000 | 0x1c00 | 0x0300 | 0xff;
-    for cadena in 0..2 {
+    for cadena in cadenas {
         for dir in [0x18, 0x1_0018] {
             let v = rf_leer(r, cadena, dir, TODO_RF)?;
             rf_escribir(r, cadena, dir, TODO_RF, (v & !CAMPOS) | valor)?;
@@ -746,9 +776,35 @@ const COMPENSACION_5: [u32; 22] = [
     0x1512100d, 0x05001515, 0x100d0b08, 0x15151512,
 ];
 
-fn compensacion_digital(r: &mut Regs<Bus>, s: &Sintonia) {
-    let (a, b) = if s.cinco { (&COMPENSACION_5, &COMPENSACION_5) } else { (&COMPENSACION_2_A, &COMPENSACION_2_B) };
-    for (base, tabla) in [(0xba28, a), (0xbb28, b)] {
+/// Las mismas para una sola cadena por banda base.
+const COMPENSACION_2_A_UNO: [u32; 22] = [
+    0x012c0064, 0x04b00258, 0x00432710, 0x019000a7, 0x06400320, 0x0d05091d, 0x14d50fa0, 0x00000000, 0x01010000,
+    0x00000101, 0x01010101, 0x02020201, 0x02010000, 0x03030202, 0x00000303, 0x03020101, 0x06060504, 0x01010000,
+    0x06050403, 0x01000606, 0x05040202, 0x07070706,
+];
+const COMPENSACION_2_B_UNO: [u32; 22] = [
+    0x012c0064, 0x04b00258, 0x00432710, 0x019000a7, 0x06400320, 0x0d05091d, 0x14d50fa0, 0x01010000, 0x01010101,
+    0x00000101, 0x01010100, 0x01010101, 0x01010000, 0x02020202, 0x01000202, 0x02020101, 0x03030202, 0x02010000,
+    0x05040403, 0x01000606, 0x05040302, 0x07070605,
+];
+const COMPENSACION_5_UNO: [u32; 22] = [
+    0x012c0096, 0x044c02bc, 0x00322710, 0x015e0096, 0x03c8028a, 0x0bb80708, 0x17701194, 0x02020100, 0x03030303,
+    0x01000303, 0x05030302, 0x06060605, 0x06050300, 0x0a090807, 0x02000b0b, 0x09080604, 0x0d0d0c0b, 0x08060400,
+    0x110f0c0b, 0x05001111, 0x0d0c0907, 0x12121210,
+];
+
+/// Con dos bandas base cada una compensa su cadena como de un solo flujo.
+fn compensacion_digital(r: &mut Regs<Bus>, s: &Sintonia, sola: Option<u8>) {
+    let (a, b) = match (s.cinco, sola) {
+        (true, None) => (&COMPENSACION_5, &COMPENSACION_5),
+        (false, None) => (&COMPENSACION_2_A, &COMPENSACION_2_B),
+        (true, Some(_)) => (&COMPENSACION_5_UNO, &COMPENSACION_5_UNO),
+        (false, Some(_)) => (&COMPENSACION_2_A_UNO, &COMPENSACION_2_B_UNO),
+    };
+    for (cadena, base, tabla) in [(0, 0xba28, a), (1, 0xbb28, b)] {
+        if sola.is_some_and(|x| x != cadena) {
+            continue;
+        }
         for (i, &v) in (0u32..).zip(tabla) {
             escribir(r, base + 4 * i, v);
         }
@@ -756,70 +812,116 @@ fn compensacion_digital(r: &mut Regs<Bus>, s: &Sintonia) {
 }
 
 /// Detiene (o repone) el envío y la recepción mientras se cambia el canal.
-/// Devuelve las colas que estaban abiertas.
-pub fn parar(r: &mut Regs<Bus>) -> u32 {
+/// Devuelve las colas que estaban abiertas. `banda`: solo esa, con dos en uso
+/// (su MAC, su banda base y su cadena); sin ella, la única con las dos cadenas.
+pub fn parar(r: &mut Regs<Bus>, banda: Option<u8>) -> u32 {
     const COLAS: u32 = 0x3_ffff;
-    let abiertas = r.l32(0x1_0398);
-    r.e32(0x1_0398, abiertas & !COLAS);
-    r.quitar32(0x1_1440, 0x1);
+    let base = banda.unwrap_or(0);
+    let mac = 0x4000 * u32::from(base);
+    let bb = |d: u32| en_la_banda(base, d);
+    let abiertas = r.l32(0x1_0398 + mac);
+    r.e32(0x1_0398 + mac, abiertas & !COLAS);
+    r.quitar32(0x1_1440 + mac, 0x1);
     // Detección de radares, seguimiento de potencia y convertidores.
     for d in [0x2800, 0x2900] {
-        poner_campo(r, d, 0x2, 0);
+        poner_campo(r, bb(d), 0x2, 0);
     }
-    for d in [0xe610, 0xe710] {
-        poner_campo(r, d, 0x8, 1);
+    for (cadena, d) in [(0, 0xe610), (1, 0xe710)] {
+        if banda.is_none_or(|b| b == cadena) {
+            poner_campo(r, d, 0x8, 1);
+        }
     }
     let v = campo(r, 0x10fc, 0xff00_0000);
-    poner_campo(r, 0x10fc, 0xff00_0000, v | 0x3);
+    poner_campo(r, 0x10fc, 0xff00_0000, v | banda.map_or(0x3, |b| 1 << b));
     espera::pausa_us(40);
-    poner_campo(r, 0x0520, 0x1, 1);
-    poner_campo(r, 0x0c3c, 0x200, 1);
+    poner_campo(r, bb(0x0520), 0x1, 1);
+    poner_campo(r, bb(0x0c3c), 0x200, 1);
     espera::pausa_us(1);
-    poner_campo(r, 0x0704, 0x2, 0);
+    poner_campo(r, bb(0x0704), 0x2, 0);
     abiertas
 }
 
-pub fn reanudar(r: &mut Regs<Bus>, s: &Sintonia, abiertas: u32) {
+pub fn reanudar(r: &mut Regs<Bus>, s: &Sintonia, abiertas: u32, banda: Option<u8>) {
+    let base = banda.unwrap_or(0);
+    let mac = 0x4000 * u32::from(base);
+    let bb = |d: u32| en_la_banda(base, d);
     // Los informes de recepción vuelven, con su resumen y su CRC.
     r.poner_campo32(0x9c30, 0xff, 3);
-    r.e32(0x1_1440, 0x1 | 0x4 | 0x8 | 0x20 | 0x40);
+    r.e32(0x1_1440 + mac, 0x1 | 0x4 | 0x8 | 0x20 | 0x40);
     let v = campo(r, 0x10fc, 0xff00_0000);
-    poner_campo(r, 0x10fc, 0xff00_0000, v & !0x3);
+    poner_campo(r, 0x10fc, 0xff00_0000, v & !banda.map_or(0x3, |b| 1 << b));
     for d in [0x2800, 0x2900] {
-        poner_campo(r, d, 0x2, 1);
+        poner_campo(r, bb(d), 0x2, 1);
     }
-    for d in [0xe610, 0xe710] {
-        poner_campo(r, d, 0x8, 0);
+    for (cadena, d) in [(0, 0xe610), (1, 0xe710)] {
+        if banda.is_none_or(|b| b == cadena) {
+            poner_campo(r, d, 0x8, 0);
+        }
     }
-    poner_campo(r, 0x0704, 0x2, 1);
+    poner_campo(r, bb(0x0704), 0x2, 1);
     if !s.cinco {
-        poner_campo(r, 0x0520, 0x1, 0);
+        poner_campo(r, bb(0x0520), 0x1, 0);
     }
-    poner_campo(r, 0x0c3c, 0x200, 0);
-    r.e32(0x1_0398, abiertas);
+    poner_campo(r, bb(0x0c3c), 0x200, 0);
+    r.e32(0x1_0398 + mac, abiertas);
 }
 
-/// Pone el canal: MAC, banda base y radio, con el envío detenido.
+/// Con dos bandas base, cada convertidor a su ancho y las cadenas repartidas,
+/// una para cada una.
+fn dos_enlaces(r: &mut Regs<Bus>, anchos: [u8; 2]) {
+    poner_campo(r, 0x6b48, 0x1, 1);
+    poner_campo(r, 0x703c, 0x1000, 0);
+    for (paso, ancho) in [0, 0x100].into_iter().zip(anchos) {
+        convertidor(r, paso, ancho);
+    }
+    for v in [0x6180, 0x7bab, 0x3bab, 0x3aab] {
+        poner_campo(r, 0x0044, 0x0fff_f000, v);
+    }
+}
+
+/// Pone el canal: MAC, banda base y radio, con el envío detenido. Sin
+/// `reparto`, en la primera banda base con las dos cadenas; con él, en una de
+/// las dos con la suya.
 pub fn sintonizar(
     r: &mut Regs<Bus>,
     g: &Ganancias,
     f: &Fabrica,
     s: &Sintonia,
     corte: u8,
+    reparto: Option<Reparto>,
 ) -> Result<(), Fallo> {
+    let banda = reparto.map(|x| x.banda);
+    let base = banda.unwrap_or(0);
     poner_campo(r, 0x6b48, 0x1, 0);
-    repartir(r);
-    sintetizadores(r, corte)?;
+    if base == 0 {
+        repartir(r);
+    } else {
+        for v in [0xbbab, 0xafff, 0xefff, 0xeeff] {
+            poner_campo(r, 0x0044, 0x0fff_f000, v);
+        }
+    }
+    sintetizadores(r, corte, reparto.is_some())?;
     espera::pausa_ms(1);
-    let abiertas = parar(r);
-    canal_del_mac(r, s);
-    canal_de_banda_base(r, g, f, s);
-    let radio = canal_de_radio(r, s, corte);
-    reanudar(r, s, abiertas);
+    let abiertas = parar(r, banda);
+    canal_del_mac(r, s, base);
+    canal_de_banda_base(r, g, f, s, base);
+    match banda {
+        None => reiniciar_potencia(r),
+        Some(b) => {
+            let d = if b == 0 { 0xe60c } else { 0xe70c };
+            poner_campo(r, d, 1 << 16, 0);
+            poner_campo(r, d, 1 << 16, 1);
+        }
+    }
+    let radio = canal_de_radio(r, s, corte, banda.map_or(0..2, |b| b..b + 1));
+    reanudar(r, s, abiertas, banda);
     radio?;
-    compensacion_digital(r, s);
-    un_enlace(r, s.ancho);
-    sintetizadores(r, corte)?;
+    compensacion_digital(r, s, banda);
+    match reparto {
+        Some(x) => dos_enlaces(r, x.anchos),
+        None => un_enlace(r, s.ancho),
+    }
+    sintetizadores(r, corte, reparto.is_some())?;
     juego_de_calibracion(r)?;
     r.comprobar("sintonizar el canal")
 }

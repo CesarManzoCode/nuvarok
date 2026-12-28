@@ -478,12 +478,14 @@ fn tasas_be(t: &Tablas, banda: usize, ancho: u8, flujos: u8) -> Vec<u8> {
     v
 }
 
-/// Lo mismo que [`poner`] en los 802.11be.
-pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Result<(), Fallo> {
+/// Lo mismo que [`poner`] en los 802.11be. `mac`: el de la banda base en que
+/// está puesto el canal.
+pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido, mac: u8) -> Result<(), Fallo> {
     let canal = canal_de(t, s, pedido);
+    let paso = 0x4000 * u32::from(mac);
 
     // Por tasa: los cinco anchos, con uno y dos flujos.
-    let mut dir = 0x0001_1e00;
+    let mut dir = 0x0001_1e00 + paso;
     for ancho in 0..5u8 {
         for flujos in 0..2u8 {
             tira(r, &mut dir, &tasas_be(t, canal.banda, ancho, flujos));
@@ -495,10 +497,11 @@ pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) ->
     for (lugar, indice) in (0u32..).zip([4u8, 3, 2, 1, 0, 7, 6, 5]) {
         descuentos |= (t.tasa(canal.banda, 0, DESPLAZAMIENTO, indice, 0, 0) as u32 & 0xf) << (4 * lugar);
     }
-    r.e32(0x0001_1a30, descuentos);
-    phy::poner_campo(r, 0x6c04, 0x3, u32::from(canal.forma(OFDM) != 0));
+    r.e32(0x0001_1a30 + paso, descuentos);
+    // La página 0x6c de la segunda banda base está 0x1000 más allá.
+    phy::poner_campo(r, 0x6c04 + 0x1000 * u32::from(mac), 0x3, u32::from(canal.forma(OFDM) != 0));
 
-    let (mut dir, mut de_tonos) = (0x0001_1fac, 0x0001_2048);
+    let (mut dir, mut de_tonos) = (0x0001_1fac + paso, 0x0001_2048 + paso);
     for cadenas in 0..2u8 {
         tira(r, &mut dir, &canal.pagina(cadenas, s.ancho, [38, 54, 62, 68]));
         tira(r, &mut de_tonos, &canal.pagina_de_tonos(cadenas, s.ancho, 5, 16));
@@ -514,6 +517,6 @@ pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) ->
         phy::poner_campo(r, 0xe6a0 + cadena, 0x3ff0_0000, 0x12);
         phy::poner_campo(r, 0xe61c + cadena, 0x001f_f000, 126);
     }
-    r.poner_campo32(0x0001_1a20, 0x0007_fffe, 0);
+    r.poner_campo32(0x0001_1a20 + paso, 0x0007_fffe, 0);
     r.comprobar("cargar la potencia de envío del canal")
 }

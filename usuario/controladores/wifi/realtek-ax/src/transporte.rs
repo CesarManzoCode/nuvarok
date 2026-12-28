@@ -212,7 +212,7 @@ pub fn pcie(aparato: Aparato, chip: Chip, avisos: &Avisos) -> Result<Bus, Fallo>
         rx_buferes.push(asignador.coherente(TAMANO_RX)?);
     }
     let anillo = asignador.coherente(ENTRADAS * 8)?;
-    let salidas = Salidas::nuevas(&asignador)?;
+    let salidas = Salidas::nuevas(&asignador, chip)?;
     Ok(Bus::Pcie(Box::new(Pcie {
         _aparato: aparato,
         mmio,

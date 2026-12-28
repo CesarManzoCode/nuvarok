@@ -27,6 +27,8 @@ pub struct Alcance {
     pub a_160: bool,
     /// Llega a 4096-QAM.
     pub qam_4096: bool,
+    /// Puede tener dos enlaces a la vez de un mismo punto (MLO).
+    pub dos_enlaces: bool,
 }
 
 /// Las dos cadenas que este ejemplar tiene para enviar y para recibir.
@@ -180,7 +182,7 @@ pub fn de_radio(c: Cadenas, chip: Alcance) -> Capacidades {
     Capacidades {
         reparto: Reparto::Equipo,
         descarga: descarga::TASA | descarga::AHORRO | descarga::BALIZA,
-        sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR,
+        sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR | if chip.dos_enlaces { sabe::MULTIENLACE } else { 0 },
         bandas,
         cifrados: alloc::vec![Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
         combinaciones: alloc::vec![
@@ -193,6 +195,11 @@ pub fn de_radio(c: Cadenas, chip: Alcance) -> Capacidades {
         ventana_tx: 64,
         mtu_maximo: 2304,
         max_estaciones: u16::from(ESTACIONES),
+        // Los dos a la vez (sin EMLSR), uno en cada banda base: el campo de
+        // enlaces simultáneos cuenta desde 0.
+        enlaces: if chip.dos_enlaces { 2 } else { 0 },
+        eml: 0,
+        mld: u16::from(chip.dos_enlaces),
         ..Capacidades::default()
     }
 }
