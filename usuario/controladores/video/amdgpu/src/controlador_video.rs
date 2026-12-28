@@ -262,7 +262,7 @@ fn leer_ya(firmware: &Firmware, nombre: &str) -> Option<R<Vec<u8>>> {
 
 /// Cómo piden los colores del cable.
 fn colores(e: &Encender) -> Colores {
-    Colores { bits: e.bits, colorimetria: e.colorimetria, hdr: e.hdr }
+    Colores { bits: e.bits, colorimetria: e.colorimetria, hdr: e.hdr, codificacion: e.codificacion }
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -722,8 +722,8 @@ impl Radeon {
     }
 
     fn revisar_senal(&self, c: &CambioPantalla, e: &Encender) -> Result<(), Fallo> {
-        if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
-            return Err(Fallo::no_soportado("otra codificación que RGB en el cable"));
+        if self.solo_firmware() && !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
+            return Err(Fallo::no_soportado("otra codificación que RGB en el cable en esta generación"));
         }
         let con_imagen = c.planos.iter().any(|p| p.plano == ClasePlano::Primario && p.estado.is_some());
         if !con_imagen && self.puestos.get(&c.conector).is_none_or(|p| p.imagen.is_none()) {
@@ -1825,11 +1825,14 @@ impl ControladorVideo for Radeon {
             let visto = self.encendidas().iter().any(|x| x.conector == c.conector && igual(&x.modo));
             let bytes = match &e.monitor {
                 Some(b) => b.clone(),
-                None if visto && colores(e) == (Colores { bits: e.bits, ..Colores::default() }) && e.bits <= 8 => continue,
+                None if visto
+                    && matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb)
+                    && colores(e) == (Colores { bits: e.bits, codificacion: e.codificacion, ..Colores::default() })
+                    && e.bits <= 8 => continue,
                 None => self.edid(c.conector)?,
             };
             let monitor = Edid::leer(&bytes)?;
-            if !visto && !monitor.modos().iter().any(igual) {
+            if !visto && !monitor.modos().iter().chain(monitor.modos_420().iter()).any(igual) {
                 return Err(argumento(format!("el monitor del conector {} no declara el modo {:?}", c.conector, e.modo)));
             }
             self.pantalla()?.revisar_modo(&*self.e.regs, c.conector as usize, &e.modo, &monitor, &colores(e))?;
