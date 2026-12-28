@@ -130,14 +130,21 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 
 - **De fábrica** no se cambia ningún voltaje ni se toca el ventilador: relojes y voltajes
   se gobiernan desde que se pide un perfil.
-- **Relojes**: en Carrizo y Stoney reparte su SMU, y en Kaveri, Kabini y Mullins su SMC
-  (`energia/dpm_kv.rs`); el perfil le pone los niveles. En Southern y Sea Islands con
+- **Relojes**: en Carrizo y Stoney reparte su SMU, en Kaveri, Kabini y Mullins su SMC
+  (`energia/dpm_kv.rs`) y en Polaris 10, 11 y 12 su SMC con las tablas que se arman en
+  `energia/polaris/`; el perfil le pone los niveles. El reparto se enciende al pedir el
+  primer perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
+  En Polaris, además, la memoria va a su reloj más alto salvo en ahorro, donde queda en el
+  del arranque. En Southern y Sea Islands con
   tarjeta, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
   niveles de PowerPlay; en automático sube al haber trabajo y baja tras unos segundos sin
   él. El voltaje solo se cambia donde se puede releer (Sea Islands con tarjeta), nunca
   por encima del máximo de la tabla de la placa, antes que el reloj al subir y después al
   bajar, y nunca por debajo del de arranque porque la memoria queda como estaba. Cada
   cambio se relee; si no quedó lo pedido se deshace y no se vuelve a subir.
+- **Topes de la placa** (Polaris): los vatios, los amperios y las temperaturas de la
+  tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes son los de su
+  tabla (los identificadores de fuga, los que dé su BIOS), entre 500 y 1300 mV.
 - **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
   10 °C (sin tocar el voltaje si no se pidió perfil).
 - **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el chip. Con el perfil de
@@ -149,8 +156,8 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   programa por un pánico (`panico::al_morir`, que es uno solo para todo el programa).
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
   arranque.
-- **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia de
-  Southern Islands; no en Topaz ni Vega M.
+- **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia; no
+  en Topaz ni Vega M. UVD y VCE ponen las suyas.
 
 ## Órdenes de los programas
 `Capacidades::arquitectura` es `gfx6`, `gfx7` o `gfx8`.
@@ -187,16 +194,19 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   tasa supone 30 cuadros por segundo. Ningún trabajo de video es asíncrono y no se
   espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
 - **Energía**:
-  - No se arman las tablas del SMC de las tarjetas: Tonga, Fiji, Topaz, Polaris y Vega M
-    quedan a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento contesta
-    `NoSoportado`. En Southern y Sea Islands con tarjeta no hay reparto por el SMC ni
-    cambia el reloj de la memoria.
+  - No se arman las tablas del SMC de Topaz, Tonga, Fiji ni Vega M: quedan a los relojes
+    de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`. En
+    Southern y Sea Islands con tarjeta no hay reparto por el SMC ni cambia el reloj de la
+    memoria.
+  - Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo, detector de picos ni
+    cambio del enlace por el SMC; con varios monitores el cambio del reloj de memoria
+    puede parpadear.
   - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
     reparto del puente norte ni sueño profundo.
-  - Los topes de potencia y corriente se informan y no se programan; el trait no tiene
-    cómo cambiar topes ni curva.
-  - Compuertas de reloj y de energía de los bloques de gráficos, SDMA (desde Sea
-    Islands), UVD, VCE y enlace PCIe; anchura del enlace y ASPM.
+  - Fuera de Polaris, los topes de potencia y corriente se informan y no se programan; el
+    trait no tiene cómo cambiar topes ni curva.
+  - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
+    anchura del enlace PCIe y ASPM.
   - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
 - **Ventilador tras una caída**: si el programa muere por una excepción de memoria (sin
   pánico) con la curva tomada, nadie lo devuelve; al volver a abrir se avisa que está en
