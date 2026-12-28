@@ -564,7 +564,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Decodificación AMD (H.264, HEVC, VP9, AV1, JPEG) y codificación H.264, HEVC y AV1 ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264 hasta DG1; en curso codificar HEVC, VP9 y AV1, y H.264 en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
-  - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
+  - [~] Varias pantallas y equipos con dos gráficas, con la dedicada sin alimentación por ACPI; falta en las AMD Navi, que van detrás de sus propios puentes ([video](docs/declaraciones/video.md))
   - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
   - [~] virtio-gpu, QXL, Bochs, VMware, VirtualBox y Hyper-V ([virtio-gpu](docs/declaraciones/ctl-video-virtio-gpu.md), [qxl](docs/declaraciones/ctl-video-qxl.md), [bochs](docs/declaraciones/ctl-video-bochs.md), [vmware-svga](docs/declaraciones/ctl-video-vmware-svga.md), [vbox](docs/declaraciones/ctl-video-vbox.md), [hyperv](docs/declaraciones/ctl-video-hyperv.md))
 - [ ] 37. Sonido
@@ -581,7 +581,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] SoundWire, micrófonos digitales y amplificadores ([soundwire](docs/declaraciones/soundwire.md), [codecs-soc](docs/declaraciones/codecs-soc.md), [ctl-sonido-codecs](docs/declaraciones/ctl-sonido-codecs.md), [ctl-sonido-cs35l](docs/declaraciones/ctl-sonido-cs35l.md))
   - [~] USB Audio 1, 2, 3 y 4 ([ctl-sonido-usb-audio](docs/declaraciones/ctl-sonido-usb-audio.md))
   - [~] MIDI por USB y serie ([usb-midi](docs/declaraciones/ctl-sonido-usb-midi.md), [midi-serie](docs/declaraciones/ctl-sonido-midi-serie.md))
-  - [~] HDMI y DisplayPort de Intel y NVIDIA; falta el aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
+  - [~] HDMI y DisplayPort de Intel y NVIDIA, con aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
 - [ ] 38. Entrada
   - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
   - [~] HID por I2C y Bluetooth ([hid-i2c](docs/declaraciones/ctl-entrada-hid-i2c.md), [bluetooth](docs/declaraciones/ctl-entrada-bluetooth.md))
