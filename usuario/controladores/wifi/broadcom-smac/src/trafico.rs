@@ -110,7 +110,7 @@ fn rapidez(t: Tasa, cadenas: u8, ht: bool) -> Option<(Rapidez, bool)> {
             Some((Rapidez::Legada(x100k), preambulo_corto))
         }
         // Solo 20 MHz e intervalo de guarda largo.
-        Tasa::Ht { mcs, ancho: Ancho::M20 | Ancho::M20SinHt, .. } if ht && u32::from(mcs) < 8 * cadenas.count_ones() => {
+        Tasa::Ht { mcs, ancho: Ancho::M20 | Ancho::M20SinHt, .. } if ht && u32::from(mcs) < 8 * cadenas.count_ones().min(2) => {
             Some((Rapidez::Mcs { mcs, corto: false }, false))
         }
         _ => None,
