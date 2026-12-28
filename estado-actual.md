@@ -562,7 +562,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
   - [ ] Decodificación y codificación AMD
-  - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG) y codificación H.264 en generación 9; en curso AV1 y codificar en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
+  - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264 hasta DG1; en curso codificar HEVC, VP9 y AV1, y H.264 en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
   - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
