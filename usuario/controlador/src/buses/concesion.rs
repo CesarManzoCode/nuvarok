@@ -18,6 +18,7 @@ use biblioteca::manija::Interrupcion;
 use biblioteca::{Aparato, Memoria};
 
 use crate::buses::acpi::{AparatoAcpi, PuertosEs};
+use crate::buses::sdio::AparatoSdio;
 use crate::buses::usb::AparatoUsb;
 use crate::fallo::Fallo;
 use crate::smbios::Equipo;
@@ -140,6 +141,18 @@ pub struct PciConFirmware {
 }
 
 pub const PCI_CON_FIRMWARE: &str = "pci-con-firmware";
+
+/// Una función SDIO con lo que SMBIOS dice del equipo, para el módulo cuyos
+/// archivos de firmware llevan el nombre de la placa (las Wi-Fi de Broadcom). Va
+/// como `AparatoModulo::Otro { bus: SDIO_CON_EQUIPO, conexion }`, con
+/// `conexion` un `Box<SdioConEquipo>`, solo al módulo que lo pide con
+/// `Regla::otro(SDIO_CON_EQUIPO, "vvvv:dddd")`.
+pub struct SdioConEquipo {
+    pub sdio: Box<dyn AparatoSdio>,
+    pub equipo: Equipo,
+}
+
+pub const SDIO_CON_EQUIPO: &str = "sdio-con-equipo";
 
 /// Una variable de UEFI ya leída.
 #[derive(Clone, Debug)]

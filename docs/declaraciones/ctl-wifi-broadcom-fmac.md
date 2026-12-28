@@ -20,6 +20,12 @@ falta), estación y punto de acceso a la vez y varios puntos si el firmware lo
 permite, claves (también por estación del punto), monitor, ahorro, región,
 caídas con recarga, suspender y reanudar. Si falta un firmware dice cuál.
 
+El firmware, la NVRAM y el CLM se piden primero con el nombre de la placa
+(`brcm/<chip>.<fabricante>-<modelo>.<ext>`, con lo que dice SMBIOS, como los
+nombra linux-firmware) y si no está, con el general. El nombre del equipo lo
+pone el servicio `wifi` al entregar la función PCIe o SDIO
+(`PciConFirmware`, `SdioConEquipo`).
+
 Por SDIO necesita que el anfitrión entregue la segunda función
 (`AparatoSdio::hermana`) y que la identidad publicada traiga el número de
 función (`Identidad::en_funcion`): las reglas toman la función 1.
@@ -41,9 +47,10 @@ No tiene zonas protegidas.
 Sin pruebas en hardware.
 
 ## Lo que falta
-- Firmware y NVRAM con nombre de placa: el núcleo no le da a un módulo la marca y
-  el modelo de la máquina (SMBIOS) ni el árbol de aparatos; solo se piden los
-  genéricos y, si faltan, se dice cuál.
+- Nombre de placa: la lista de excepciones de brcmfmac para equipos cuyo SMBIOS
+  no los distingue (tabletas y mini PC con textos genéricos) no está; en ellos
+  solo se piden los genéricos. Sin SMBIOS (máquinas con árbol de aparatos) y por
+  USB, también.
 - Monitor: solo con firmware que lo sabe y por el bus que entrega sus tramas; en
   los demás contesta que no está soportado.
 - Ahorro del punto de acceso y filtrar tramas fuera del monitor: contestan que no.
