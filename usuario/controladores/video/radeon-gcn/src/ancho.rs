@@ -16,6 +16,21 @@ const LATENCIA_MEMORIA_NS: u64 = 2000;
 /// El búfer de pedidos de una tubería, en bytes.
 const COLA_BYTES: u64 = 12288;
 
+/// Cuántos canales de memoria hay.
+pub fn canales(mmio: &Mmio) -> u32 {
+    match mmio.leer(MC_SHARED_CHMAP) >> 12 & 0xf {
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 3,
+        5 => 6,
+        6 => 10,
+        7 => 12,
+        8 => 16,
+        _ => 1,
+    }
+}
+
 /// La memoria y el motor con los que se cuenta: la memoria al reloj del
 /// arranque, que no se cambia, y el motor al más bajo que la energía puede
 /// poner. Con relojes más altos las marcas salen holgadas, nunca cortas.
@@ -28,18 +43,7 @@ pub struct Memoria {
 
 impl Memoria {
     pub fn leer(mmio: &Mmio, relojes: &Relojes) -> Memoria {
-        let canales = match mmio.leer(MC_SHARED_CHMAP) >> 12 & 0xf {
-            1 => 2,
-            2 => 4,
-            3 => 8,
-            4 => 3,
-            5 => 6,
-            6 => 10,
-            7 => 12,
-            8 => 16,
-            _ => 1,
-        };
-        Memoria { canales, motor_khz: relojes.motor_khz, memoria_khz: relojes.memoria_khz }
+        Memoria { canales: canales(mmio), motor_khz: relojes.motor_khz, memoria_khz: relojes.memoria_khz }
     }
 
     /// Lo que la memoria da en total, en MB/s, contando un 70 % de provecho.

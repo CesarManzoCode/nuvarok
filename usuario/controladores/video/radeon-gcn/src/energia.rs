@@ -5,15 +5,17 @@
 //! y voltajes se gobiernan desde que se pide un perfil, y la curva del
 //! ventilador solo con el de rendimiento.
 //!
-//! Quién gobierna los relojes del motor depende del chip: en Carrizo y Stoney
-//! su SMU; en Southern Islands con tarjeta y en Sea Islands, las órdenes del
-//! BIOS. En Volcanic Islands y Polaris con tarjeta propia hacen falta las
-//! tablas del SMC, que este módulo no arma: quedan como los dejó el arranque.
+//! Quién gobierna los relojes depende del chip: en las integradas, su SMU o
+//! SMC; en Polaris 10 a 12, el SMC con las tablas que se arman aquí; en
+//! Southern Islands y Sea Islands con tarjeta, las órdenes del BIOS. En Topaz,
+//! Tonga, Fiji y Vega M hacen falta otras tablas del SMC, que este módulo no
+//! arma: quedan como los dejó el arranque.
 
 pub mod compuertas;
 pub mod dpm_kv;
 pub mod guardia;
 pub mod pcie;
+pub mod polaris;
 pub mod powerplay;
 pub mod relojes;
 pub mod smc;
@@ -30,6 +32,7 @@ use controlador::familias::video::Perfil;
 use controlador::{Causa, Fallo};
 
 use self::dpm_kv::Kv;
+use self::polaris::{Pcie, Polaris};
 use self::relojes::{Escalon, Relojes};
 use self::smu8::Smu8;
 use crate::ordenes::Ordenes;
@@ -126,11 +129,14 @@ enum Clase {
     Smu8,
     /// Kaveri, Kabini y Mullins.
     Kv,
+    /// Polaris 10, 11 y 12.
+    Polaris,
 }
 
 enum Reparto {
     Smu8(Smu8),
     Kv(Kv),
+    Polaris(Polaris),
 }
 
 impl Reparto {
@@ -138,6 +144,7 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.maximo,
             Reparto::Kv(k) => k.maximo,
+            Reparto::Polaris(p) => p.maximo,
         }
     }
 
@@ -145,6 +152,7 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.limitar(mmio, desde, hasta),
             Reparto::Kv(k) => k.limitar(mmio, desde, hasta),
+            Reparto::Polaris(p) => p.limitar(mmio, desde, hasta),
         }
     }
 
@@ -152,6 +160,15 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.apagar(mmio),
             Reparto::Kv(k) => k.apagar(mmio),
+            Reparto::Polaris(p) => p.apagar(mmio),
+        }
+    }
+
+    /// La memoria, donde la reparte este módulo: alta salvo en ahorro.
+    fn memoria(&self, mmio: &Mmio, alta: bool) -> Result<(), Fallo> {
+        match self {
+            Reparto::Polaris(p) => p.memoria(mmio, alta),
+            _ => Ok(()),
         }
     }
 }
@@ -172,6 +189,8 @@ pub struct Energia {
     motor_khz: u32,
     ventilador: Option<ventilador::Ventilador>,
     enlace: Option<pcie::Enlace>,
+    /// El enlace como estaba al abrir, para las tablas del SMC.
+    enlace_al_abrir: Pcie,
     /// Los registros, para la guardia del ventilador.
     mmio: Rc<Mmio>,
     perfil: Perfil,
@@ -195,6 +214,7 @@ fn gobierno(
     let resultado = match (chip.familia(), chip.integrada()) {
         (Familia::Vi, true) => por_niveles(Clase::Smu8),
         (Familia::Ci, true) => por_niveles(Clase::Kv),
+        _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => por_niveles(Clase::Polaris),
         (Familia::Si, false) | (Familia::Ci, false) => Relojes::nuevos(chip, tablas, motor_khz, mmio, ordenes)
             .map(|(r, motivo)| (Gobierno::Bios(r), motivo.map(|m| format!("no sube del reloj de arranque: {m}")))),
         _ => Err(Fallo::nuevo(
@@ -235,6 +255,11 @@ impl Energia {
             None
         });
         compuertas::encender(chip, mmio);
+        let estado = pcie::estado(aparato).unwrap_or_else(|f| {
+            avisos.push(format!("energía: estado del enlace PCIe: {f}"));
+            None
+        });
+        let (generacion, lineas) = estado.unwrap_or((0, 16));
         let energia = Energia {
             chip,
             tablas,
@@ -242,6 +267,7 @@ impl Energia {
             motor_khz,
             ventilador,
             enlace,
+            enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
             perfil: Perfil::Automatico,
             pedido: false,
@@ -283,6 +309,9 @@ impl Energia {
                         Clase::Kv => {
                             Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
                         }
+                        Clase::Polaris => {
+                            Polaris::encender(mmio, ordenes, self.enlace_al_abrir).map(Reparto::Polaris)
+                        }
                     };
                     match encendido {
                         Ok(r) => *activo = Some(r),
@@ -301,7 +330,8 @@ impl Energia {
                     Perfil::Automatico => (0, maximo),
                     Perfil::Rendimiento => (maximo, maximo),
                 };
-                r.limitar(mmio, desde, hasta)
+                r.limitar(mmio, desde, hasta)?;
+                r.memoria(mmio, self.perfil != Perfil::Ahorro)
             }
             Gobierno::Ninguno(_) => Ok(()),
         }

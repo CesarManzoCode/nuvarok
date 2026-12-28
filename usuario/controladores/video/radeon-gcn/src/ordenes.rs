@@ -31,6 +31,8 @@ const RELOJ_MOTORES: u8 = 60;
 const FIJAR_RELOJ_MOTOR: u8 = 10;
 const LEER_RELOJ_MOTOR: u8 = 48;
 const VOLTAJE: u8 = 67;
+const AJUSTES_DE_MEMORIA: u8 = 63;
+const INFORME_DE_VOLTAJE: u8 = 80;
 /// `ucVoltageType` del voltaje del motor y `ucVoltageMode` para leer el de un
 /// identificador de fuga.
 const VOLTAJE_DEL_MOTOR: u8 = 1;
@@ -305,6 +307,78 @@ impl Ordenes {
         p[..4].copy_from_slice(&entrada.to_le_bytes());
         self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
         Ok(p[salida])
+    }
+
+    /// El divisor de un reloj que sale de un PLL ya en marcha (Polaris,
+    /// `ComputeMemoryEnginePLL` con la bandera por defecto): el reloj que de
+    /// verdad da, en decenas de kHz, y el divisor.
+    pub fn divisor_de_salida(&mut self, regs: &Mmio, khz10: u32) -> Result<(u32, u8), Fallo> {
+        self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        Ok((u32::from_le_bytes([p[0], p[1], p[2], 0]), p[3]))
+    }
+
+    /// Cómo se programa el PLL del motor de Polaris para un reloj: los 24
+    /// bytes de la salida del formato 1.7 de `ComputeMemoryEnginePLL`.
+    pub fn pll_del_motor(&mut self, regs: &Mmio, khz10: u32) -> Result<[u8; 24], Fallo> {
+        /// `COMPUTE_GPUCLK_INPUT_FLAG_SCLK`, en el byte alto del reloj.
+        const PARA_SCLK: u32 = 1 << 24;
+        self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff | PARA_SCLK).to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        let mut salida = [0u8; 24];
+        salida.copy_from_slice(&p[..24]);
+        Ok(salida)
+    }
+
+    /// Deja en los registros del árbitro de memoria los tiempos para un par de
+    /// relojes (`DynamicMemorySettings`), en decenas de kHz.
+    pub fn tiempos_de_memoria(&mut self, regs: &Mmio, motor: u32, memoria: u32) -> Result<(), Fallo> {
+        /// `COMPUTE_ENGINE_PLL_PARAM`.
+        const PARA_EL_MOTOR: u32 = 2 << 24;
+        self.revision(AJUSTES_DE_MEMORIA, "ajustes de memoria")?;
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(motor & 0x00ff_ffff | PARA_EL_MOTOR).to_le_bytes());
+        p[4..8].copy_from_slice(&(memoria & 0x00ff_ffff).to_le_bytes());
+        self.ejecutar(regs, AJUSTES_DE_MEMORIA, &mut p)
+    }
+
+    /// Prepara en el controlador de memoria los ajustes de un nivel de su
+    /// reloj (`DynamicMemorySettings`, formato 2.1).
+    pub fn ajustes_de_nivel_de_memoria(&mut self, regs: &Mmio, memoria: u32, nivel: u8) -> Result<(), Fallo> {
+        /// `ADJUST_MC_SETTING_PARAM`.
+        const AJUSTAR: u32 = 3 << 24;
+        let (formato, revision) = self.revision(AJUSTES_DE_MEMORIA, "ajustes de memoria")?;
+        if (formato, revision) != (2, 1) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «ajustes de memoria» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(memoria & 0x00ff_ffff | AJUSTAR).to_le_bytes());
+        p[4] = nivel;
+        self.ejecutar(regs, AJUSTES_DE_MEMORIA, &mut p)
+    }
+
+    /// Los milivoltios que Polaris necesita para un identificador de fuga a un
+    /// reloj del motor (`GetVoltageInfo`, modo EVV). El BIOS contesta en
+    /// centésimas de milivoltio.
+    pub fn voltaje_de_fuga_por_reloj(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        /// `VOLTAGE_TYPE_VDDC` y `ATOM_GET_VOLTAGE_EVV_VOLTAGE`.
+        const VDDC: u8 = 1;
+        const EVV: u8 = 9;
+        self.revision(INFORME_DE_VOLTAJE, "informe de voltaje")?;
+        let mut p = [0u8; 32];
+        p[0] = VDDC;
+        p[1] = EVV;
+        p[2..4].copy_from_slice(&identificador.to_le_bytes());
+        p[4..8].copy_from_slice(&khz10.to_le_bytes());
+        self.ejecutar(regs, INFORME_DE_VOLTAJE, &mut p)?;
+        Ok(u32::from_le_bytes([p[0], p[1], p[2], p[3]]) / 100)
     }
 
     pub fn encender_crtc(&mut self, regs: &Mmio, crtc: u8, si: bool) -> Result<(), Fallo> {

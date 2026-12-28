@@ -26,6 +26,17 @@ const PLAZO_US: u64 = 100_000;
 /// En la capacidad PCIe: lo que admite el enlace y su control 2.
 const ENLACE_CAPACIDADES: u32 = 0x0c;
 const ENLACE_CONTROL_2: u32 = 0x30;
+const ENLACE_ESTADO: u32 = 0x12;
+
+/// Cómo está el enlace ahora, según el estado de la capacidad PCIe: la
+/// generación (0 es la primera) y cuántas líneas. `None` sin capacidad.
+pub fn estado(aparato: &Aparato) -> Result<Option<(u8, u8)>, Fallo> {
+    let capacidades = Capacidades::de(aparato);
+    let Some(pcie) = capacidades.buscar(id::PCIE)? else { return Ok(None) };
+    let estado = capacidades.leer16(pcie + ENLACE_ESTADO)?;
+    let generacion = (estado & 0xf).clamp(1, 3) - 1;
+    Ok(Some((generacion as u8, (estado >> 4 & 0x3f) as u8)))
+}
 
 pub struct Enlace {
     registro: u32,
@@ -35,13 +46,13 @@ pub struct Enlace {
     control_2: u32,
 }
 
-fn leer(mmio: &Mmio, registro: u32) -> u32 {
+pub(super) fn leer(mmio: &Mmio, registro: u32) -> u32 {
     mmio.escribir(PUERTO_INDICE, registro);
     let _ = mmio.leer(PUERTO_INDICE);
     mmio.leer(PUERTO_DATOS)
 }
 
-fn escribir(mmio: &Mmio, registro: u32, valor: u32) {
+pub(super) fn escribir(mmio: &Mmio, registro: u32, valor: u32) {
     mmio.escribir(PUERTO_INDICE, registro);
     let _ = mmio.leer(PUERTO_INDICE);
     mmio.escribir(PUERTO_DATOS, valor);
