@@ -90,6 +90,11 @@ impl Medio {
     }
 }
 
+/// 0 hasta 802.11ac, 1 802.11ax y 2 802.11be.
+fn generacion_de(e: &Estacion) -> u8 {
+    e.enlaces.first().map_or(0, |x| if x.eht.is_some() { 2 } else { u8::from(x.he.is_some()) })
+}
+
 fn ausente() -> Fallo {
     Fallo::nuevo(Causa::Argumento, "esa interfaz no está puesta")
 }
@@ -143,9 +148,10 @@ impl Conexion {
     /// El papel del MACID de la interfaz.
     fn papel_propio(&self) -> Papel {
         let he = self.estaciones.iter().any(|o| o.e.enlaces.first().is_some_and(|e| e.he.is_some()));
+        let generacion = self.estaciones.iter().map(|o| generacion_de(&o.e)).max().unwrap_or(0);
         match self.modo() {
             Some(Modo::PuntoAcceso) => {
-                Papel { macid: 0, wifi: PAPEL_PUNTO, propio: PROPIO_PUNTO, red: RED_PUNTO, disparo: false }
+                Papel { macid: 0, wifi: PAPEL_PUNTO, propio: PROPIO_PUNTO, red: RED_PUNTO, disparo: false, generacion }
             }
             _ => Papel {
                 macid: 0,
@@ -153,12 +159,13 @@ impl Conexion {
                 propio: PROPIO_CLIENTE,
                 red: if self.unida() { RED_INFRAESTRUCTURA } else { RED_NINGUNA },
                 disparo: self.unida() && he,
+                generacion,
             },
         }
     }
 
     fn papel_de(macid: u8) -> Papel {
-        Papel { macid, wifi: PAPEL_PUNTO, propio: CLIENTE_DEL_PUNTO, red: RED_PUNTO, disparo: false }
+        Papel { macid, wifi: PAPEL_PUNTO, propio: CLIENTE_DEL_PUNTO, red: RED_PUNTO, disparo: false, generacion: 0 }
     }
 
     /// Los huecos de claves de la entrada de direcciones de `de`: la de un
@@ -207,7 +214,8 @@ impl Conexion {
 
     /// Crea en el firmware un MACID nuevo con sus tablas.
     fn crear_macid(&self, fw: &mut Firmware<'_>, m: &Medio, papel: &Papel) -> Result<(), Fallo> {
-        if !m.seguro {
+        // Las de los 802.11be las lleva siempre el chip.
+        if !m.seguro && !fw.par.chip.es_be() {
             puerto::limpiar_tablas(fw.r, papel.macid)?;
         }
         fw.pausar(papel.macid, false)?;
@@ -261,6 +269,7 @@ impl Conexion {
     fn poner_puerto(&mut self, fw: &mut Firmware<'_>, red: u32) -> Result<(), Fallo> {
         let e = self.enlace.as_ref();
         let nuevo = Puerto {
+            be: fw.par.chip.es_be(),
             red,
             intervalo: e.map_or(100, |e| e.intervalo),
             dtim: e.map_or(1, |e| e.dtim),
@@ -311,6 +320,8 @@ impl Conexion {
                     es_estacion: false,
                     tasa_minima: m.tasa_baja(),
                     he: false,
+                    generacion: 0,
+                    aid: 0,
                     relleno: [0; 4],
                 })?;
                 fw.papel(&self.papel_propio(), CAMBIAR)?;
@@ -330,7 +341,7 @@ impl Conexion {
             self.poner_acceso(fw, m, &enlace.edca, enlace.ranura_corta).con("poner el acceso al aire")?;
         }
         if enlace.color != 0 && (enlace.asociado || i.modo == Modo::PuntoAcceso) {
-            puerto::color_bss(fw.r, enlace.color, enlace.aid)?;
+            puerto::color_bss(fw.r, fw.par.chip.es_be(), enlace.color, enlace.aid)?;
         }
         Ok(())
     }
@@ -339,7 +350,15 @@ impl Conexion {
     fn soltar_red(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         self.despertar(fw)?;
         self.poner_puerto(fw, RED_NINGUNA)?;
-        fw.tabla_asociada(&Asociada { macid: 0, es_estacion: true, tasa_minima: 0, he: false, relleno: [0; 4] })?;
+        fw.tabla_asociada(&Asociada {
+            macid: 0,
+            es_estacion: true,
+            tasa_minima: 0,
+            he: false,
+            generacion: 0,
+            aid: 0,
+            relleno: [0; 4],
+        })?;
         fw.unir(&self.papel_propio(), false)?;
         self.direcciones(fw, None, true)?;
         if core::mem::take(&mut self.tramas_guardadas) {
@@ -391,12 +410,14 @@ impl Conexion {
             es_estacion: !punto,
             tasa_minima: m.tasa_baja(),
             he: enlace.he.is_some(),
+            generacion: generacion_de(&e),
+            aid: if punto { e.aid } else { self.enlace.as_ref().map_or(0, |x| x.aid) },
             relleno: relleno_de(enlace, m.cadenas),
         };
         let tasas = tasas_para(enlace, macid, m.banda, m.cadenas, m.ancho);
         if punto {
             fw.tabla_asociada(&tabla)?;
-            fw.unir(&Self::papel_de(macid), true)?;
+            fw.unir(&Papel { generacion: tabla.generacion, ..Self::papel_de(macid) }, true)?;
             self.direcciones(fw, Some(id), true)?;
             return fw.tasas(&tasas).con("pasar las tasas al firmware");
         }
@@ -407,7 +428,7 @@ impl Conexion {
         fw.tasas(&tasas).con("pasar las tasas al firmware")?;
         let (color, aid, bssid) = self.enlace.as_ref().map_or((0, 0, e.mac), |x| (x.color, x.aid, x.bssid));
         if color != 0 {
-            puerto::color_bss(fw.r, color, aid)?;
+            puerto::color_bss(fw.r, fw.par.chip.es_be(), color, aid)?;
         }
         self.guardar_tramas(fw, interfaz.mac, bssid, aid).con("guardar las tramas del ahorro")
     }
@@ -430,6 +451,8 @@ impl Conexion {
                 es_estacion: false,
                 tasa_minima: m.tasa_baja(),
                 he: false,
+                generacion: 0,
+                aid: 0,
                 relleno: [0; 4],
             })?;
             fw.unir(&Papel { red: RED_NINGUNA, ..Self::papel_de(macid) }, false)?;
@@ -610,6 +633,7 @@ impl Conexion {
                 if let Some(a) = o.agregar.get_mut(t) {
                     *a = Some(((ventana.clamp(1, 64) - 1) as u8, densidad));
                 }
+                fw.agregado_de(macid, ventana.clamp(1, 64))?;
             }
             AccionBa::DejarDeEnviar => {
                 if let Some(a) = o.agregar.get_mut(t) {

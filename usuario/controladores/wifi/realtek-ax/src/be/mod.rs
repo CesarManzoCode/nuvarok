@@ -7,4 +7,5 @@ pub mod encendido;
 pub mod enlace;
 pub mod mac;
 pub mod phy;
+pub mod red;
 pub mod rfk;

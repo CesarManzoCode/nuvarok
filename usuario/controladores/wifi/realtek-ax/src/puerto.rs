@@ -42,6 +42,8 @@ const SEPARAR: u32 = 1 << 16;
 
 #[derive(Clone, Copy)]
 pub struct Puerto {
+    /// Los 802.11be llevan los registros del puerto en otro sitio.
+    pub be: bool,
     /// `red::RED_*`.
     pub red: u32,
     /// En unidades de 1024 µs.
@@ -50,93 +52,111 @@ pub struct Puerto {
     pub color: u8,
 }
 
+/// Dónde está en los 802.11be el registro que en los 802.11ax está en `ax`.
+fn donde(be: bool, ax: u32) -> u32 {
+    if !be {
+        return ax;
+    }
+    ax + match ax {
+        TIRAR_GRUPO | COLOR => 0x4200,
+        SELLO_TSF => 0x4400,
+        AID_BALIZAS => 0x4600,
+        _ => 0x4000,
+    }
+}
+
 fn campo16(r: &mut Regs<Bus>, d: u32, mascara: u16, valor: u16) {
     let v = r.l16(d);
     r.e16(d, v & !mascara | (valor << mascara.trailing_zeros() & mascara));
 }
 
 /// Deja de emitir la baliza y vacía su cola.
-fn tirar_balizas(r: &mut Regs<Bus>) {
-    r.poner32(TIRAR_BALIZA, 1);
-    r.poner_campo32(PROHIBIR_TBTT, 0x0000_00ff, 1);
-    r.poner_campo32(AREA_BALIZA, 0x0fff_0000, 0);
-    r.poner_campo32(PROHIBIR_TBTT, 0x0fff_0000, 0);
-    r.poner_campo32(ADELANTO_BALIZA, 0x0000_0fff, 2);
-    campo16(r, ADELANTO_TBTT, 0x0fff, 1);
-    r.poner_campo32(INTERVALO, 0x0000_ffff, 1);
-    r.poner32(CONFIGURACION, EMITE_BALIZA);
+fn tirar_balizas(r: &mut Regs<Bus>, be: bool) {
+    r.poner32(donde(be, TIRAR_BALIZA), 1);
+    r.poner_campo32(donde(be, PROHIBIR_TBTT), 0x0000_00ff, 1);
+    r.poner_campo32(donde(be, AREA_BALIZA), 0x0fff_0000, 0);
+    r.poner_campo32(donde(be, PROHIBIR_TBTT), 0x0fff_0000, 0);
+    r.poner_campo32(donde(be, ADELANTO_BALIZA), 0x0000_0fff, 2);
+    campo16(r, donde(be, ADELANTO_TBTT), 0x0fff, 1);
+    r.poner_campo32(donde(be, INTERVALO), 0x0000_ffff, 1);
+    r.poner32(donde(be, CONFIGURACION), EMITE_BALIZA);
     espera::pausa_ms(2);
-    r.quitar32(TIRAR_BALIZA, 1);
-    r.quitar32(CONFIGURACION, PROHIBE_EN_TBTT);
+    r.quitar32(donde(be, TIRAR_BALIZA), 1);
+    r.quitar32(donde(be, CONFIGURACION), PROHIBE_EN_TBTT);
     espera::pausa_ms(2);
 }
 
 fn parar(r: &mut Regs<Bus>, anterior: Puerto) {
-    if r.l32(CONFIGURACION) & EN_MARCHA == 0 {
+    let be = anterior.be;
+    if r.l32(donde(be, CONFIGURACION)) & EN_MARCHA == 0 {
         return;
     }
     if anterior.red == RED_PUNTO {
-        tirar_balizas(r);
+        tirar_balizas(r, be);
     }
     // La baliza en curso termina.
     espera::pausa_ms(u64::from(anterior.intervalo.min(1000)) + 1);
-    r.quitar32(CONFIGURACION, EN_MARCHA | SEPARAR);
-    r.poner32(CONFIGURACION, REINICIAR_TSF);
-    r.e32(CUENTA_BALIZA, 0);
+    r.quitar32(donde(be, CONFIGURACION), EN_MARCHA | SEPARAR);
+    r.poner32(donde(be, CONFIGURACION), REINICIAR_TSF);
+    r.e32(donde(be, CUENTA_BALIZA), 0);
 }
 
 /// Deja el puerto parado.
 pub fn apagar(r: &mut Regs<Bus>, anterior: Puerto) -> Result<(), Fallo> {
     parar(r, anterior);
-    r.quitar32(CONFIGURACION, PROHIBE_EN_TBTT | SEPARAR | SOLO_SU_BSSID | SIGUE_TSF | EMITE_BALIZA | MODO);
+    let be = anterior.be;
+    r.quitar32(donde(be, CONFIGURACION), PROHIBE_EN_TBTT | SEPARAR | SOLO_SU_BSSID | SIGUE_TSF | EMITE_BALIZA | MODO);
     r.comprobar("apagar el puerto")
 }
 
 /// Pone el puerto según lo que es ahora la interfaz. `anterior`: lo que era.
 pub fn actualizar(r: &mut Regs<Bus>, anterior: Puerto, p: Puerto) -> Result<(), Fallo> {
     parar(r, anterior);
-    let poner = |r: &mut Regs<Bus>, bits: u32, si: bool| if si { r.poner32(CONFIGURACION, bits) } else { r.quitar32(CONFIGURACION, bits) };
+    let be = p.be;
+    let poner = |r: &mut Regs<Bus>, bits: u32, si: bool| {
+        if si { r.poner32(donde(be, CONFIGURACION), bits) } else { r.quitar32(donde(be, CONFIGURACION), bits) }
+    };
     let punto = p.red == RED_PUNTO;
     let unida = p.red == RED_INFRAESTRUCTURA;
-    r.quitar32(CONFIGURACION, INFORMA_BALIZA_ENVIADA | INFORMA_BALIZA_RECIBIDA);
-    r.poner_campo32(CONFIGURACION, MODO, p.red);
+    r.quitar32(donde(be, CONFIGURACION), INFORMA_BALIZA_ENVIADA | INFORMA_BALIZA_RECIBIDA);
+    r.poner_campo32(donde(be, CONFIGURACION), MODO, p.red);
     poner(r, PROHIBE_EN_TBTT | SEPARAR, p.red != RED_NINGUNA);
     poner(r, SOLO_SU_BSSID, unida);
     poner(r, SIGUE_TSF, unida);
     poner(r, EMITE_BALIZA, punto);
     let intervalo = if p.intervalo == 0 { 100 } else { p.intervalo };
-    r.poner_campo32(INTERVALO, 0x0000_ffff, u32::from(intervalo));
+    r.poner_campo32(donde(be, INTERVALO), 0x0000_ffff, u32::from(intervalo));
     // Como punto, las tramas de grupo tienen 16 turnos tras el DTIM.
-    r.e8(VENTANA_ALTA, if punto { 16 } else { 0 });
+    r.e8(donde(be, VENTANA_ALTA), if punto { 16 } else { 0 });
     // El chip lleva la cuenta del DTIM en el TIM de las balizas.
-    r.poner8(SELLO_TSF, 0x03);
-    campo16(r, DTIM, 0xff00, u16::from(p.dtim.max(1)));
-    r.poner_campo32(PROHIBIR_TBTT, 0x0000_00ff, 2);
-    r.poner_campo32(PROHIBIR_TBTT, 0x0fff_0000, 200);
-    r.poner_campo32(AREA_BALIZA, 0x0fff_0000, 0);
-    campo16(r, ADELANTO_TBTT, 0x0fff, 5);
-    campo16(r, JUNTAR_TBTT, 0xff00, 1);
-    r.poner_campo32(COLOR, 0x3f, u32::from(p.color & 0x3f));
+    r.poner8(donde(be, SELLO_TSF), 0x03);
+    campo16(r, donde(be, DTIM), 0xff00, u16::from(p.dtim.max(1)));
+    r.poner_campo32(donde(be, PROHIBIR_TBTT), 0x0000_00ff, 2);
+    r.poner_campo32(donde(be, PROHIBIR_TBTT), 0x0fff_0000, 200);
+    r.poner_campo32(donde(be, AREA_BALIZA), 0x0fff_0000, 0);
+    campo16(r, donde(be, ADELANTO_TBTT), 0x0fff, 5);
+    campo16(r, donde(be, JUNTAR_TBTT), 0xff00, 1);
+    r.poner_campo32(donde(be, COLOR), 0x3f, u32::from(p.color & 0x3f));
     if !punto {
-        r.quitar32(VARIOS_BSSID, 0x00ff_fffe);
+        r.quitar32(donde(be, VARIOS_BSSID), 0x00ff_fffe);
     }
-    r.quitar32(TIRAR_GRUPO, 1 << 16 | 1);
-    r.poner32(CONFIGURACION, EN_MARCHA);
+    r.quitar32(donde(be, TIRAR_GRUPO), 1 << 16 | 1);
+    r.poner32(donde(be, CONFIGURACION), EN_MARCHA);
     espera::pausa_us(20);
-    r.poner_campo32(ADELANTO_BALIZA, 0x0000_0fff, 160);
-    r.poner_campo32(AID_BALIZAS, 0x0000_07ff, 0);
+    r.poner_campo32(donde(be, ADELANTO_BALIZA), 0x0000_0fff, 160);
+    r.poner_campo32(donde(be, AID_BALIZAS), 0x0000_07ff, 0);
     r.comprobar("configurar el puerto de la red")
 }
 
 /// El reloj del punto, en µs.
-pub fn tsf(r: &mut Regs<Bus>) -> Option<u64> {
-    let mut alta = r.l32(TSF_ALTA);
-    let mut baja = r.l32(TSF_BAJA);
+pub fn tsf(r: &mut Regs<Bus>, be: bool) -> Option<u64> {
+    let mut alta = r.l32(donde(be, TSF_ALTA));
+    let mut baja = r.l32(donde(be, TSF_BAJA));
     // Si la baja dio la vuelta entre las dos lecturas, se repite.
-    let otra = r.l32(TSF_ALTA);
+    let otra = r.l32(donde(be, TSF_ALTA));
     if otra != alta {
         alta = otra;
-        baja = r.l32(TSF_BAJA);
+        baja = r.l32(donde(be, TSF_BAJA));
     }
     r.comprobar("leer el TSF").ok()?;
     Some(u64::from(alta) << 32 | u64::from(baja))
@@ -162,9 +182,17 @@ pub fn limpiar_tablas(r: &mut Regs<Bus>, macid: u8) -> Result<(), Fallo> {
 }
 
 /// El color de la red y el AID propio, que la banda base mira en HE.
-pub fn color_bss(r: &mut Regs<Bus>, color: u8, aid: u16) -> Result<(), Fallo> {
-    // Registro de la banda base: válido, color y AID.
+pub fn color_bss(r: &mut Regs<Bus>, be: bool, color: u8, aid: u16) -> Result<(), Fallo> {
+    // Registro de la banda base: válido, color y AID. En los 802.11be la marca
+    // de válido va en otro registro.
     const MAPA: u32 = 0x1_43b0;
+    const MAPA_BE: u32 = 0x2_4eb0;
+    if be {
+        r.poner32(0x2_4ebc, 1 << 2);
+        r.poner_campo32(MAPA_BE, 0x3f << 22, u32::from(color));
+        r.poner_campo32(MAPA_BE, 0x7ff << 11, u32::from(aid));
+        return r.comprobar("poner el color de la red");
+    }
     r.poner_campo32(MAPA, 1 << 28, 1);
     r.poner_campo32(MAPA, 0x3f << 22, u32::from(color));
     r.poner_campo32(MAPA, 0x7ff << 11, u32::from(aid));

@@ -189,6 +189,11 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
     let mut t = Tasas {
         macid,
         ancho,
+        banda: match banda {
+            Banda::G2 => 0,
+            Banda::G5 => 1,
+            _ => 2,
+        },
         flujos_menos_uno: e.flujos.max(1).min(c.tx.max(1)) - 1,
         ..Tasas::default()
     };

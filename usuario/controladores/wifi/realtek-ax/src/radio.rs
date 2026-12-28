@@ -677,7 +677,7 @@ impl ControladorWifi for Radio {
         if self.encendido.is_none() || self.conexion.interfaz().is_none_or(|i| i.id != interfaz) {
             return None;
         }
-        puerto::tsf(&mut self.regs)
+        puerto::tsf(&mut self.regs, self.par.chip.es_be())
     }
 
     fn fijar_region(&mut self, region: &Region) -> Result<(), Fallo> {
