@@ -23,6 +23,9 @@ pub struct Fabrica {
     /// 2,4 GHz, los tres tramos de 5 GHz y los ocho de 6 (solo el 8852C; en
     /// los demás van sin escribir).
     pub ganancia_rx: [u8; 13],
+    /// El mismo ajuste de la segunda cadena (solo los 802.11be; en los demás
+    /// va sin escribir).
+    pub ganancia_rx_b: [u8; 13],
     /// Por cadena, el ajuste de fábrica del lazo de potencia: 6 grupos de CCK,
     /// 5 de OFDM de 2,4 GHz y 14 de 5 GHz.
     pub tssi: [[u8; 25]; 2],
@@ -162,6 +165,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
         ganancia_rx,
+        ganancia_rx_b: [0xff; 13],
         tssi,
         tssi_6,
         termica: [byte(0x2d0), byte(0x2d1)],
