@@ -9,7 +9,8 @@
 //! de usuario lo hace él, igual para todos los formatos.
 //!
 //! - `protocolo`: operaciones y forma en bytes de todo lo que viaja por los
-//!   canales (zona protegida).
+//!   canales (zona protegida). Con `cliente` y `codec` vive en la biblioteca
+//!   `archivos-cliente`, reexportada aquí.
 //! - `cliente`: `Cliente` sobre un canal con el servicio, `Archivo` y
 //!   `ArchivoMapeado`.
 //! - `memfs`: el sistema de archivos en memoria (la raíz y lo temporal).
@@ -27,16 +28,15 @@
 
 extern crate alloc;
 
+pub use archivos_cliente::{cliente, codec, protocolo};
+
 pub mod bloques;
-pub mod cliente;
-pub mod codec;
 pub mod discos;
 pub mod estado;
 pub mod formatos;
 pub mod manejador;
 pub mod memfs;
 pub mod paginas;
-pub mod protocolo;
 pub mod servicio;
 
 mod candados;
