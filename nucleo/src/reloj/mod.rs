@@ -163,6 +163,10 @@ pub fn tsc_confiable() -> bool {
 
 /// El monotónico cuando no sale del TSC.
 fn sin_tsc() -> Instante {
+    if let Some(ns) = crate::anfitriones::reloj::nanosegundos() {
+        // Entre CPU, el reloj del anfitrión puede no ir a la par.
+        return ULTIMO_GLOBAL.fetch_max(ns, Ordering::AcqRel).max(ns);
+    }
     if respaldo::activo() {
         respaldo::nanosegundos()
     } else {
@@ -173,8 +177,11 @@ fn sin_tsc() -> Instante {
 /// Decide de dónde sale el monotónico, que ahora vale `ns`. Con una sola CPU en
 /// marcha. Devuelve `true` si sale del TSC.
 fn elegir_fuente(ns: Instante) -> bool {
-    let usar_tsc =
-        tsc::invariante() || (!(hpet::disponible() && hpet::contador_64()) && !respaldo::iniciar(ns));
+    // En una máquina virtual sin TSC invariante, antes el reloj del anfitrión
+    // que un contador emulado.
+    let del_anfitrion = !tsc::invariante() && crate::anfitriones::reloj::iniciar(ns);
+    let usar_tsc = tsc::invariante()
+        || (!del_anfitrion && !(hpet::disponible() && hpet::contador_64()) && !respaldo::iniciar(ns));
     USAR_TSC.store(usar_tsc, Ordering::Relaxed);
     usar_tsc
 }
@@ -418,6 +425,7 @@ pub fn iniciar_cpu() -> Result<(), Error> {
         }
         CPUS_MEDIDAS.fetch_add(1, Ordering::Release);
     }
+    crate::anfitriones::iniciar_cpu();
     let resultado = temporizadores::iniciar_cpu();
     if resultado.is_ok() {
         respaldo::vigilar();

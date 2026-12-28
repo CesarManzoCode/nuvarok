@@ -21,14 +21,17 @@ pub enum Origen {
     Usb(u32),
     /// `InfoDisco::indice`.
     Interno(u32),
+    /// Un volumen que armó `capas` con otros discos: el número de su nodo.
+    Armado(u32),
 }
 
 impl Origen {
-    /// Clase (1 USB, 2 interno) y número, para mandarlo por un canal.
+    /// Clase (1 USB, 2 interno, 3 armado) y número, para mandarlo por un canal.
     pub fn numeros(self) -> (u32, u32) {
         match self {
             Origen::Usb(id) => (1, id),
             Origen::Interno(i) => (2, i),
+            Origen::Armado(n) => (3, n),
         }
     }
 
@@ -36,6 +39,7 @@ impl Origen {
         match clase {
             1 => Some(Origen::Usb(numero)),
             2 => Some(Origen::Interno(numero)),
+            3 => Some(Origen::Armado(numero)),
             _ => None,
         }
     }
@@ -46,6 +50,7 @@ impl core::fmt::Display for Origen {
         match self {
             Origen::Usb(id) => write!(f, "USB {:#x}", id),
             Origen::Interno(i) => write!(f, "interno {}", i),
+            Origen::Armado(n) => write!(f, "armado {}", n),
         }
     }
 }
@@ -96,6 +101,11 @@ impl Disco {
             marcas,
         }
     }
+
+    fn de_armado(d: &disco::InfoDisco) -> Disco {
+        // Lo que lo distingue es su nombre, que `capas` da como serie.
+        Disco { origen: Origen::Armado(d.indice), nombre: String::from(format!("{} «{}»", d.modelo().trim(), d.serie().trim())), ..Disco::de_interno(d) }
+    }
 }
 
 /// Lo que hay en este momento.
@@ -107,16 +117,27 @@ pub struct Lista {
     /// Si cada servicio contestó (si no, de los suyos no se sabe nada).
     pub usb: bool,
     pub internos: bool,
+    pub armados: bool,
 }
 
-/// Las conexiones con los dos servicios; la que falte no aporta discos.
+/// Las conexiones con los servicios; la que falte no aporta discos.
 #[derive(Default)]
 pub struct Discos {
     pub usb: Option<usb::Cliente>,
     pub internos: Option<disco::Cliente>,
+    /// Con `capas`, que habla como `disco`.
+    pub armados: Option<disco::Cliente>,
 }
 
 impl Discos {
+    /// Las unidades ópticas que tienen un disco con datos. No van en `listar`: ni
+    /// se escriben por bloques ni llevan particiones.
+    pub fn opticas(&self) -> Result<Vec<Disco>, Error> {
+        let Some(c) = &self.internos else { return Ok(Vec::new()) };
+        let puestas = |d: &&disco::InfoDisco| d.tipo == tipo_disco::ATAPI && d.sectores != 0;
+        Ok(c.listar()?.iter().filter(puestas).map(Disco::de_interno).collect())
+    }
+
     pub fn listar(&self) -> Lista {
         let mut l = Lista::default();
         if let Some(c) = &self.usb {
@@ -134,14 +155,23 @@ impl Discos {
                 Err(e) => l.fallos.push(format!("usb no dio sus discos: {}", e)),
             }
         }
+        let sirve = |d: &&disco::InfoDisco| d.tipo == tipo_disco::ATA && d.sectores != 0 && d.tamano_sector != 0;
         if let Some(c) = &self.internos {
             match c.listar() {
                 Ok(v) => {
                     l.internos = true;
-                    let sirven = v.iter().filter(|d| d.tipo == tipo_disco::ATA && d.sectores != 0 && d.tamano_sector != 0);
-                    l.discos.extend(sirven.map(Disco::de_interno));
+                    l.discos.extend(v.iter().filter(sirve).map(Disco::de_interno));
                 }
                 Err(e) => l.fallos.push(format!("disco no dio los suyos: {} ({:?})", e.nombre(), e)),
+            }
+        }
+        if let Some(c) = &self.armados {
+            match c.listar() {
+                Ok(v) => {
+                    l.armados = true;
+                    l.discos.extend(v.iter().filter(sirve).map(Disco::de_armado));
+                }
+                Err(e) => l.fallos.push(format!("capas no dio los suyos: {} ({:?})", e.nombre(), e)),
             }
         }
         l
@@ -155,11 +185,13 @@ impl Discos {
 
     /// Otra conexión con el servicio de ese disco, para dársela a otro.
     pub fn conectar_canal(&self, o: Origen) -> Result<Canal, Error> {
-        match (o, &self.usb, &self.internos) {
-            (Origen::Usb(_), Some(c), _) => c.conectar_canal(),
-            (Origen::Interno(_), _, Some(c)) => c.conectar_canal(false),
-            _ => Err(Error::NoEncontrado),
-        }
+        let c = match o {
+            Origen::Usb(_) => return self.usb.as_ref().ok_or(Error::NoEncontrado)?.conectar_canal(),
+            Origen::Interno(_) => &self.internos,
+            Origen::Armado(_) => &self.armados,
+        };
+        let c = c.as_ref().ok_or(Error::NoEncontrado)?;
+        c.conectar_canal(c.es_solo_lectura())
     }
 
     /// Monta por `archivos` un tramo del disco. Con `formato` vacío lo
@@ -215,8 +247,10 @@ impl Bloques<'_> {
     }
 
     fn por_disco(&mut self, i: u32, f: impl FnOnce(&disco::Cliente) -> Result<(), Error>) -> Result<(), ErrorBloques> {
-        let Some(c) = &self.discos.internos else {
-            return Err(self.anotar(Error::NoEncontrado, String::from("no hay conexión con el servicio disco")));
+        let origen = self.origen;
+        let servicio = if matches!(origen, Origen::Armado(_)) { &self.discos.armados } else { &self.discos.internos };
+        let Some(c) = servicio else {
+            return Err(self.anotar(Error::NoEncontrado, format!("no hay conexión con el servicio del disco {}", origen)));
         };
         let Err(e) = f(c) else { return Ok(()) };
         // El servicio guarda lo que dijo el aparato; lo último es lo de ahora.
@@ -224,7 +258,7 @@ impl Bloques<'_> {
             Error::Hardware => c.errores(i).ok().and_then(|t| t.lines().last().map(String::from)),
             _ => None,
         };
-        Err(self.anotar(e, format!("{} [{:?} ({})]", dicho.unwrap_or_else(|| format!("disco interno {}", i)), e, e.nombre())))
+        Err(self.anotar(e, format!("{} [{:?} ({})]", dicho.unwrap_or_else(|| format!("disco {}", origen)), e, e.nombre())))
     }
 }
 
@@ -240,7 +274,7 @@ impl AparatoBloques for Bloques<'_> {
     fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
         match self.origen {
             Origen::Usb(id) => self.por_usb(id, |b| b.leer(bloque, destino)),
-            Origen::Interno(i) => {
+            Origen::Interno(i) | Origen::Armado(i) => {
                 comprobar_pedido(self.tamano as usize, self.cantidad, bloque, destino.len())?;
                 let lba = self.primero + bloque;
                 self.por_disco(i, |c| if destino.is_empty() { Ok(()) } else { c.leer(disco::Objetivo::disco(i), lba, destino) })
@@ -254,7 +288,7 @@ impl AparatoBloques for Bloques<'_> {
         }
         match self.origen {
             Origen::Usb(id) => self.por_usb(id, |b| b.escribir(bloque, origen)),
-            Origen::Interno(i) => {
+            Origen::Interno(i) | Origen::Armado(i) => {
                 comprobar_pedido(self.tamano as usize, self.cantidad, bloque, origen.len())?;
                 let lba = self.primero + bloque;
                 self.por_disco(i, |c| if origen.is_empty() { Ok(()) } else { c.escribir(disco::Objetivo::disco(i), lba, origen, false) })
@@ -268,7 +302,7 @@ impl AparatoBloques for Bloques<'_> {
         }
         match self.origen {
             Origen::Usb(id) => self.por_usb(id, |b| b.vaciar()),
-            Origen::Interno(i) => self.por_disco(i, |c| c.vaciar(i)),
+            Origen::Interno(i) | Origen::Armado(i) => self.por_disco(i, |c| c.vaciar(i)),
         }
     }
 

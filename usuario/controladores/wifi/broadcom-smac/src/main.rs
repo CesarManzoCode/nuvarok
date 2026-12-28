@@ -1,0 +1,159 @@
+//! Módulo de las Wi-Fi de Broadcom con la radio gobernada por el equipo
+//! (SoftMAC): el núcleo 802.11 «d11» con su microcódigo y la capa física G con
+//! la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes).
+//!
+//! Los chips con capa física B, N, LP, LCN o HT se reconocen y se rechazan
+//! diciendo cuál llevan: esas capas no están escritas.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod arranque;
+mod broadcom;
+mod claves;
+mod d11;
+mod dma;
+mod firmware;
+mod fisica;
+mod pio;
+mod placa;
+mod punto;
+mod sprom;
+mod trafico;
+mod trama;
+
+use alloc::boxed::Box;
+use alloc::format;
+
+use biblioteca::interfaz::ModoInterrupcion;
+use broadcom_bus::{Chip, nucleo};
+use controlador::familias::wifi::{ControladorWifi, Wifi};
+use controlador::pci::Vectores;
+use controlador::{AparatoModulo, Contexto, Fallo, Regla};
+
+use crate::broadcom::Broadcom;
+use crate::d11::{D11, VERSION_FISICA};
+use crate::firmware::Imagenes;
+use crate::fisica::{FisicaG, PlacaG};
+use crate::placa::Tarjeta;
+
+const BRCM: u16 = 0x14e4;
+/// Fabricante y modelo de la placa, en la configuración PCI.
+const CFG_SUBSISTEMA: u32 = 0x2C;
+const TIPO_G: u16 = 2;
+
+controlador::modulo! {
+    nombre: "ctl-wifi-broadcom-smac",
+    familia: Wifi,
+    reglas: &[
+        Regla::pci(BRCM, 0x4301),
+        Regla::pci(BRCM, 0x4306),
+        Regla::pci(BRCM, 0x4307),
+        Regla::pci(BRCM, 0x4311),
+        Regla::pci(BRCM, 0x4312),
+        Regla::pci(BRCM, 0x4313),
+        Regla::pci(BRCM, 0x4315),
+        Regla::pci(BRCM, 0x4318),
+        Regla::pci(BRCM, 0x4319),
+        Regla::pci(BRCM, 0x4320),
+        Regla::pci(BRCM, 0x4321),
+        Regla::pci(BRCM, 0x4322),
+        Regla::pci(BRCM, 0x4324),
+        Regla::pci(BRCM, 0x4325),
+        Regla::pci(BRCM, 0x4328),
+        Regla::pci(BRCM, 0x4329),
+        Regla::pci(BRCM, 0x432b),
+        Regla::pci(BRCM, 0x432c),
+        Regla::pci(BRCM, 0x4350),
+        Regla::pci(BRCM, 0x4351),
+        Regla::pci(BRCM, 0x4353),
+        Regla::pci(BRCM, 0x4357),
+        Regla::pci(BRCM, 0x4727),
+        Regla::pci(BRCM, 0x0576),
+        Regla::pci(BRCM, 43222),
+        Regla::pci(BRCM, 43224),
+    ],
+    firmware: &["b43/*.fw"],
+    iniciar: iniciar,
+}
+
+fn nombre_de_la_capa(tipo: u16) -> &'static str {
+    match tipo {
+        0 => "A",
+        1 => "B",
+        4 => "N",
+        5 => "LP",
+        7 => "HT",
+        8 => "LCN",
+        _ => "desconocida",
+    }
+}
+
+fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
+    let Contexto { aparato, avisos, firmware, mut diario, .. } = contexto;
+    let AparatoModulo::Pci(aparato) = aparato else {
+        return Err(Fallo::no_soportado("Broadcom SoftMAC solo va por PCI y PCIe"));
+    };
+    let t = Tarjeta::nueva(aparato)?;
+    t.cristal(true)?;
+    let chip = Chip::reconocer(&t)?;
+    let nombre = format!("Broadcom {}", chip.nombre());
+    diario.anotar(format!("{nombre} rev {}", chip.rev));
+    if !chip.sb {
+        return Err(Fallo::no_soportado(&format!(
+            "{nombre}: los chips con bus AI (BCM4313, 43224, 43225, 4331 y parientes) usan capas físicas y un manejo de núcleos que no están escritos"
+        )));
+    }
+    let Some(radio) = chip.nucleo(nucleo::RADIO) else {
+        return Err(Fallo::protocolo(format!("{nombre}: no tiene núcleo 802.11")));
+    };
+    t.poner_casa(radio.base)?;
+    let encapsulado = match chip.nucleo(nucleo::COMUN) {
+        Some(cc) => ((t.de_nucleo(cc, 0)? >> 20) & 0x0F) as u8,
+        None => 0,
+    };
+    let comun = placa::Comun::nuevo(&t, &chip)?;
+    let subsistema = t.configuracion(CFG_SUBSISTEMA)?;
+    let d = D11::nuevo(t, chip, radio);
+
+    // La capa física se mira primero: de ella depende todo lo demás.
+    d.reiniciar_nucleo(true)?;
+    let tipo = (d.r16(VERSION_FISICA) >> 8) & 0x0F;
+    if tipo != TIPO_G {
+        let _ = d.apagar_nucleo();
+        return Err(Fallo::no_soportado(&format!(
+            "{nombre}: lleva la capa física {} (núcleo 802.11 rev {}) y solo está escrita la G",
+            nombre_de_la_capa(tipo),
+            d.rev()
+        )));
+    }
+    let sprom = sprom::leer(&d.t)?;
+    if sprom.mac == [0; 6] || sprom.mac[0] & 1 != 0 {
+        return Err(Fallo::protocolo(format!("{nombre}: la SPROM no trae una dirección válida")));
+    }
+    let placa_g = PlacaG {
+        fabricante: subsistema as u16,
+        modelo: (subsistema >> 16) as u16,
+        revision: sprom.revision_de_placa,
+        chip: d.chip.id,
+        encapsulado,
+        banderas: sprom.banderas,
+        japon: sprom.pais == 5,
+        pa: sprom.pa,
+        tssi_reposo: sprom.tssi_reposo,
+        potencia_maxima: sprom.potencia_maxima,
+    };
+    // Comprueba la revisión de la capa y la radio antes de pedir nada más.
+    let fisica = FisicaG::nueva(&d, placa_g.clone())?;
+    diario.anotar(format!("capa física G rev {}, radio 2050 rev {}", fisica.rev, fisica.radio_rev));
+    d.apagar_nucleo()?;
+    d.t.cristal(false)?;
+
+    let imagenes = Imagenes::leer(&firmware, d.rev())?;
+    diario.anotar(format!("firmware: {}", imagenes.nombres.join(", ")));
+    let vectores = Vectores::pedir_de(&d.t.aparato, &avisos, 0, 1, 1, &[ModoInterrupcion::Msi, ModoInterrupcion::Linea])?;
+    diario.anotar(format!("interrupciones: {}", vectores.nombre()));
+    Ok(Box::new(Broadcom::nuevo(d, comun, placa_g, sprom, imagenes, vectores, avisos, diario)))
+}

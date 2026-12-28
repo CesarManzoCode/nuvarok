@@ -22,6 +22,11 @@ depende del chip. Investigación: [I-094](../investigacion/externa/I-094.md).
   control, envío y recepción por puntos bulk) y SDIO (`sdio::Sdio`).
 - Secuencias de encendido (`secuencia`), tablas por condición (`datos`) y descripción de
   tramas (`trama`).
+- El núcleo de la calibración I/Q del envío y la recepción (`iqk`) de los chips que la
+  hacen por la banda base 802.11n: guardar y reponer lo que toca, juzgar las medidas,
+  elegir entre repeticiones y escribir la corrección. Lo usan
+  [realtek-wifi-n](realtek-wifi-n.md) y, en los 8723D y 8703B,
+  [ctl-wifi-realtek-ac](ctl-wifi-realtek-ac.md).
 
 ## Se toca libremente
 Todo.

@@ -289,6 +289,12 @@ fn medir_ventana(fuente: &Fuente) -> Result<u64, Error> {
 /// medir (no hay ninguno, o no salen tres ventanas válidas) toma la frecuencia
 /// que anuncia el procesador; si tampoco la hay, devuelve el error.
 pub fn calibrar() -> Result<u64, Error> {
+    // En una máquina virtual, lo que anuncia el anfitrión es exacto y medirlo
+    // no: cada lectura del HPET emulado sale de ella.
+    if let Some(hz) = crate::anfitriones::frecuencia_tsc() {
+        FRECUENCIA.store(hz, Ordering::Release);
+        return Ok(hz);
+    }
     let anunciada = frecuencia_anunciada();
     match (medir(), anunciada) {
         (Ok(hz), Some((anunciados, origen))) => {

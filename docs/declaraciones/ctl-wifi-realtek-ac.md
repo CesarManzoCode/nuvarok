@@ -20,26 +20,39 @@ donde exista cada uno) y RTL8812A y RTL8821A/8811A (solo USB): encendido, firmwa
 (`rtw88/`), memoria de fábrica, tablas de banda base y radio, canales y anchos, límites
 de potencia, envío por colas con agregación y tasas elegidas por el firmware, recepción,
 claves en el chip, estación y punto de acceso, monitor, ahorro LPS, reinicio ante un
-firmware colgado, suspender, reanudar y desconexión. Calibración I/Q: 8822B, 8822C y
-8821C por el firmware y la continua del 8822C y la I/Q del 8814A por el controlador.
-Reparto fijo de antena con Bluetooth en 8822B, 8822C y 8821C. El 8814A se usa con dos
-flujos espaciales.
+firmware colgado, suspender, reanudar y desconexión. El 8814A se usa con dos flujos
+espaciales.
+
+Calibraciones: la I/Q la hace el firmware en 8822B, 8822C y 8821C y el controlador en
+los demás (8723D, 8703B, 8812A, 8821A y 8814A), con el núcleo común de
+[realtek-wifi](realtek-wifi.md) en los 8723; la continua de los convertidores del 8822C,
+la ganancia de transmisión (GAPK) y la predistorsión (DPK) del 8822C, el controlador.
+GAPK y DPK son solo del 8822C: los demás no los llevan.
+
+Cada segundo, con un canal puesto: compensación de la potencia por temperatura en los
+ocho chips (y recalibración si el termómetro se mueve 8 grados), ganancia inicial según
+las falsas alarmas y la señal, umbral de detección de CCK, umbral de canal ocupado según
+la norma del país (8822B y 8822C), tasas de respuesta y máscara de tasas según la señal
+de cada estación y, en el 8822C, la cadena por la que sale un solo flujo. Al recorrer
+canales la ganancia inicial se pone en la de mayor alcance.
+
+Reparto fijo de antena con Bluetooth en 8822B, 8822C, 8821C, 8723D, 8703B y 8821A. Para
+el 8812A el fabricante no trae tabla de reparto: en las placas que declaran Bluetooth solo
+se dan las prioridades a sus respuestas y balizas.
 
 ## Dónde tener más cuidado
 El orden del encendido y de la carga del firmware, y las tablas por condición: con una
 placa mal leída se cargan ganancias de otra.
 
 ### Lo que falta
-- Calibración I/Q de RTL8723D, RTL8703B, RTL8812A y RTL8821A: se usan sin ella, con más
-  error de modulación, sobre todo en tasas altas y 5 GHz.
 - En los 8723, el filtro del espurio según el canal; en el 8814A, el tercer flujo.
-- Calibraciones DPK y GAPK; no se guarda el resultado de la calibración de continua del
-  8822C para no repetirla.
-- Compensación de potencia por temperatura fuera de 8822B, 8822C y 8821C.
-- Ajustes dinámicos según la señal (ganancia inicial, umbral de CCK, máscara de tasas).
+- No se guarda el resultado de la calibración de continua del 8822C para no repetirla.
+- El ajuste del cristal según el desvío de frecuencia de lo recibido (8822C, 8812A,
+  8821A y 8814A) y la ganancia inicial especial del 8812A cuando pierde balizas.
+- Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.
-- Convivencia con Bluetooth en RTL8723D, RTL8703B, RTL8812A y RTL8821A; en los demás,
-  solo el reparto fijo.
+- La convivencia con Bluetooth no sigue lo que el Bluetooth esté haciendo: el reparto es
+  fijo.
 - Fijar la potencia a mano, escaneo por el chip, apagado IPS automático e interruptor de
   radio.
 

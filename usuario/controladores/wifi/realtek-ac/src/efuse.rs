@@ -45,6 +45,8 @@ pub struct Efuse {
     pub plan_canales: u8,
     pub pais: Option<[u8; 2]>,
     pub antena_compartida: bool,
+    /// Con un solo conector de antena usado, el auxiliar.
+    pub antena_auxiliar: bool,
     pub coexistencia: bool,
     pub termico: [u8; 2],
     pub tipo_seguimiento: u8,
@@ -216,7 +218,9 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
         cristal,
         plan_canales: if en(0xb8) == 0xff { 0x7f } else { en(0xb8) },
         pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-        antena_compartida: limpio(en(0xc3)) & 1 != 0,
+        // Sin grabar (0xff) estos dos bits valen puestos.
+        antena_compartida: en(0xc3) & 1 != 0,
+        antena_auxiliar: en(0xc3) & 0x40 != 0,
         coexistencia: placa & 0xe0 == 0x20,
         termico,
         tipo_seguimiento: en(0xc8) >> 4,

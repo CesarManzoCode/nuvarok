@@ -34,13 +34,15 @@ use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
+use red::ofrecida::{self, AVISO, EstadoMedio, Extremo};
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, envio_udp, estado_vecino_red, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
+    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, envio_udp, estado_vecino_red, CuerpoEnviar, CuerpoFijar, CuerpoOfrecer, CuerpoPing, CuerpoRegistrar,
     DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
     Respuesta, configuracion, error_de_motivo, estado_dhcp, evento, familia, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::trama::{DirIp, IP_DIFUSION, Ip4, Mac, MensajeDhcp};
 
+use crate::compartir::Compartidos;
 use crate::fragmentos::Reensamblador;
 use crate::pila6::{EntradaMtu6, Estado6};
 use crate::tcp_servicio::{Cubeta, TablaTcp};
@@ -59,6 +61,8 @@ pub const BASE_TCP_ESCRIBIBLE: u64 = 7 << 16;
 pub const BASE_ESCUCHA: u64 = 8 << 16;
 /// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
 const CLAVE_SALIDA: u64 = 9 << 16;
+/// El par de eventos de una interfaz que ofrece otro servicio.
+const BASE_OFRECIDA: u64 = 10 << 16;
 /// Las del gestor de las Ethernet integradas y sus controladores, por encima de
 /// todas las demás.
 const BASE_GESTOR: u64 = 1 << 40;
@@ -93,6 +97,8 @@ pub enum Medio {
     Integrada(Cargado<Red>),
     /// Otro programa maneja el medio y habla por este canal de tramas.
     Externa(Canal),
+    /// Otro servicio maneja el medio y pasa las tramas por anillos compartidos.
+    Ofrecida(Extremo),
     /// La Ethernet integrada que no está (está arrancando, no arrancó o se retiró).
     Ausente,
 }
@@ -209,6 +215,10 @@ pub struct Interfaz {
     gestion: u32,
     /// La métrica pedida con `METRICA`; sin ella, la de su tipo.
     pub metrica: Option<u32>,
+    /// Los servidores DNS pedidos con `FIJAR_DNS`; vacío: los de la red.
+    pub dns_propios: Vec<Ip4>,
+    /// La conexión que la ofreció (0 si no es ofrecida).
+    pub ofrecida_por: u64,
 }
 
 impl Interfaz {
@@ -285,6 +295,8 @@ pub const MAX_VIDA_CACHE_DNS_S: u32 = 86_400;
 pub struct Conexion {
     pub clave: u64,
     pub canal: Canal,
+    /// 0, o con lo que se le quita a quien la recibió (`REVOCAR`).
+    pub marca: u32,
 }
 
 /// Por qué falla una operación.
@@ -365,6 +377,8 @@ pub struct Servicio {
     /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
     pub tcp: TablaTcp,
     pub proximo_sondeo: i64,
+    /// Las interfaces compartidas, sus arrendamientos y la traducción de direcciones.
+    pub compartidos: Compartidos,
     /// Lo que pasó al buscar las Ethernet integradas.
     pub diario: Vec<String>,
 }
@@ -446,15 +460,16 @@ impl Servicio {
             cache_dns: Vec::new(),
             tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
+            compartidos: Compartidos::default(),
             diario: Vec::new(),
         };
         s.secreto6 = s.tcp.azar.clave();
-        s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        s.agregar_conexion(canal, 0).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         s.clave_inicial = s.conexiones[0].clave;
         // Las conexiones que el anfitrión le da de otros manejadores de su
         // proceso (por ejemplo `usb`) son clientes como cualquier otro.
         for propia in conexiones_propias {
-            s.agregar_conexion(propia).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
+            s.agregar_conexion(propia, 0).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
         }
         // Una Ethernet que no arranca queda en la lista, sin enlace, con el
         // motivo en su diario.
@@ -487,11 +502,11 @@ impl Servicio {
         self.interfaces.iter().position(|i| i.id == id)
     }
 
-    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    fn agregar_conexion(&mut self, canal: Canal, marca: u32) -> Result<(), Error> {
         let clave = BASE_CONEXION + self.siguiente_conexion;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_conexion += 1;
-        self.conexiones.push(Conexion { clave, canal });
+        self.conexiones.push(Conexion { clave, canal, marca });
         Ok(())
     }
 
@@ -526,6 +541,8 @@ impl Servicio {
             v6: Estado6::nuevo(self.secreto6),
             gestion: 0,
             metrica: None,
+            dns_propios: Vec::new(),
+            ofrecida_por: 0,
         });
         self.interfaces.len() - 1
     }
@@ -704,6 +721,7 @@ impl Servicio {
             6 => self.leer_tcp_canal(id),
             7 => self.tcp_escribible(id),
             8 => self.atender_escucha(id),
+            10 => self.atender_ofrecida(id),
             _ => {}
         }
     }
@@ -911,6 +929,7 @@ impl Servicio {
     }
 
     fn quitar_interfaz(&mut self, idx: usize) {
+        self.compartidos.quitar(self.interfaces[idx].id);
         let id = self.interfaces[idx].id;
         // Cae su enlace primero, para que se vayan su dirección y sus esperas.
         self.cambio_enlace(idx, EstadoEnlace::default());
@@ -923,6 +942,79 @@ impl Servicio {
             }
         }
         self.emitir(evento::INTERFAZ_QUITADA, id, 0);
+    }
+
+    fn atender_ofrecida(&mut self, id: u32) {
+        self.tcp_juntar();
+        self.leer_ofrecida(id);
+        self.tcp_entregar_juntado();
+    }
+
+    /// Lo que haya en el anillo de una interfaz ofrecida, hasta `TRAMAS_POR_TANDA`, y
+    /// su estado si cambió.
+    fn leer_ofrecida(&mut self, id: u32) {
+        let mut quedan = TRAMAS_POR_TANDA;
+        let mut avisado = false;
+        loop {
+            let Some(idx) = self.indice_de(id) else { return };
+            let Medio::Ofrecida(e) = &mut self.interfaces[idx].medio else { return };
+            if !avisado {
+                e.despertar();
+                avisado = true;
+            }
+            if quedan == 0 {
+                e.seguir();
+                return;
+            }
+            if let Some(nuevo) = e.estado() {
+                quedan -= 1;
+                self.cambio_ofrecida(idx, nuevo);
+                continue;
+            }
+            match e.sacar() {
+                Ok(Some(t)) => {
+                    quedan -= 1;
+                    if t.len() >= 14 {
+                        self.recibir_trama(idx, &t);
+                    } else {
+                        self.interfaces[idx].est.descartadas += 1;
+                    }
+                }
+                Ok(None) if e.dormir() => {
+                    if e.cerrado() {
+                        self.quitar_ofrecida(id);
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(f) => {
+                    eprintln!("red: la interfaz {} dejó su anillo inservible ({:?}); se quita", id, f);
+                    self.quitar_ofrecida(id);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn cambio_ofrecida(&mut self, idx: usize, e: EstadoMedio) {
+        if e.mac != self.interfaces[idx].mac && e.mac != [0; 6] && e.mac[0] & 1 == 0 {
+            // Con otra dirección, lo que se sabía de la red ya no vale.
+            self.cambio_enlace(idx, EstadoEnlace::default());
+            self.interfaces[idx].mac = e.mac;
+        }
+        let nuevo = EstadoEnlace {
+            arriba: e.arriba,
+            velocidad: if e.arriba { e.velocidad } else { 0 },
+            duplex: if e.arriba { e.duplex } else { 0 },
+        };
+        if nuevo != self.interfaces[idx].enlace {
+            self.cambio_enlace(idx, nuevo);
+        }
+    }
+
+    fn quitar_ofrecida(&mut self, id: u32) {
+        let _ = self.puerto.cancelar_espera(BASE_OFRECIDA + u64::from(id));
+        self.quitar_externa(id);
     }
 
     fn atender_socket(&mut self, id: u32) {
@@ -1014,11 +1106,7 @@ impl Servicio {
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
-                    self.conexiones.remove(pos);
-                    let _ = self.puerto.cancelar_espera(clave);
-                    // Los pings que esperaban a esta conexión ya no tienen a quién responder.
-                    self.pings.retain(|p| p.conexion != clave);
-                    self.tcp_conexion_cerrada(clave);
+                    self.cerrar_conexion(clave);
                     return;
                 }
                 Err(e) => {
@@ -1028,6 +1116,18 @@ impl Servicio {
             };
             self.atender_peticion(clave, peticion);
         }
+    }
+
+    fn cerrar_conexion(&mut self, clave: u64) {
+        self.conexiones.retain(|c| c.clave != clave);
+        let _ = self.puerto.cancelar_espera(clave);
+        // Los pings que esperaban a esta conexión ya no tienen a quién responder.
+        self.pings.retain(|p| p.conexion != clave);
+        self.tcp_conexion_cerrada(clave);
+    }
+
+    fn marca_de(&self, clave: u64) -> u32 {
+        self.conexiones.iter().find(|c| c.clave == clave).map_or(0, |c| c.marca)
     }
 
     fn atender_peticion(&mut self, clave: u64, mut p: PeticionCanal) {
@@ -1047,7 +1147,8 @@ impl Servicio {
             operacion::ENVIAR_UDP => self.op_enviar_udp(clave, cabecera.socket, &p),
             operacion::CERRAR_UDP => self.op_cerrar_udp(clave, cabecera.socket),
             operacion::PING => self.op_ping(clave, id, &p),
-            operacion::CONECTAR => self.op_conectar(manijas),
+            operacion::CONECTAR => self.op_conectar(clave, cabecera.valor, manijas),
+            operacion::REVOCAR => self.op_revocar(clave, cabecera.valor),
             operacion::DHCP => self.op_dhcp(cabecera.interfaz),
             operacion::METRICA => self.op_metrica(cabecera.interfaz, cabecera.valor),
             operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),
@@ -1083,6 +1184,9 @@ impl Servicio {
             operacion::ABRIR_UDP_EN => self.op_abrir_udp_en(clave, cabecera.interfaz, &p),
             operacion::GRUPO_UDP => self.op_grupo_udp(clave, cabecera.socket, cabecera.interfaz, cabecera.valor != 0, &p),
             operacion::VECINOS => self.op_vecinos(),
+            operacion::OFRECER => self.op_ofrecer(clave, &p),
+            operacion::COMPARTIR => self.op_compartir(clave, cabecera.interfaz, cabecera.valor != 0),
+            operacion::FIJAR_DNS => self.op_fijar_dns(cabecera.interfaz, &p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1142,14 +1246,7 @@ impl Servicio {
             return Err(Fallo::Sistema(Error::ArgumentoInvalido));
         }
         let canal = canal_recibido(manijas)?;
-        let base = administrador::texto(&cuerpo.nombre);
-        let base = if base.is_empty() { "externa" } else { base };
-        let mut nombre = String::from(base);
-        let mut n = 0;
-        while self.interfaces.iter().any(|i| i.nombre == nombre) {
-            nombre = format!("{}{}", base, n);
-            n += 1;
-        }
+        let nombre = self.nombre_libre(administrador::texto(&cuerpo.nombre));
         let idx = self.nueva_interfaz(nombre, tipo_interfaz::EXTERNA, cuerpo.mac, mtu, Medio::Ausente);
         let id = self.interfaces[idx].id;
         if let Err(e) = self.puerto.observar(&canal, BASE_EXTERNA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
@@ -1160,6 +1257,53 @@ impl Servicio {
         self.interfaces[idx].anotar(String::from("interfaz externa registrada; sin enlace hasta que su proveedor lo informe"));
         self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::EXTERNA));
         Ok(Some(Salida { respuesta: Respuesta { a: u64::from(id), ..Respuesta::default() }, ..Salida::default() }))
+    }
+
+    fn op_ofrecer(&mut self, clave: u64, p: &PeticionCanal) -> Resultado {
+        let cuerpo: CuerpoOfrecer = cuerpo_de(p)?;
+        if self.interfaces.len() >= MAX_INTERFACES {
+            return Err(Fallo::Motivo(motivo::LIMITE));
+        }
+        let casillas = if cuerpo.casillas == 0 { ofrecida::CASILLAS } else { cuerpo.casillas };
+        if cuerpo.mac == [0; 6] || cuerpo.mac[0] & 1 != 0 || !ofrecida::valido(cuerpo.mtu, casillas) {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        if self.interfaces.iter().any(|i| i.mac == cuerpo.mac) {
+            return Err(Fallo::Sistema(Error::YaExiste));
+        }
+        let (extremo, memoria, suyo) = Extremo::crear(cuerpo.mtu, casillas)?;
+        let nombre = self.nombre_libre(administrador::texto(&cuerpo.nombre));
+        let idx = self.nueva_interfaz(nombre, tipo_interfaz::OFRECIDA, cuerpo.mac, cuerpo.mtu, Medio::Ausente);
+        let id = self.interfaces[idx].id;
+        if let Err(e) = self.puerto.observar(extremo.eventos(), BASE_OFRECIDA + u64::from(id), AVISO | senales::PAR_CERRADO, modo_espera::NIVEL) {
+            self.interfaces.remove(idx);
+            return Err(Fallo::Sistema(e));
+        }
+        let i = &mut self.interfaces[idx];
+        i.medio = Medio::Ofrecida(extremo);
+        i.ofrecida_por = clave;
+        i.controlador = String::from(administrador::texto(&cuerpo.controlador));
+        i.chip = String::from(administrador::texto(&cuerpo.chip));
+        i.metrica = (cuerpo.metrica != 0).then_some(cuerpo.metrica);
+        i.anotar(String::from("la ofrece otro servicio; sin enlace hasta que lo informe"));
+        self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::OFRECIDA));
+        Ok(Some(Salida {
+            respuesta: Respuesta { a: u64::from(id), b: u64::from(casillas), ..Respuesta::default() },
+            cuerpo: Vec::new(),
+            manijas: alloc::vec![memoria.en_manija(), suyo.en_manija()],
+        }))
+    }
+
+    /// El nombre pedido, con un número si ya hay otra igual.
+    fn nombre_libre(&self, pedido: &str) -> String {
+        let base = if pedido.is_empty() { "externa" } else { pedido };
+        let mut nombre = String::from(base);
+        let mut n = 0;
+        while self.interfaces.iter().any(|i| i.nombre == nombre) {
+            nombre = format!("{}{}", base, n);
+            n += 1;
+        }
+        nombre
     }
 
     fn op_abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32) -> Resultado {
@@ -1400,9 +1544,28 @@ impl Servicio {
         Ok(None)
     }
 
-    fn op_conectar(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
+    fn op_conectar(&mut self, clave: u64, marca: u32, manijas: Vec<ManijaRecibida>) -> Resultado {
         let canal = canal_recibido(manijas)?;
-        self.agregar_conexion(canal)?;
+        // La marca de quien la pide no se puede soltar.
+        let marca = match self.marca_de(clave) {
+            0 => marca,
+            suya => suya,
+        };
+        self.agregar_conexion(canal, marca)?;
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_revocar(&mut self, clave: u64, marca: u32) -> Resultado {
+        if self.marca_de(clave) != 0 {
+            return Err(Fallo::Sistema(Error::SinDerechos));
+        }
+        if marca == 0 {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        let suyas: Vec<u64> = self.conexiones.iter().filter(|c| c.marca == marca).map(|c| c.clave).collect();
+        for c in suyas {
+            self.cerrar_conexion(c);
+        }
         Ok(Some(Salida::default()))
     }
 
@@ -1410,6 +1573,10 @@ impl Servicio {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
+        }
+        // La dirección de una compartida solo se quita dejando de compartirla.
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
         }
         self.descartar_direccion(idx);
         self.interfaces[idx].configuracion = configuracion::NINGUNA;
@@ -1430,6 +1597,9 @@ impl Servicio {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
+        }
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
         }
         let c: CuerpoFijar = cuerpo_de(p)?;
         if c.direccion == [0; 4] && c.mascara == [0; 4] && c.puerta == [0; 4] && c.dns == [[0; 4]; 3] {
@@ -1452,6 +1622,13 @@ impl Servicio {
         let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, dominios: Vec::new(), ntp: Vec::new(), servidor: [0; 4], hasta: 0 };
         self.poner_direccion(idx, config, configuracion::FIJA);
         self.interfaces[idx].dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_fijar_dns(&mut self, interfaz: u32, p: &PeticionCanal) -> Resultado {
+        let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        let c: CuerpoFijar = cuerpo_de(p)?;
+        self.interfaces[idx].dns_propios = c.dns.iter().copied().filter(|d| *d != [0; 4]).collect();
         Ok(Some(Salida::default()))
     }
 
@@ -1592,6 +1769,7 @@ impl Servicio {
                 }
                 None => t.push_str("energía: sin suscripción (el proceso no recibió el recurso de energía)\n"),
             }
+            t.push_str(&self.detalle_compartidos());
             for l in &self.diario {
                 t.push_str(l);
                 t.push('\n');
@@ -1659,6 +1837,11 @@ pub fn info_de(i: &Interfaz, ahora: i64) -> InfoInterfaz {
         info.errores_rx = u32::try_from(c.rx_errores).unwrap_or(u32::MAX);
         info.errores_tx = info.errores_tx.max(u32::try_from(c.tx_errores).unwrap_or(u32::MAX));
     }
+    if let Medio::Ofrecida(e) = &i.medio {
+        let c = e.contadores();
+        info.errores_rx = u32::try_from(c.errores_rx.saturating_add(c.perdidas_rx)).unwrap_or(u32::MAX);
+        info.errores_tx = info.errores_tx.max(u32::try_from(c.errores_tx.saturating_add(c.perdidas_tx)).unwrap_or(u32::MAX));
+    }
     if let Some(c) = &i.config {
         info.direccion = c.direccion;
         info.mascara = c.mascara;
@@ -1685,6 +1868,7 @@ fn detalle_de(i: &Interfaz, ahora: i64) -> String {
         match i.tipo {
             tipo_interfaz::INTEGRADA => "Ethernet integrada",
             tipo_interfaz::BUCLE => "bucle local",
+            tipo_interfaz::OFRECIDA => "de otro servicio",
             _ => "externa",
         },
         texto_mac(&i.mac),
@@ -1721,6 +1905,9 @@ fn detalle_de(i: &Interfaz, ahora: i64) -> String {
     t.push('\n');
     if let Medio::Integrada(r) = &i.medio {
         t.push_str(&r.describir());
+    }
+    if let Medio::Ofrecida(e) = &i.medio {
+        t.push_str(&e.describir());
     }
     if !i.diario.is_empty() {
         t.push_str("diario:\n");

@@ -36,6 +36,10 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 ([E-045](../errores/E-045.md)) y no hay un mensaje por cada trama.
 
 ## Qué hace y qué promete
+- `Concesion::indexado` da un par índice/dato compartido entre módulos, con cerrojo del servicio.
+- `Termometro` entrega además la temperatura de cada CPU y la energía de RAPL.
+- `ControladorEntrada::zonas_de_color` y `fijar_color`: las luces de un aparato de entrada las pone
+  el módulo que tiene su interfaz; quien no tiene, no contesta zonas.
 
 ### Partes
 | Parte | Para qué |
@@ -87,6 +91,11 @@ en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o
 - `Ajustes::entregar`: lo que el servicio agrega antes de dárselo al módulo.
 - Uno del ACPI que cuelga de un bus no se toma directo (`cuelga`), sino como lo publique
   quien maneja el bus.
+
+### Lo que da la plataforma a sus módulos
+`buses::concesion` da el controlador embebido (`Embebido`: leer, escribir, cambiar) y la
+tabla SMBIOS (`smbios::leer` la interpreta) a los aparatos a los que el servicio los
+concede. `remoto::hid` es el protocolo de un aparato HID publicado por otro controlador.
 
 ### Aparatos por un canal (`remoto/`)
 - Cada archivo tiene su `Cliente` (implementa el trait de `buses`) y su `Atendido`
@@ -258,6 +267,9 @@ impl ControladorRed for Ejemplo {
    - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
      `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
    - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+   - Lo que comparten varios módulos va en una biblioteca de
+     `usuario/controladores-comun/<nombre>`, que se agrega a `members` del `Cargo.toml`
+     raíz: [scsi](scsi.md), [ata](ata.md), [nvme](nvme.md).
 5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
@@ -293,6 +305,8 @@ administrador. El módulo no nota la diferencia.
 - Un `leer` o `escribir` que vence cancela todo lo encolado en ese punto.
 
 ### Módulos que hay
+- `ctl-almacenamiento-ahci`: [SATA con AHCI](ctl-almacenamiento-ahci.md).
+- `ctl-almacenamiento-nvme`: [NVMe](ctl-almacenamiento-nvme.md).
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
   También las demás versiones: [ctl-red-rtl8168](ctl-red-rtl8168.md).
@@ -305,6 +319,65 @@ administrador. El módulo no nota la diferencia.
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
 - `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
+- `ctl-plataforma-nuvoton`, `-ite`, `-fintek`, `-sensores-i2c`, `-sensores-cpu`, `-movimiento-luz`,
+  `-vigilantes`, `-ipmi` y `-rgb`: [plataforma](plataforma.md). `Termometro` (en `buses/concesion`)
+  es la temperatura que el servicio entrega como `temperatura-nucleo`.
+- `ctl-plataforma-bateria-acpi`, `-tapa-botones`, `-brillo-acpi`, `-termica-acpi`, `-wmi` y `-tpm`:
+  [plataforma](plataforma.md).
+- `ctl-bluetooth-usb`: adaptadores Bluetooth USB genéricos: [ctl-bluetooth-usb](ctl-bluetooth-usb.md).
+- `ctl-sonido-hda`: cualquier controlador HD Audio. Lo que hace:
+  [ctl-sonido-hda](ctl-sonido-hda.md).
+- `ctl-almacenamiento-ide`, `-sata-propia`, `-ufs`, `-intel-vmd`, `-usb-masa` y `-usb-uas`: discos
+  por [IDE](ctl-almacenamiento-ide.md), [SATA de otros fabricantes](ctl-almacenamiento-sata-propia.md),
+  [UFS](ctl-almacenamiento-ufs.md), [VMD](ctl-almacenamiento-intel-vmd.md) y [USB](usb-almacen.md).
+- `ctl-red-usb-cdc`, `-usb-asix`, `-usb-realtek`, `-usb-otros` y `-usb-iphone`: red por USB, sobre
+  [red-usb](red-usb.md).
+- `ctl-entrada-i8042`, `-hid-i2c`, `-hid-usb` y `-precision`: [entrada](entrada.md).
+- `ctl-almacenamiento-mpt`, `-mpt-sas`, `-mpi3` y `-megaraid`: SAS y RAID de Broadcom/LSI, sobre [lsi](lsi.md).
+- `ctl-sonido-realtek`, `-conexant`, `-cirrus`, `-idt`, `-via`, `-analog`, `-creative`, `-cmedia`,
+  `-senarytech`, `-hdmi-intel`, `-hdmi-nvidia` y `-cs35l`: códecs y amplificadores, sobre [codec-hda](codec-hda.md).
+- `ctl-red-mlx4`, `-mlx5`, `-ena` y `-gve`: Mellanox, Amazon y Google, sobre [rednube](rednube.md).
+- `ctl-bluetooth-intel`, `-realtek`, `-mediatek`, `-qualcomm` y `-broadcom`: chips Bluetooth que piden
+  firmware, sobre [bluetooth-transporte](bluetooth-transporte.md).
+- `ctl-sonido-usb-audio`, `-usb-midi` y `-midi-serie`: [USB Audio](ctl-sonido-usb-audio.md) y
+  [MIDI](ctl-sonido-usb-midi.md).
+- `ctl-impresion-usb` y `-ipp-usb`: impresoras y escáneres por USB: [impresion](impresion.md).
+- `ctl-almacenamiento-hpsa`, `-aacraid`, `-smartpqi` y `-pm80xx`: RAID y SAS de HPE y Adaptec, sobre [hba](hba.md).
+- `ctl-wifi-broadcom-fmac`, `-broadcom-smac` y `-marvell`: [broadcom-bus](broadcom-bus.md) y
+  [ctl-wifi-marvell](ctl-wifi-marvell.md).
+- `ctl-almacenamiento-sdhci`, `-rtsx-pci`, `-rtsx-usb` y `-alcor`: SD, eMMC y SDIO, sobre [sdmmc](sdmmc.md).
+- `ctl-entrada-xbox`, `-playstation`, `-nintendo`, `-mandos`, `-steam`, `-volantes` y `-logitech`:
+  mandos, volantes y receptores: [entrada](entrada.md).
+- `ctl-entrada-elan-i2c`, `-goodix`, `-elants`, `-raydium`, `-silead`, `-atmel-mxt`, `-cypress-i2c`,
+  `-synaptics-rmi`, `-apple-usb`, `-apple-spi`, `-wacom`, `-huion-uclogic` y `-hid-spi`: paneles,
+  pantallas táctiles, lápices y tabletas, sobre [tactil](tactil.md) y [hid](hid.md).
+- `ctl-modem-usb-mbim`, `-usb-qmi`, `-usb-serie`, `-mhi`, `-t7xx` y `-iosm`: [modem](modem.md).
+- `ctl-wifi-realtek-n-usb`, `-n-pcie`, `-n-sdio` y `-realtek-g`: wifi Realtek a/b/g/n, sobre
+  [realtek-wifi-n](realtek-wifi-n.md).
+- `ctl-periferico-ftdi`, `-cp210x`, `-ch34x`, `-pl2303`, `-cdc-acm`, `-serie-varios`, `-uart-pci`,
+  `-paralelo`, `-ccid`, `-nfc` y `-fido`: puertos serie y paralelo, tarjetas, NFC y llaves de
+  seguridad: [buses](buses.md).
+- `ctl-video-intel-gen4`: gráficas Intel de generación 4 a 8, sobre [intel-pantalla](intel-pantalla.md).
+- `ctl-plataforma-asus`, `-lenovo-ideapad`, `-lenovo-thinkpad`, `-lenovo-wmi`, `-dell`, `-dell-ddv`,
+  `-alienware`, `-hp`, `-acer`, `-msi`, `-msi-ec`, `-samsung`, `-toshiba`, `-huawei`, `-framework`,
+  `-surface`, `-surface-botones`, `-lg`, `-sony`, `-sony-spic`, `-fujitsu`, `-gigabyte`, `-apple` y
+  `-apple-gmux`, y `ctl-entrada-hid-sam`: marcas de equipos: [plataforma](plataforma.md).
+- `ctl-video-nvidia-clasica`, `-nvidia-gsp`, `-displaylink`, `-virtio-gpu`, `-qxl`, `-bochs`, `-vmware-svga`, `-vbox` y
+  `-hyperv`: [video](video.md).
+- `ctl-camara-uvc`, `-int3472`, `-sensor`, `-ipu3`, `-ipu6` y `-tv-usb`: [camara](camara.md).
+- `ctl-buses-virtio-pci`, `-virtio-mmio`, `-virtio-balloon`, `-virtio-rng`, `-virtio-console`,
+  `-virtio-vsock`, `-hv-vmbus`, `-vmware`, `-vbox` y `-xen`, y `ctl-red-virtio-net`, `-vmxnet3`,
+  `-hv-netvsc` y `-xen-netfront`: máquinas virtuales: [virtio](virtio.md), [anfitriones](anfitriones.md).
+- `ctl-entrada-ithc` y `-ipts`: pantallas táctiles de Surface: [entrada](entrada.md).
+- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md).
+- `ctl-video-intel-gen9` y `-intel-xe`: gráficas Intel de generación 9 a Xe2, sobre
+  [intel-graficas](intel-graficas.md).
+- `ctl-entrada-bluetooth` y `ctl-sonido-bluetooth`: lo que llega por Bluetooth: [bluetooth](bluetooth.md).
+- `ctl-plataforma-npu-intel`, `-npu-amd` y `-huella-*`: aceleradores y lectores de huella:
+  [plataforma](plataforma.md), [lector-huella](lector-huella.md).
+- `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
+- `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -319,10 +392,11 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `red`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
-  propósito: un módulo suyo no se puede escribir hasta ponerlo.
-- `remoto` no tiene HDA ni Bluetooth; `remoto::usb` no deja elegir en qué trama empieza una isócrona.
-- `disco` y `sonido` no cargan módulos: usan sus controladores de siempre.
+- Tienen trait `almacenamiento`, `camara`, `bluetooth`, `entrada`, `impresion`, `modem`, `periferico`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+  familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
+- `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
+  `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.
+- Nada de la familia `usb` ni de `remoto::usb` se ha probado.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

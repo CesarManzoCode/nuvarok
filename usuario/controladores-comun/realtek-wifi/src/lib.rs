@@ -1,13 +1,15 @@
 //! Lo que comparten los módulos de wifi Realtek (`realtek-ac` y `realtek-ax`):
 //! el camino al chip (registros por PCIe, USB o SDIO), separado del chip mismo,
-//! las secuencias de encendido, las tablas del fabricante y la lectura de las
-//! cabeceras 802.11.
+//! las secuencias de encendido, las tablas del fabricante, la lectura de las
+//! cabeceras 802.11 y el núcleo de la calibración I/Q, que también usa
+//! `realtek-wifi-n`.
 
 #![no_std]
 
 extern crate alloc;
 
 pub mod datos;
+pub mod iqk;
 pub mod pcie;
 pub mod regs;
 pub mod sdio;

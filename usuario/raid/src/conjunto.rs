@@ -17,6 +17,7 @@ use biblioteca::llamada;
 use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
 use comun::paridad;
 
+use crate::firmware::{Externo, Formato, Grupo, Plaza, Situacion, salud};
 use crate::geometria::{Fila, Geometria};
 use crate::mapabits::Mapa;
 use crate::miembro::{Miembro, SECTOR_MALO};
@@ -49,6 +50,8 @@ pub struct Conjunto<D: AparatoBloques + ?Sized = dyn AparatoBloques> {
     /// Sectores de 512 bytes por bloque del conjunto.
     pub(crate) bsec: u64,
     pub(crate) solo_lectura: bool,
+    /// Los metadatos son de un firmware y los lleva su grupo.
+    pub(crate) externo: Option<Externo<D>>,
     /// Hubo escrituras desde el último punto limpio.
     pub(crate) sucio: bool,
     /// Por dónde va la sincronización pendiente, si la hay.
@@ -126,9 +129,17 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
     /// Sacar el miembro `i` no deja datos sin ninguna copia.
     fn prescindible(&self, i: usize) -> bool {
         match &self.miembros[i] {
-            Some(m) if m.al_dia() => self.geo.recuperable(&self.sin_al_dia(Some(i))),
-            _ => true,
+            Some(m) if m.al_dia() => self.geo.recuperable(&self.sin_al_dia(Some(i))) && self.otro_volumen(m.numero).is_none(),
+            Some(m) => self.otro_volumen(m.numero).is_none(),
+            None => true,
         }
+    }
+
+    /// Otro volumen del mismo grupo del firmware que se perdería sin ese disco:
+    /// para el firmware, un disco falla entero.
+    fn otro_volumen(&self, numero: u32) -> Option<String> {
+        let e = self.externo.as_ref()?;
+        e.grupo.try_borrow().ok()?.otro_que_lo_necesita(e.v, numero as usize)
     }
 
     /// Saca un miembro que falló. `false` si es la última copia: sigue dentro
@@ -153,6 +164,9 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
     fn escribir_mapa_en(&mut self, i: usize) -> Result<(), ErrorBloques> {
         let Some(mapa) = &self.mapa else { return Ok(()) };
         let m = self.miembros[i].as_mut().expect("índice de un miembro quitado");
+        if self.externo.is_some() && m.super_sector == 0 {
+            return Ok(());
+        }
         let base = m.super_sector.wrapping_add_signed(i64::from(mapa.desde_sb));
         for (desde, pagina) in mapa.paginas_sucias(m.ap.tamano_bloque()) {
             sbq::escribir_sectores(&mut *m.ap, base + desde as u64 / 512, &pagina)?;
@@ -223,6 +237,9 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
             self.meta_pendiente = false;
             return Ok(());
         }
+        if self.externo.is_some() {
+            return self.guardar_externo();
+        }
         loop {
             self.eventos += 1;
             let entero = !self.degradado();
@@ -259,6 +276,94 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         }
         if let Some(mapa) = &mut self.mapa {
             mapa.escritas();
+        }
+        self.meta_pendiente = false;
+        self.sin_guardar = 0;
+        Ok(())
+    }
+
+    /// En qué está el conjunto, para los metadatos del firmware.
+    fn situacion(&self) -> Situacion {
+        let mut desde = Vec::new();
+        let plazas: Vec<Plaza> = (0..self.geo.lugares)
+            .map(|l| match self.en_lugar(l).and_then(|i| self.miembros[i].as_ref()) {
+                Some(m) => {
+                    desde.push(m.datos_desde);
+                    m.hasta.map_or(Plaza::AlDia(m.numero as usize), |h| Plaza::Rehaciendo(m.numero as usize, h))
+                }
+                None => {
+                    desde.push(0);
+                    Plaza::Fuera(self.miembros.iter().flatten().rev().find(|m| m.fallido.is_some() && m.lugar == Some(l)).map(|m| m.numero as usize))
+                }
+            })
+            .collect();
+        let hoy: Vec<bool> = plazas.iter().map(|p| !matches!(p, Plaza::AlDia(_))).collect();
+        let al_final: Vec<bool> = plazas.iter().map(|p| matches!(p, Plaza::Fuera(_))).collect();
+        Situacion {
+            desde,
+            dev: self.geo.dev,
+            redundante: self.geo.nivel.redundante(),
+            sucio: self.sucio,
+            pendiente: self.pendiente,
+            hoy: salud(&self.geo, &hoy),
+            al_final: salud(&self.geo, &al_final),
+            malos: self.miembros.iter().flatten().filter(|m| m.presente()).map(|m| (m.numero as usize, m.malos.clone())).collect(),
+            plazas,
+        }
+    }
+
+    /// Saca los discos que otro volumen del grupo ya dio por fallidos.
+    pub(crate) fn revisar_grupo(&mut self) {
+        let Some(e) = &self.externo else { return };
+        let grupo = e.grupo.clone();
+        for i in self.indices(|m| m.presente()) {
+            let numero = self.miembro(i).numero as usize;
+            if grupo.borrow().fuera(numero) {
+                self.fallar(i, String::from("falló en otro volumen del mismo grupo"));
+            }
+        }
+    }
+
+    /// Como `guardar`, en los metadatos del firmware.
+    fn guardar_externo(&mut self) -> Result<(), ErrorRaid> {
+        let Some((grupo, v)) = self.externo.as_ref().map(|e| (e.grupo.clone(), e.v)) else { return Ok(()) };
+        loop {
+            self.revisar_grupo();
+            let dentro = self.indices(|m| m.presente());
+            let mut fallos: Vec<(usize, &'static str, ErrorBloques)> = Vec::new();
+            for &i in &dentro {
+                let r = self.miembro(i).ap.vaciar().map_err(|e| ("vaciar", e));
+                let r = r.and_then(|()| self.escribir_mapa_en(i).map_err(|e| ("escribir el registro de regiones sucias", e)));
+                if let Err((que, causa)) = r {
+                    fallos.push((i, que, causa));
+                }
+            }
+            if fallos.is_empty() {
+                let r = grupo.borrow_mut().guardar(v, self.situacion(), self.mapa.as_ref().map(|m| m.cabecera()));
+                let de_los_discos = r?;
+                for (disco, que, causa) in de_los_discos {
+                    if let Some(&i) = dentro.iter().find(|&&i| self.miembros[i].as_ref().is_some_and(|m| m.numero as usize == disco)) {
+                        fallos.push((i, que, causa));
+                    }
+                }
+            }
+            if fallos.is_empty() {
+                break;
+            }
+            for (i, que, causa) in fallos {
+                if !self.fallar(i, format!("no se pudo {}: {:?}", que, causa)) {
+                    return Err(ErrorRaid::Miembro { miembro: i, sector: 0, operacion: que, causa });
+                }
+            }
+        }
+        self.eventos = grupo.borrow().generacion(v);
+        let entero = !self.degradado();
+        if let Some(mapa) = &mut self.mapa {
+            mapa.poner_eventos(self.eventos, entero);
+            mapa.escritas();
+        }
+        for m in self.miembros.iter_mut().flatten() {
+            m.malos_sucios = false;
         }
         self.meta_pendiente = false;
         self.sin_guardar = 0;
@@ -591,6 +696,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
     }
 
     fn escribir_datos(&mut self, mut sector: u64, origen: &[u8]) -> Result<(), ErrorRaid> {
+        self.revisar_grupo();
         let fin = sector + origen.len() as u64 / 512;
         let fila_de_datos = self.geo.trozo * if self.geo.con_paridad() { self.geo.datos_por_fila() } else { 0 };
         if self.geo.con_paridad() {
@@ -684,7 +790,28 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
             pendiente: self.resumen(),
             eventos: self.eventos,
             trozo: version_trozo * 512,
+            repuestos: self.externo.as_ref().map(|e| e.grupo.borrow().series_de_repuesto()).unwrap_or_default(),
         }
+    }
+
+    /// El formato del firmware que hizo el volumen, si lo hizo uno.
+    pub fn formato_firmware(&self) -> Option<Formato> {
+        self.grupo().map(|g| g.formato())
+    }
+
+    /// El grupo de discos del firmware del que es este volumen.
+    pub fn grupo(&self) -> Option<Grupo<D>> {
+        self.externo.as_ref().map(Grupo::de)
+    }
+
+    /// Cuántos miembros fallaron y siguen en la lista.
+    pub fn caidos(&self) -> usize {
+        self.miembros.iter().flatten().filter(|m| m.fallido.is_some()).count()
+    }
+
+    /// Cuál de los volúmenes de su grupo es.
+    pub fn volumen_del_grupo(&self) -> Option<usize> {
+        self.externo.as_ref().map(|e| e.v)
     }
 
     /// Da por fallido el miembro `i`.
@@ -697,7 +824,11 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
             _ => return Err(ErrorRaid::Argumento(format!("no hay un miembro {} dentro del conjunto", i))),
         }
         if !self.fallar(i, String::from("marcado fallido a pedido")) {
-            return Err(ErrorRaid::Argumento(format!("el miembro {} tiene la última copia de algunos datos", i)));
+            let otro = self.miembros[i].as_ref().and_then(|m| self.otro_volumen(m.numero));
+            return Err(ErrorRaid::Argumento(match otro {
+                Some(nombre) => format!("el disco del miembro {} falla entero y «{}» lo necesita", i, nombre),
+                None => format!("el miembro {} tiene la última copia de algunos datos", i),
+            }));
         }
         self.activar_repuestos();
         self.guardar()

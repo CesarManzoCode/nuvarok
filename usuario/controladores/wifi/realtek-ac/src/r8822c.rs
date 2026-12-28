@@ -6,6 +6,7 @@ use controlador::fallo::{Causa, Fallo};
 use crate::canal::{self, SUB_ARRIBA, Sintonia};
 use crate::equipo::Equipo;
 use crate::ordenes;
+use crate::tx8822c::{self, Correcciones};
 use crate::phy::{self, RF_TODO, Radio, aplicar, campo, escribir_rf, leer_rf};
 
 const EFUSE_LISTO: u32 = 1 << 31;
@@ -51,6 +52,14 @@ pub fn antenas(e: &mut Equipo, r: &Radio) {
     }
     reiniciar_banda_base(e);
     sacudir_ganancia(e);
+}
+
+/// Con las dos cadenas en marcha, por cuál sale un solo flujo.
+pub fn un_flujo_por(e: &mut Equipo, la_b: bool) {
+    campo(e, 0x1a04, 0xf000_0000, if la_b { 4 } else { 8 });
+    reiniciar_banda_base(e);
+    aplicar(e, &[(0x0820, 0xff, if la_b { 0x32 } else { 0x31 }), (0x1e2c, 0xffff, 0x0400)]);
+    reiniciar_banda_base(e);
 }
 
 fn inicio_de_tablas(e: &mut Equipo, antes: bool) {
@@ -586,7 +595,19 @@ pub fn poner_potencias(e: &mut Equipo, indices: &[&[u8]; 2], caminos: usize) {
 }
 
 /// Equilibrio I/Q por el firmware.
-pub fn calibrar(e: &mut Equipo) -> Result<(), Fallo> {
+/// Calibra el canal puesto: la ganancia de transmisión (GAPK), el equilibrio
+/// I/Q (lo hace el firmware) y la predistorsión (DPK). El fallo de una no deja
+/// sin hacer las otras.
+pub fn calibrar(e: &mut Equipo, c: &mut Correcciones, tipo_seguimiento: u8) -> Result<(), Fallo> {
+    tx8822c::ahorro_de_calibracion(e, false);
+    let ganancia = tx8822c::antes_de_iq(e, c, tipo_seguimiento);
+    let equilibrio = equilibrio_iq(e);
+    let predistorsion = tx8822c::despues_de_iq(e, c);
+    tx8822c::ahorro_de_calibracion(e, true);
+    ganancia.and(equilibrio).and(predistorsion)
+}
+
+fn equilibrio_iq(e: &mut Equipo) -> Result<(), Fallo> {
     ordenes::calibrar_iq(e, true, false)?;
     let listo = espera::hasta(300_000, || e.regs.l8(0x2d9c) == 0xaa);
     e.regs.e8(0x1b10, 0);

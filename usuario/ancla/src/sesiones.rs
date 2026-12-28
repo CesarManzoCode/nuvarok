@@ -6,7 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use biblioteca::Proceso;
+use biblioteca::{Canal, Proceso};
 use biblioteca::tiempo::{Duracion, Instante};
 use comun::archivos::Credencial;
 
@@ -26,6 +26,12 @@ pub struct Dado {
     pub usuarios: Vec<(usuarios::Cliente, archivos::Cliente)>,
     /// Procesos con protecciones de la base levantadas, por su identificador.
     pub procesos: Vec<(u64, Proceso)>,
+    /// Lo que mantiene viva cada conexión con una unidad. Dura la sesión y no lo
+    /// levantado: cortar una grabación a la mitad arruina el disco.
+    pub unidades: Vec<Canal>,
+    /// Los avisos de `VIGIA`: las protecciones de cada uno y el extremo que se
+    /// cierra cuando dejen de estar abiertas.
+    pub vigias: Vec<(u32, Canal)>,
 }
 
 pub struct Sesion {

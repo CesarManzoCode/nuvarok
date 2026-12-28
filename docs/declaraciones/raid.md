@@ -51,7 +51,23 @@ simétrica y asimétrica), de uno a 1920 miembros, con repuestos. Superbloque
   `comprobar(reparar)`, `crecer(nuevos)`, `detener`, `tomar_avisos`,
   `ultimo_error`. El índice `i` es el orden en que se dieron los aparatos.
 
+- `firmware`: los volúmenes que hizo el firmware de la máquina, en Intel RST
+  (IMSM), DDF de SNIA y Promise (el de los chips AMD y ATI anteriores a
+  RAIDXpert2), según [I-129](../investigacion/externa/I-129.md). `reconocer(ap)`
+  → `Formato`; `claves(ap)` → con qué se juntan los discos de un grupo;
+  `Grupo::abrir` → el contenedor, con sus volúmenes y repuestos, y `Grupo::armar` → un
+  `Conjunto` por volumen. IMSM reconoce cada disco por su número de serie, que da quien
+  llama. Los volúmenes de un mismo grupo comparten el contenedor: un disco que uno da por
+  fallido no sale si otro lo necesita (2026-12-27, escrito, sin compilar ni probar).
+
 **Promesas**:
+- Un volumen del firmware con RAID 1, 5 o 10 se escribe: se anota en sus metadatos que
+  está en uso, los discos que fallan y por dónde va la reconstrucción. Las regiones con
+  escrituras a medias se anotan en un mapa propio, que solo vale si es de la misma
+  generación que los metadatos; si el firmware u otro sistema los tocó, se sincroniza todo.
+- Un disco de reemplazo entra al grupo con `agregar_disco`; el que falta se rehace solo, de
+  uno en uno y sin otra sincronización pendiente. No se usan los discos que el firmware dio
+  por fallidos o atrasados. Abrir un grupo no escribe nada.
 - Un miembro que falla una escritura sale del conjunto y queda anotado en los
   demás antes de que la escritura se dé por buena. El que tiene la última copia
   de algo no sale: el error va a quien pidió la operación.
@@ -89,6 +105,23 @@ disposiciones de paridad que no son las cuatro de arriba. No arma superbloques
 - Que mdadm arme un conjunto hecho aquí, y al revés, sale del formato
   documentado; no se ha comprobado con mdadm.
 
+## Lo que falta
+
+- Del firmware, solo se leen: RAID 5 de IMSM con el diario en otro disco, y DDF con lista
+  de sectores malos. Promise va sin registro de regiones: tras un corte se sincroniza entero.
+- IMSM: mientras se rehace un disco, la pantalla del firmware mostraría 0 % (no se le anota
+  el avance), y un disco sin número de serie no puede entrar al grupo. El diario PPL que
+  hubiera dejado otro sistema se invalida la primera vez que se escribe, no se repite.
+- Promise: el bit que marca la reconstrucción se tomó solo de FreeBSD.
+- RAIDXpert2 (AMD Ryzen): no hay descripción pública de su formato; sus discos no
+  se reconocen.
+- De IMSM: volúmenes a medio cambiar de forma, con caché en NVM, partidos entre
+  controladoras o RAID 1E. De DDF: discos de 4 KiB por bloque, RAID 6, 1E de copia
+  corrida, RAID 50 y demás anidados que no sean espejos en franja. Todo eso da
+  `NoSoportado`, salvo los discos DDF de 4 KiB, que no se reconocen.
+- Los formatos de otros fabricantes de RAID por software (Silicon Image, JMicron,
+  VIA, NVIDIA): no se reconocen.
+
 ## Se toca libremente
 
 - Los tamaños elegidos al crear (tramo del mapa, alineación de los datos) y
@@ -116,7 +149,8 @@ disposiciones de paridad que no son las cuatro de arriba. No arma superbloques
 
 ## Pruebas
 
-En [inicio](inicio.md) (`pruebas/raid.rs`), con discos en memoria que fallan a
+`firmware` no tiene ninguna: no se ha compilado ni probado con un disco. Lo demás,
+en [inicio](inicio.md) (`pruebas/raid.rs`), con discos en memoria que fallan a
 pedido y con partes de la zona `Uso::Raid` de la USB:
 - cada nivel y disposición (y los tres superbloques) escribe, relee, comprueba
   la paridad o las copias, se detiene y se arma en otro orden;

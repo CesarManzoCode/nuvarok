@@ -149,13 +149,18 @@ pub fn informar_tasas(e: &mut Equipo, t: &Tasas, reiniciar: bool) -> Result<(), 
     casilla(e, m)
 }
 
-/// Dormir entre balizas (LPS) o quedarse despierto.
+/// Con cuánta señal se oye a una estación (0 a 100), para su control de tasas.
+pub fn informar_senal(e: &mut Equipo, macid: u8, senal: u8) -> Result<(), Fallo> {
+    casilla(e, [0x42, macid, 0, senal, 0, 0, 0, 0])
+}
+
 pub fn paginas_reservadas(e: &mut Equipo, sondeo: u8, nula: u8, nula_qos: u8) -> Result<(), Fallo> {
     // Orden 0: dónde quedó cada plantilla (respuesta de sondeo, PS-Poll, nula y
     // nula con QoS), en páginas desde la primera reservada.
     casilla(e, [0x00, 0, sondeo, nula, nula_qos, 0, 0, 0])
 }
 
+/// Dormir entre balizas (LPS) o quedarse despierto.
 pub fn ahorro(e: &mut Equipo, dormir: bool, intervalo: u8) -> Result<(), Fallo> {
     // Modo, ritmo de balizas y sondeo, intervalo de despertar y estado de la radio.
     let (modo, ritmo, intervalo, estado) = if dormir { (1u8, 1 | (2 << 4), intervalo.max(1), 0x00) } else { (0, 0, 1, 0x0c) };

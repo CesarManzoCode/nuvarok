@@ -416,6 +416,9 @@ pub mod sabe {
     pub const AMSDU_EN_AMPDU: u64 = 1 << 13;
     /// En `Reparto::Firmware`: OWE y SAE los admite el firmware en la asociación.
     pub const OWE: u64 = 1 << 14;
+    /// En `Reparto::Firmware`: el servicio autentica con FT (las tramas van por
+    /// `transmitir`) y `conectar` reasocia con los elementos del cambio rápido.
+    pub const AUTENTICA_FT: u64 = 1 << 15;
 }
 
 /// Las capacidades de una banda, en los bytes con que van en sus elementos: el
@@ -836,6 +839,7 @@ pub struct UsoClave {
     /// En TKIP, el MIC de Michael lo pone el servicio.
     pub michael_equipo: bool,
     /// Con esta clave el servicio cifra las tramas de gestión: el chip no sabe.
+    /// Exige `CabeceraClave::Equipo`, para que las dos partes no repitan números.
     pub gestion_equipo: bool,
 }
 
@@ -867,7 +871,8 @@ pub struct Envio<'a> {
     pub datos: &'a [u8],
     pub formato: Formato,
     pub interfaz: u8,
-    /// Por cuál enlace; `None` deja elegir al chip (varios enlaces).
+    /// Por cuál enlace; `None` deja elegir al chip (varios enlaces): la trama lleva
+    /// las direcciones de los MLD y él las cambia por las del enlace.
     pub enlace: Option<u8>,
     /// A quién; `None` si es de grupo o de alguien que no es una estación puesta.
     pub estacion: Option<u16>,
@@ -959,7 +964,8 @@ pub mod recibida {
     pub const FCS_MAL: u32 = 1 << 5;
     /// Ya va en orden: no pasa por el reordenamiento.
     pub const ORDENADA: u32 = 1 << 6;
-    /// Es una parte de un A-MSDU que el chip separó, y no es la última.
+    /// Es una parte de un A-MSDU que el chip separó, y no es la última: las demás
+    /// llegan seguidas y todas con su cabecera 802.11.
     pub const PARTE_AMSDU: u32 = 1 << 7;
     /// Iba en un A-MPDU.
     pub const EN_AMPDU: u32 = 1 << 8;
@@ -1410,7 +1416,8 @@ pub trait ControladorWifi: Comun {
     // --- Canales ---
 
     /// Un canal en uso, numerado por el servicio desde 0; llamarla con uno que ya
-    /// está lo cambia (otro ancho).
+    /// está lo cambia (otro ancho). Dos pueden llevar el mismo canal (el del punto
+    /// propio es siempre el 15): con un chip de un solo canal valen si coinciden.
     fn poner_contexto(&mut self, _id: u8, _canal: &Canal) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("elegir el canal"))
     }

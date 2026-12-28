@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use comun::aparatos_acpi::InfoAparatoAcpi;
 use comun::llamadas::Error;
 
 use self::ivrs::{ESPECIAL_IOAPIC, Ivrs, RangoAparatos, ajuste, bandera_ivhd, bandera_ivmd};
@@ -89,6 +90,8 @@ struct Estado {
     remapeo: bool,
     /// Alias de la IVRS (segmento y rango), para lo que aparezca en marcha.
     alias: Vec<(u16, RangoAparatos)>,
+    /// Aparatos que solo existen en ACPI, con su segmento.
+    nombres: Vec<(u16, ivrs::NombreAcpi)>,
 }
 
 static ESTADO: Una<Estado> = Una::new();
@@ -500,11 +503,13 @@ pub(super) fn iniciar(p: Preparacion) {
 
     let tablas: Vec<(u16, DirFisica)> = segmentos.iter().map(|s| (s.numero, s.tabla)).collect();
     let mut alias: Vec<(u16, RangoAparatos)> = Vec::new();
+    let mut nombres = Vec::new();
     for &o in &origen {
         let ivhd = &ivrs.unidades[o];
         alias.extend(ivhd.rangos.iter().filter(|r| r.alias.is_some()).map(|r| (ivhd.segmento, *r)));
+        nombres.extend(ivhd.nombres.iter().map(|n| (ivhd.segmento, n.clone())));
     }
-    if ESTADO.iniciar(Estado { segmentos, unidades, remapeo, alias }).is_err() {
+    if ESTADO.iniciar(Estado { segmentos, unidades, remapeo, alias, nombres }).is_err() {
         crate::error!("iommu: se inició dos veces; la segunda se ignora");
         return;
     }
@@ -776,6 +781,15 @@ pub(super) fn agregar_funcion(f: &mut Funcion, ancestros: &[&Funcion]) -> Result
     f.id_solicitante = alias_ivrs.or_else(|| alias_por_topologia(ancestros.iter().copied())).unwrap_or(id);
     f.unidad_iommu = unidad_de(s, f.id_solicitante).map(|u| u.indice);
     Ok(())
+}
+
+/// Con qué identificador ve la IOMMU a un aparato que solo existe en ACPI:
+/// el de su `_HID` (o `_CID`) y, si la IVRS lo da, su `_UID`.
+pub(super) fn direccion_acpi(info: &InfoAparatoAcpi) -> Option<Direccion> {
+    let nombres = &ESTADO.intentar_obtener()?.nombres;
+    let exacto = nombres.iter().find(|(_, n)| info.es(&n.hid) && n.uid.as_deref() == Some(info.uid()));
+    let (segmento, n) = exacto.or_else(|| nombres.iter().find(|(_, n)| info.es(&n.hid) && n.uid.is_none()))?;
+    Some(Direccion::desde_id(*segmento, n.id_aparato))
 }
 
 /// Vuelve a lo de arranque las entradas de una función que se fue. El alias

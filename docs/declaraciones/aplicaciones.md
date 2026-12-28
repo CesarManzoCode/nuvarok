@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -18,11 +18,17 @@ zonas_protegidas:
 
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
-opcional), `editor` (con ruta opcional) o `monitor`. Hablan con el escritorio
+opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi`, `modem`, `impresoras`,
+`bluetooth` o `huellas`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
 
+- **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
+  registrar (avisa cada toque), listar, borrar, y si con ellas se entra o se levanta el super
+  sudo. Las de otra cuenta, por el intérprete con `super-sudo`.
+- Los diálogos de super sudo del editor y de distribuciones aceptan además el dedo, si la
+  persona lo permitió (`dedo.rs`).
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
   ratón, Ctrl+Mayús+C y V. Si el programa pide el ratón, es suyo. El título que
@@ -32,7 +38,9 @@ muestra entero y el programa sigue.
 - **archivos:** lista con tamaño y fecha (zona `hora.zona`), volver, subir,
   ruta editable, abrir (lo que no es carpeta va al editor), carpeta nueva,
   renombrar, copiar, cortar, pegar, borrar con confirmación y ocultos. Escape
-  para una copia o un borrado largos. El portapapeles es la ruta como texto.
+  para una copia o un borrado largos. El portapapeles es la ruta como texto. «Discos»
+  lista las unidades ópticas: ver el disco puesto, expulsarlo o mover la bandeja
+  (2026-12-27, escrito, sin compilar ni probar).
 - **editor:** texto UTF-8 hasta 64 MiB, números de renglón, selección, deshacer
   y rehacer, buscar, guardar y aviso al cerrar. Lo que no es UTF-8 no se abre.
   Tras guardar `/sistema/configuracion.txt` pide aplicar, muestra los problemas
@@ -40,7 +48,16 @@ muestra entero y el programa sigue.
   de `/sistema` da «sin permiso», ofrece hacerlo con el super sudo.
 - **monitor:** memoria, procesador del último minuto, procesos de la sesión
   (terminar uno, con confirmación) y estado del equipo.
+- **pantallas:** los monitores con su modo y su gráfica, y lo que se puede cambiar de cada uno
+  (principal, encendido, resolución, lado, escala, giro, bits, HDR, frecuencia variable), el
+  brillo y la gráfica principal. Nada cambia hasta «Aplicar», que lo escribe en la
+  configuración. No se actualiza sola al conectar un monitor (está «Actualizar») ni los coloca
+  con el ratón, y no deshace sola un modo que no se vea (2026-12-26, escrito, sin compilar ni probar).
 
+- **raid** (`ventana_raid.rs`, 2026-12-27, escrito, sin compilar ni probar): los volúmenes de RAID
+  del firmware y cómo va cada uno; armar, armar para leer, soltar, dar un disco, sacar un miembro
+  y comprobar. Si una protección lo niega pide la clave del super sudo (sin dedo todavía) y la
+  baja al terminar. Se abre desde el lanzador.
 - **distribuciones:** el catálogo con su estado; instalar (queda estrenada) y quitar (con
   confirmación), barra de avance y, si una protección lo niega, el super sudo.
   Se abre desde el lanzador y desde el editor con la configuración abierta.
@@ -50,6 +67,27 @@ muestra entero y el programa sigue.
   terminal, que se queda abierta si no salió con 0.
 
 Todo se maneja con ratón y con teclado.
+
+**Impresoras y escáneres** (`ventana_impresion.rs`): las impresoras, los escáneres y la cola de
+[impresion](impresion.md); buscar, agregar, quitar, elegir la predeterminada, ajustar, ver el
+estado, imprimir un archivo y escanear. Las páginas escaneadas se guardan en la carpeta de quien
+está, sin pisar ningún nombre; lo que no se pudo guardar queda en el servicio.
+
+**Diálogo de impresión** (`imprimir.rs`), en el editor (Ctrl+P, con lo que se ve aunque no esté
+guardado), en archivos («Imprimir») y en la ventana anterior: impresora, copias, color, caras y
+papel, con lo que propongan las claves `impresion.*`. Solo ofrece imprimir PDF, PostScript,
+JPEG, PNG, raster de impresora y texto, hasta 128 MiB (2026-12-27, escrito, sin compilar ni probar).
+
+**Wi-Fi** (`ventana_wifi.rs`): redes a la vista con señal, banda y seguridad; guardadas y
+sus ajustes; formularios para redes con contraseña, ocultas y 802.1X; punto de acceso y
+quién está unido; encender, país, ahorro y detalles. Los fallos se dicen en claro y enteros
+en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
+
+**Datos móviles** (`ventana_modem.rs`): estado, operador y señal; PIN y PUK, conectar con su
+APN, desconectar, operador, buscar redes, radio, itinerancia, leer, borrar y enviar SMS. Ver
+[modem](modem.md). Mientras el módem busca redes o conecta, la ventana espera.
+«Bluetooth» (`ventana_bluetooth.rs`): encender, visible, buscar, emparejar (ella
+contesta los códigos), conectar, olvidar, batería, enviar y recibir archivos.
 
 ## Se toca libremente
 

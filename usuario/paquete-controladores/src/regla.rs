@@ -76,7 +76,58 @@ impl Bus {
 /// Campos numéricos de una identidad.
 pub const CAMPOS: usize = 8;
 /// Bytes del texto de una regla.
-pub const LARGO_TEXTO: usize = 48;
+pub const LARGO_TEXTO: usize = 56;
+
+/// El texto que lleva la identidad de un aparato HID cuyas colecciones de primer
+/// nivel son todas de la página de sensores (0x20): un concentrador de sensores.
+pub const HID_SENSORES: &str = "hid-pagina/0020";
+
+/// Lo mismo para la página de FIDO (0xF1D0): una llave de seguridad.
+pub const HID_FIDO: &str = "hid-pagina/f1d0";
+
+/// La página de uso que comparten todas las colecciones de primer nivel de un
+/// descriptor de informes HID, si la comparten.
+pub fn pagina_hid(descriptor: &[u8]) -> Option<u16> {
+    let (mut i, mut nivel, mut pagina, mut uso) = (0usize, 0u32, 0u32, None::<u32>);
+    let mut comun = None;
+    while let Some(&prefijo) = descriptor.get(i) {
+        // Un elemento largo: su largo va en el byte que sigue.
+        if prefijo == 0xfe {
+            i = i.saturating_add(3 + usize::from(*descriptor.get(i + 1)?));
+            continue;
+        }
+        let largo = match prefijo & 3 {
+            3 => 4,
+            n => usize::from(n),
+        };
+        let dato = descriptor.get(i + 1..i + 1 + largo)?.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b));
+        match prefijo & 0xfc {
+            0x04 => pagina = dato,
+            // El primer uso antes de una colección; de 4 bytes trae su página.
+            0x08 if uso.is_none() => uso = Some(if largo == 4 { dato >> 16 } else { pagina }),
+            0xa0 => {
+                if nivel == 0 {
+                    let esta = u16::try_from(uso.unwrap_or(pagina)).ok()?;
+                    if comun.is_some_and(|c| c != esta) {
+                        return None;
+                    }
+                    comun = Some(esta);
+                }
+                nivel = nivel.saturating_add(1);
+                uso = None;
+            }
+            0xc0 => {
+                nivel = nivel.saturating_sub(1);
+                uso = None;
+            }
+            // Cualquier elemento principal consume los usos.
+            0x80 | 0x90 | 0xb0 => uso = None,
+            _ => {}
+        }
+        i += 1 + largo;
+    }
+    comun
+}
 
 /// Qué va en cada lugar de `Identidad::valores`, por bus.
 pub mod campo {
@@ -165,7 +216,7 @@ pub struct Regla {
 const _: () = assert!(size_of::<Regla>() == Regla::BYTES);
 
 impl Regla {
-    pub const BYTES: usize = 128;
+    pub const BYTES: usize = 136;
     /// Una que no elige a nadie, para llenar arreglos.
     pub const VACIA: Regla = Regla::de(Bus::Otro);
 
@@ -226,6 +277,12 @@ impl Regla {
         self.con(campo::pci::CLASE, (clase as u32) << 16 | (subclase as u32) << 8, 0xff_ff00)
     }
 
+    /// Exige además el fabricante del subsistema PCI, sea cual sea el modelo.
+    pub const fn subfabricante(self, fabricante: u16) -> Regla {
+        self.exigir(Bus::Pci);
+        self.con(campo::pci::SUBSISTEMA_FABRICANTE, fabricante as u32, 0xffff)
+    }
+
     /// Exige además el subsistema PCI o el de un códec HD Audio.
     pub const fn subsistema(self, fabricante: u16, subsistema: u16) -> Regla {
         if self.bus == Bus::Hda as u16 {
@@ -280,6 +337,22 @@ impl Regla {
     pub const fn numero_interfaz(self, numero: u8) -> Regla {
         self.exigir(Bus::Usb);
         self.con(campo::usb::INTERFAZ, numero as u32, 0xff)
+    }
+
+    /// Un concentrador de sensores HID por USB. Se elige por el uso de sus
+    /// colecciones (`HID_SENSORES`), sea de quien sea.
+    pub const fn usb_hid_sensores() -> Regla {
+        let mut r = Regla::usb_clase(3);
+        r.texto = fijo(HID_SENSORES);
+        r
+    }
+
+    /// Una llave FIDO por USB, sea de quien sea: se elige por el uso de su
+    /// colección (`HID_FIDO`).
+    pub const fn usb_hid_fido() -> Regla {
+        let mut r = Regla::usb_clase(3);
+        r.texto = fijo(HID_FIDO);
+        r
     }
 
     // --- Los demás ---
@@ -432,8 +505,9 @@ impl Regla {
             b[8 + 4 * c..12 + 4 * c].copy_from_slice(&self.valores[c].to_le_bytes());
             b[40 + 4 * c..44 + 4 * c].copy_from_slice(&self.mascaras[c].to_le_bytes());
         }
-        b[72..120].copy_from_slice(&self.texto);
-        b[120..128].copy_from_slice(&self.dato.to_le_bytes());
+        const DATO: usize = 72 + LARGO_TEXTO;
+        b[72..DATO].copy_from_slice(&self.texto);
+        b[DATO..].copy_from_slice(&self.dato.to_le_bytes());
         b
     }
 
@@ -504,6 +578,13 @@ impl Identidad {
         Identidad::de(Bus::Sdio, &[u32::from(fabricante), u32::from(aparato), u32::from(clase)], 0)
     }
 
+    /// El número de una función SDIO va donde la revisión: un módulo cuyo chip
+    /// usa varias elige la que toma con `Regla::revision`.
+    pub fn en_funcion(mut self, funcion: u8) -> Identidad {
+        self.revision = u16::from(funcion);
+        self
+    }
+
     pub fn virtio(tipo: u32, fabricante: u32) -> Identidad {
         Identidad::de(Bus::Virtio, &[tipo, fabricante], 0)
     }
@@ -519,6 +600,17 @@ impl Identidad {
     /// Un aparato de otro bus, por los nombres con que se lo conoce ahí.
     pub fn otro(bus: &str, ids: &[&str]) -> Identidad {
         Identidad { textos: ids.iter().map(|i| alloc::format!("{}/{}", bus, i)).collect(), ..Identidad::de(Bus::Otro, &[], 0) }
+    }
+
+    /// Con el descriptor de informes de un aparato HID, anota delante lo que se
+    /// elige por sus usos: pesa más que sus nombres genéricos.
+    pub fn anotar_hid(&mut self, descriptor: &[u8]) {
+        let texto = match pagina_hid(descriptor) {
+            Some(0x20) => HID_SENSORES,
+            Some(0xf1d0) => HID_FIDO,
+            _ => return,
+        };
+        self.textos.insert(0, String::from(texto));
     }
 
     /// Cómo se lo nombra en los mensajes.

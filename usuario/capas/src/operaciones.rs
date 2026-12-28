@@ -16,7 +16,7 @@ use nv::canal::ManijaRecibida;
 use nv::interfaz::TipoObjeto;
 use nv::{Canal, Error, Memoria};
 
-use crate::adaptadores::{self, Capa, Claves};
+use crate::adaptadores::{self, Armar, Capa, Claves, GrupoFirmware};
 use crate::nodos::{Base, Nodo, Ocupa, Origen, Prestado, nodo_de};
 use crate::servicio::Servicio;
 
@@ -35,6 +35,11 @@ fn corto(e: Error) -> ErrorCapas {
     mal(e, "la petición no tiene la forma de la operación")
 }
 
+fn como(c: &Cabecera) -> Armar {
+    let pide = |o: u32| c.opciones & o != 0;
+    Armar { degradado: pide(opciones::INCOMPLETO), solo_lectura: pide(opciones::SOLO_LECTURA), forzar: pide(opciones::FORZAR) }
+}
+
 impl Servicio {
     pub fn propia(&mut self, solo_lectura: bool, datos: &[u8], manijas: Vec<ManijaRecibida>) -> R<Vec<u8>> {
         let mut l = Lector(datos);
@@ -43,7 +48,7 @@ impl Servicio {
             nodo: l.u32().map_err(corto)?,
             opciones: l.u32().map_err(corto)?,
         };
-        let consulta = matches!(c.operacion, operacion::ARBOL | operacion::RECONOCER | operacion::AVANCE);
+        let consulta = matches!(c.operacion, operacion::ARBOL | operacion::RECONOCER | operacion::AVANCE | operacion::RAID_FIRMWARE_VER);
         if solo_lectura && !consulta {
             return Err(mal(Error::SinDerechos, "la conexión es de solo lectura"));
         }
@@ -127,9 +132,48 @@ impl Servicio {
                 self.libres(&miembros)?;
                 let m = self.prestar_varios(&miembros)?;
                 let ro = c.opciones & opciones::SOLO_LECTURA != 0 || m.iter().any(|a| a.solo_lectura());
-                let capa = de_capa(adaptadores::armar_conjunto(m, c.opciones & opciones::INCOMPLETO != 0, ro))?;
+                let capa = de_capa(adaptadores::armar_conjunto(m, Armar { solo_lectura: ro, ..como(&c) }))?;
                 let nombre = format!("conjunto de {:?}", miembros);
                 s.u32(self.poner(clase::CONJUNTO, nombre, miembros, capa));
+            }
+            operacion::RAID_FIRMWARE => {
+                let discos = l.lista().map_err(corto)?;
+                let cual = l.texto().map_err(corto)?;
+                let grupo = match self.grupo_vivo(&discos) {
+                    Some(g) => g,
+                    None => {
+                        self.libres(&discos)?;
+                        let suyos: Vec<_> = discos.iter().map(|&n| self.disco_firmware(n)).collect::<R<_>>()?;
+                        de_capa(adaptadores::abrir_firmware(suyos))?
+                    }
+                };
+                let hechos = de_capa(adaptadores::armar_firmware(&grupo, &cual, como(&c)))?;
+                let ids: Vec<u32> = hechos.into_iter().map(|(nombre, capa)| self.poner(clase::CONJUNTO, nombre, discos.clone(), capa)).collect();
+                s.lista(&ids);
+            }
+            operacion::RAID_FIRMWARE_VER => {
+                let (grupos, fallos) = self.ver_firmware(manijas)?;
+                s.u32(grupos.len() as u32);
+                for g in &grupos {
+                    s.texto(&g.formato);
+                    s.lista(&g.discos);
+                    s.textos(&g.repuestos);
+                    s.texto(&g.fallo);
+                    s.u32(g.volumenes.len() as u32);
+                    for v in &g.volumenes {
+                        s.texto(&v.nombre);
+                        s.texto(&v.nivel);
+                        s.u64(v.bytes);
+                        s.u32(v.nodo);
+                        s.u32(u32::from(v.solo_lectura));
+                        s.texto(&v.estado);
+                        s.textos(&v.lugares);
+                        s.u64(v.avance.hecho);
+                        s.u64(v.avance.total);
+                        s.u32(u32::from(v.avance.terminado));
+                    }
+                }
+                s.textos(&fallos);
             }
             operacion::RAID_MARCAR_FALLIDO => {
                 let i = l.u32().map_err(corto)?;
@@ -147,9 +191,24 @@ impl Servicio {
             operacion::RAID_AGREGAR => {
                 let nuevo = l.u32().map_err(corto)?;
                 let a = self.prestar_escribible(nuevo)?;
-                self.sobre_conjunto(c.nodo, |x| adaptadores::agregar_miembro(x, a))?;
-                self.poner_debajo(c.nodo, nuevo);
-                self.trabajar(c.nodo);
+                match self.sobre_conjunto(c.nodo, |x| Ok(x.grupo()))? {
+                    None => {
+                        self.sobre_conjunto(c.nodo, |x| adaptadores::agregar_miembro(x, a))?;
+                        self.poner_debajo(c.nodo, nuevo);
+                        self.trabajar(c.nodo);
+                    }
+                    // El disco es para todos los volúmenes del grupo.
+                    Some(g) => {
+                        let disco = self.disco_firmware(nuevo)?;
+                        let hecho = self.sobre_conjunto(c.nodo, |x| adaptadores::agregar_al_grupo(x, disco));
+                        // Aunque falle, el grupo ya lo tiene.
+                        for n in self.del_grupo(&g) {
+                            self.poner_debajo(n, nuevo);
+                            self.trabajar(n);
+                        }
+                        hecho?;
+                    }
+                }
             }
             operacion::RAID_COMPROBAR => {
                 let reparar = c.opciones & opciones::REPARAR != 0;
@@ -256,6 +315,113 @@ impl Servicio {
             _ => return Err(mal(Error::NoSoportado, format!("operación desconocida {}", c.operacion))),
         }
         Ok(s.0)
+    }
+
+    /// El disco de un nodo base, para un grupo del firmware.
+    fn disco_firmware(&self, nodo: u32) -> R<adaptadores::DiscoFirmware> {
+        let capa = &self.tabla.nodo(nodo).map_err(corto)?.capa;
+        let Capa::Base { aparato, .. } = capa else {
+            return Err(mal(Error::TipoIncorrecto, format!("el nodo {} no es un disco", nodo)));
+        };
+        let serie = aparato.borrow().serie().map_err(|e| mal(e, format!("preguntar la serie del nodo {}", nodo)))?;
+        let abajo = capa.aparato().ok_or_else(|| mal(Error::Interno, "sin aparato"))?;
+        Ok(adaptadores::disco_firmware(abajo, nodo, serie))
+    }
+
+    /// Los conjuntos armados de un grupo del firmware.
+    fn del_grupo(&self, g: &GrupoFirmware) -> Vec<u32> {
+        let suyo = |n: &Nodo| match &n.capa {
+            Capa::Conjunto { conjunto, .. } => conjunto.borrow().grupo().is_some_and(|x| x.es(g)),
+            _ => false,
+        };
+        self.tabla.nodos.iter().filter(|(_, n)| suyo(n)).map(|(k, _)| *k).collect()
+    }
+
+    /// El grupo del firmware que ya tiene todos esos discos, si algún volumen suyo
+    /// está armado.
+    fn grupo_vivo(&self, discos: &[u32]) -> Option<GrupoFirmware> {
+        self.tabla.nodos.values().find_map(|n| match &n.capa {
+            Capa::Conjunto { conjunto, .. } if !discos.is_empty() && discos.iter().all(|d| n.abajo.contains(d)) => conjunto.borrow().grupo(),
+            _ => None,
+        })
+    }
+
+    /// El disco entero de `disco` que es ese nodo.
+    fn indice_de(&self, nodo: u32) -> Option<u32> {
+        match &self.tabla.nodo(nodo).ok()?.capa {
+            Capa::Base { ocupa: Some(o), .. } if o.clase == clase::DISCO => Some(o.unidad),
+            _ => None,
+        }
+    }
+
+    /// Los RAID del firmware armados y los que haya en los demás discos internos,
+    /// y lo que no se pudo mirar.
+    fn ver_firmware(&self, manijas: Vec<ManijaRecibida>) -> R<(Vec<capas::GrupoFirmware>, Vec<String>)> {
+        let m = manijas.into_iter().next().ok_or_else(|| mal(Error::ArgumentoInvalido, "falta la conexión con disco"))?;
+        if m.tipo != Some(TipoObjeto::Canal) {
+            return Err(mal(Error::TipoIncorrecto, "la conexión con disco no es un canal"));
+        }
+        let cliente = disco::Cliente::nuevo_solo_lectura(Canal::desde_manija(m.manija));
+        let (mut grupos, mut fallos) = (Vec::new(), Vec::new());
+
+        let mut vivos: Vec<GrupoFirmware> = Vec::new();
+        for n in self.tabla.nodos.values() {
+            let Capa::Conjunto { conjunto, .. } = &n.capa else { continue };
+            let Some(g) = conjunto.borrow().grupo() else { continue };
+            if vivos.iter().any(|v| v.es(&g)) {
+                continue;
+            }
+            let suyos = self.del_grupo(&g);
+            let armado = |i: usize| {
+                suyos.iter().find_map(|&k| match &self.tabla.nodo(k).ok()?.capa {
+                    Capa::Conjunto { conjunto, avance, trabajando, .. } => {
+                        let c = conjunto.borrow();
+                        (c.volumen_del_grupo() == Some(i)).then(|| (k, capas::Avance { terminado: !trabajando, ..*avance }, c.estado()))
+                    }
+                    _ => None,
+                })
+            };
+            let discos = n.abajo.iter().filter_map(|&a| self.indice_de(a)).collect();
+            grupos.push(adaptadores::ver_firmware(&g, discos, armado));
+            vivos.push(g);
+        }
+
+        let ocupado = |i: u32| self.tabla.nodos.keys().any(|&k| self.indice_de(k) == Some(i));
+        let lista = cliente.listar().map_err(|e| mal(e, "pedirle a disco sus discos"))?;
+        let mut sueltos: Vec<(u32, String, Rc<RefCell<Base>>)> = Vec::new();
+        let mut vistos = Vec::new();
+        for d in lista.iter().filter(|d| d.tipo == disco::tipo_disco::ATA && d.sectores != 0 && d.tamano_sector >= 512 && !ocupado(d.indice)) {
+            let otra = match cliente.conectar(true) {
+                Ok(c) => c,
+                Err(e) => {
+                    fallos.push(format!("disco {}: {} ({:?})", d.indice, e.nombre(), e));
+                    continue;
+                }
+            };
+            let mut base = Base {
+                origen: Origen::Disco { cliente: otra, objetivo: disco::Objetivo::disco(d.indice) },
+                tamano: d.tamano_sector as usize,
+                cantidad: d.sectores,
+                solo_lectura: true,
+                ultimo_fallo: Rc::default(),
+            };
+            match raid::firmware::claves(&mut base) {
+                Ok(Some((formato, claves))) => {
+                    vistos.push((d.indice, formato, claves));
+                    sueltos.push((d.indice, String::from(d.serie()), Rc::new(RefCell::new(base))));
+                }
+                Ok(None) => {}
+                Err(e) => fallos.push(format!("disco {} «{}»: {}", d.indice, d.modelo().trim(), e)),
+            }
+        }
+        for discos in adaptadores::agrupar(vistos) {
+            let suyos = sueltos.iter().filter(|s| discos.contains(&s.0)).map(|(_, serie, b)| adaptadores::disco_firmware(b.clone(), 0, serie.clone())).collect();
+            grupos.push(match adaptadores::abrir_firmware(suyos) {
+                Ok(g) => adaptadores::ver_firmware(&g, discos, |_| None),
+                Err(fallo) => capas::GrupoFirmware { discos, fallo, ..Default::default() },
+            });
+        }
+        Ok((grupos, fallos))
     }
 
     fn arbol(&self, s: &mut Escritor) {

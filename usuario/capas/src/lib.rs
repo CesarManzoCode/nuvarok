@@ -59,6 +59,12 @@ pub mod operacion {
     pub const RAID_AGREGAR: u32 = 124;
     pub const RAID_COMPROBAR: u32 = 125;
     pub const RAID_CRECER: u32 = 126;
+    /// Arma los volúmenes que hizo el firmware en unos discos: el de ese nombre, o
+    /// todos.
+    pub const RAID_FIRMWARE: u32 = 127;
+    /// Los RAID del firmware que hay en los discos de una conexión con `disco`, y
+    /// los ya armados. No escribe nada.
+    pub const RAID_FIRMWARE_VER: u32 = 128;
     pub const GRUPO_CREAR: u32 = 130;
     pub const GRUPO_ABRIR: u32 = 131;
     pub const GRUPO_AGREGAR_FISICO: u32 = 132;
@@ -83,6 +89,9 @@ pub mod opciones {
     pub const INCOMPLETO: u32 = 1 << 2;
     /// `RAID_COMPROBAR`: corregir lo que no coincida.
     pub const REPARAR: u32 = 1 << 3;
+    /// Armar un conjunto que quedó con escrituras a medias y sin un miembro: lo
+    /// que se estaba escribiendo puede salir mal.
+    pub const FORZAR: u32 = 1 << 4;
 }
 
 /// Qué es un nodo (`Entrada::clase`).
@@ -115,6 +124,8 @@ pub mod contenido {
     pub const CIFRADO: u32 = 1;
     pub const MIEMBRO_RAID: u32 = 2;
     pub const FISICO_LVM: u32 = 3;
+    /// Un disco de un RAID hecho por el firmware.
+    pub const RAID_FIRMWARE: u32 = 4;
 }
 
 /// Nivel de un conjunto (`OpcionesConjunto::nivel`).
@@ -182,6 +193,33 @@ pub struct Entrada {
     pub encima: alloc::vec::Vec<u32>,
     /// Lo que la capa dice de sí.
     pub detalle: alloc::string::String,
+}
+
+/// Unos discos con volúmenes que hizo el firmware (`RAID_FIRMWARE_VER`).
+#[derive(Clone, Debug, Default)]
+pub struct GrupoFirmware {
+    pub formato: alloc::string::String,
+    /// `InfoDisco::indice` de cada uno.
+    pub discos: alloc::vec::Vec<u32>,
+    /// Series de los que esperan de repuesto.
+    pub repuestos: alloc::vec::Vec<alloc::string::String>,
+    pub volumenes: alloc::vec::Vec<VolumenFirmware>,
+    /// Por qué no se pudo leer; entonces no hay volúmenes.
+    pub fallo: alloc::string::String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VolumenFirmware {
+    pub nombre: alloc::string::String,
+    pub nivel: alloc::string::String,
+    pub bytes: u64,
+    /// El nodo que lo tiene armado, o 0.
+    pub nodo: u32,
+    pub solo_lectura: bool,
+    /// Cómo está, y qué pasa con cada lugar.
+    pub estado: alloc::string::String,
+    pub lugares: alloc::vec::Vec<alloc::string::String>,
+    pub avance: Avance,
 }
 
 /// Cuánto falta del trabajo que un nodo hace a ratos.

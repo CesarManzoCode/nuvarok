@@ -19,12 +19,13 @@ use nv::{Canal, Error};
 
 use crate::protocolo::{
     CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTcp, CabeceraTrama, CuerpoAbrirUdp, CuerpoCacheDns, CuerpoConectarTcp, CuerpoConfig6,
-    CuerpoEnviar, CuerpoEscucharTcp, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
+    CuerpoEnviar, CuerpoEscucharTcp, CuerpoLigarUdp, CuerpoOfrecer, EntradaVecino, UDP_REUSAR, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
     CuerpoReenvio, CuerpoSecreto6, EntradaDns, EntradaDnsIp, EntradaDominio, EntradaOrden, EntradaPrefijo6, EntradaRuta, EntradaRuta6, EventoRed,
     InfoConexionTcp, InfoInterfaz, InfoReenvio, InfoTcp,
     MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, accion_config6, familia, motivo, opcion_tcp, operacion, tipo_datagrama,
     tipo_tcp, tipo_trama,
 };
+use crate::ofrecida::{CASILLAS, EstadoMedio, Extremo, FalloAnillo};
 use crate::trama6::texto_ip6;
 use crate::trama::{DirIp, Ip4, Mac};
 
@@ -354,6 +355,25 @@ impl Cliente {
         Ok(InterfazExterna { id: r.a as u32, canal: nuestro })
     }
 
+    /// Ofrece una interfaz cuyas tramas pasan por anillos en memoria compartida. Existe
+    /// mientras viva lo que devuelve; empieza sin enlace.
+    pub fn ofrecer(&self, o: &Oferta) -> Result<InterfazOfrecida, ErrorRed> {
+        let casillas = if o.casillas == 0 { CASILLAS } else { o.casillas };
+        let mut cuerpo = CuerpoOfrecer { mac: o.mac, mtu: o.mtu, metrica: o.metrica, casillas, ..CuerpoOfrecer::default() };
+        fijar_texto(&mut cuerpo.nombre, o.nombre);
+        fijar_texto(&mut cuerpo.controlador, o.controlador);
+        fijar_texto(&mut cuerpo.chip, o.chip);
+        let p = Peticion { operacion: operacion::OFRECER, ..Peticion::default() };
+        let (r, mut m) = self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        let (Some(eventos), Some(memoria)) = (m.manijas.pop(), m.manijas.pop()) else { return Err(ErrorRed::Formato) };
+        if eventos.tipo != Some(TipoObjeto::ParEventos) || memoria.tipo != Some(TipoObjeto::Memoria) {
+            return Err(ErrorRed::Sistema(Error::TipoIncorrecto));
+        }
+        let memoria = nv::Memoria::desde_manija(memoria.manija);
+        let extremo = Extremo::del_proveedor(&memoria, nv::ParEventos::desde_manija(eventos.manija), o.mtu, r.b as u32)?;
+        Ok(InterfazOfrecida { id: r.a as u32, extremo, estado: EstadoMedio { mac: o.mac, ..EstadoMedio::default() } })
+    }
+
     /// Abre un socket UDP en `puerto` (0 = uno libre). Con `interfaz` ≠ 0 solo
     /// recibe lo que llega por esa interfaz y envía por ella.
     pub fn abrir_udp(&self, puerto: u16, interfaz: u32) -> Result<Socket, ErrorRed> {
@@ -423,6 +443,26 @@ impl Cliente {
     pub fn fijar(&self, interfaz: u32, config: &ConfigFija) -> Result<(), ErrorRed> {
         let cuerpo = CuerpoFijar { direccion: config.direccion, mascara: config.mascara, puerta: config.puerta, dns: config.dns };
         let p = Peticion { operacion: operacion::FIJAR, interfaz, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Comparte la conexión con los vecinos de una interfaz ofrecida (o deja de
+    /// hacerlo). Devuelve la dirección que le quedó.
+    pub fn compartir(&self, interfaz: u32, si: bool) -> Result<Ip4, ErrorRed> {
+        let p = Peticion { operacion: operacion::COMPARTIR, interfaz, valor: u32::from(si), ..Peticion::default() };
+        let (r, _) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        Ok((r.a as u32).to_be_bytes())
+    }
+
+    /// Los servidores DNS de una interfaz en lugar de los de su red; vacío: los de
+    /// la red.
+    pub fn fijar_dns(&self, interfaz: u32, dns: &[Ip4]) -> Result<(), ErrorRed> {
+        let mut cuerpo = CuerpoFijar::default();
+        for (lugar, d) in cuerpo.dns.iter_mut().zip(dns) {
+            *lugar = *d;
+        }
+        let p = Peticion { operacion: operacion::FIJAR_DNS, interfaz, ..Peticion::default() };
         self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
         Ok(())
     }
@@ -846,9 +886,29 @@ impl Cliente {
     /// dárselo a otro programa (que lo envuelve con `Cliente::nuevo`).
     pub fn conectar_canal(&self) -> Result<Canal, ErrorRed> {
         let (nuestro, suyo) = Canal::crear()?;
-        let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
+        self.atender_canal(&suyo)?;
+        Ok(nuestro)
+    }
+
+    /// Como `conectar_canal`, con una marca para quitarla con `revocar`.
+    pub fn conectar_canal_marcado(&self, marca: u32) -> Result<Canal, ErrorRed> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let p = Peticion { operacion: operacion::CONECTAR, valor: marca, ..Peticion::default() };
         self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
         Ok(nuestro)
+    }
+
+    /// Cierra las conexiones con esa marca.
+    pub fn revocar(&self, marca: u32) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::REVOCAR, valor: marca, ..Peticion::default() };
+        self.llamar(&p, &[], None, Duracion::CERO).map(drop)
+    }
+
+    /// Le da al servicio el extremo de una conexión que otro ya tiene en uso: lo
+    /// que haya pedido lo espera en el canal.
+    pub fn atender_canal(&self, suyo: &Canal) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
+        self.llamar(&p, &[], Some(suyo), Duracion::CERO).map(drop)
     }
 }
 
@@ -1221,6 +1281,96 @@ impl InterfazExterna {
                 return Ok(t);
             }
         }
+    }
+}
+
+// --- Interfaces por anillos --------------------------------------------------------------------------
+
+/// Lo que se dice al ofrecer una interfaz.
+#[derive(Clone, Copy, Debug)]
+pub struct Oferta<'a> {
+    pub nombre: &'a str,
+    pub mac: Mac,
+    /// De 576 a 9000.
+    pub mtu: u16,
+    /// 0 = la de siempre (200).
+    pub metrica: u32,
+    /// 0 = las de siempre.
+    pub casillas: u32,
+    pub controlador: &'a str,
+    pub chip: &'a str,
+}
+
+/// Una interfaz que maneja quien la ofreció. Al soltarla, `red` la quita.
+#[derive(Debug)]
+pub struct InterfazOfrecida {
+    id: u32,
+    extremo: Extremo,
+    estado: EstadoMedio,
+}
+
+impl InterfazOfrecida {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Lo que se espera en un puerto, por `ofrecida::AVISO | PAR_CERRADO` y por nivel.
+    pub fn eventos(&self) -> &nv::ParEventos {
+        self.extremo.eventos()
+    }
+
+    /// `red` terminó.
+    pub fn cerrada(&self) -> bool {
+        self.extremo.cerrado()
+    }
+
+    /// Entrega a `red` una trama Ethernet que llegó por el medio.
+    pub fn entregar(&mut self, trama: &[u8]) -> Result<(), FalloAnillo> {
+        self.extremo.poner(trama)
+    }
+
+    /// Lo que `red` quiere sacar, hasta `n` tramas. Si queda más, el aviso sigue
+    /// encendido.
+    pub fn sacar(&mut self, n: usize) -> Result<Vec<Vec<u8>>, FalloAnillo> {
+        self.extremo.despertar();
+        let mut r = Vec::new();
+        loop {
+            while r.len() < n {
+                match self.extremo.sacar()? {
+                    Some(t) => r.push(t),
+                    None => break,
+                }
+            }
+            if r.len() >= n {
+                self.extremo.seguir();
+                return Ok(r);
+            }
+            if self.extremo.dormir() {
+                return Ok(r);
+            }
+        }
+    }
+
+    /// Informa el enlace: velocidad en Mbit/s (0 si no se sabe) y dúplex (0 no se
+    /// sabe, 1 medio, 2 completo).
+    pub fn informar_enlace(&mut self, arriba: bool, velocidad: u32, duplex: u8) {
+        let e = EstadoMedio { arriba, velocidad, duplex, ..self.estado };
+        if e != self.estado {
+            self.estado = e;
+            self.extremo.informar(&e);
+        }
+    }
+
+    /// El medio cambió de dirección: `red` rehace todo lo que dependía de ella.
+    pub fn cambiar_mac(&mut self, mac: Mac) {
+        if mac != self.estado.mac {
+            self.estado.mac = mac;
+            self.extremo.informar(&self.estado);
+        }
+    }
+
+    pub fn contar(&self, c: &crate::ofrecida::ContadoresMedio) {
+        self.extremo.contar(c);
     }
 }
 

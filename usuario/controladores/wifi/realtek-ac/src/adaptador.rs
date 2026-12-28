@@ -23,10 +23,11 @@ use crate::equipo::{Equipo, Memoria};
 use crate::ordenes::{self, Mensaje, Ordenes};
 use crate::phy::Radio;
 use crate::potencia::norma_de;
+use crate::dinamico::{self, Dinamico};
 use crate::seguimiento::Seguimiento;
 use crate::tramas::{self, Destino, Perfil};
 use crate::transporte::{AVISO_IRQ, AVISO_USB_RX, AVISO_USB_TX, Transporte};
-use crate::{coex, descriptor, encendido, firmware, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
+use crate::{coex, descriptor, encendido, firmware, iqk8723, iqk88xxa, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas, tx8822c};
 
 /// Identificadores que el chip distingue; el 0 es el de la interfaz.
 const MACIDS: u8 = 32;
@@ -37,6 +38,9 @@ struct Puesta {
     macid: u8,
     perfil: Perfil,
     medidas: MedidasEstacion,
+    /// La tasa de envío que dijo el firmware, como la numera el chip.
+    codigo_tx: Option<u8>,
+    nivel_senal: u8,
 }
 
 pub struct Modulo {
@@ -55,6 +59,7 @@ pub struct Modulo {
     calibrar_pendiente: bool,
     recorriendo: bool,
     seguimiento: Seguimiento,
+    dinamico: Dinamico,
     pais: [u8; 2],
 
     interfaz: Option<Interfaz>,
@@ -164,6 +169,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         calibrar_pendiente: false,
         recorriendo: false,
         seguimiento: Seguimiento::default(),
+        dinamico: Dinamico::default(),
         pais,
         interfaz: None,
         enlace: Enlace::default(),
@@ -244,6 +250,12 @@ impl Modulo {
         self.filtro_base = e.regs.l32(reg::RCR);
         self.mapa_control = e.regs.l16(reg::RXFLTMAP1);
         self.seguimiento = Seguimiento::nuevo(e, &self.radio);
+        self.dinamico = Dinamico::nuevo(e);
+        // El chip arranca en 2,4 GHz: la próxima sintonía tiene que ver el
+        // cambio de banda.
+        self.sintonia.g5 = false;
+        // Lo que la predistorsión dejó en el chip se perdió al apagarlo.
+        self.radio.correcciones = Default::default();
         self.claves = Claves::default();
         self.dormido = false;
         e.regs.comprobar("encender la radio")
@@ -271,8 +283,13 @@ impl Modulo {
         let (r1, r2) = norma_de(self.pais);
         let em = self.sintonia.emision(if self.sintonia.g5 { r2 } else { r1 });
         let r = &self.radio;
-        let a = r.potencias.de_cadena(&r.efuse.potencias[0], &em, 0);
-        let b = r.potencias.de_cadena(&r.efuse.potencias[1], &em, 1);
+        let deriva = &self.seguimiento;
+        let de = |cadena: usize| {
+            let mut v = r.potencias.de_cadena(&r.efuse.potencias[cadena], &em, cadena);
+            deriva.ajustar(&mut v, cadena);
+            v
+        };
+        let (a, b) = (de(0), de(1));
         match self.e.chip() {
             Chip::R8822c => r8822c::poner_potencias(&mut self.e, &[&a, &b], r.caminos),
             Chip::R8822b => {
@@ -285,8 +302,7 @@ impl Modulo {
             Chip::R8723d | Chip::R8703b => r8723x::poner_potencias(&mut self.e, &a),
             Chip::R8812a | Chip::R8821a => r88xxa::poner_potencias(&mut self.e, r, [&a, &b], self.sintonia.g5)?,
             Chip::R8814a => {
-                let c = r.potencias.de_cadena(&r.efuse.potencias[2], &em, 2);
-                let d = r.potencias.de_cadena(&r.efuse.potencias[3], &em, 3);
+                let (c, d) = (de(2), de(3));
                 r8814a::poner_potencias(&mut self.e, [&a, &b, &c, &d], self.sintonia.g5);
             }
         }
@@ -314,8 +330,61 @@ impl Modulo {
             // Al sintonizar se vuelve a poner la escala de fábrica.
             self.seguimiento = Seguimiento::nuevo(&mut self.e, &self.radio);
         }
+        self.seguimiento.olvidar();
+        self.dinamico.reponer(&mut self.e, self.radio.caminos);
         self.calibrar_pendiente = true;
         self.poner_potencias()
+    }
+
+    /// Lo que se hace una vez por segundo con un canal puesto: compensar la
+    /// temperatura y ajustar la recepción y las tasas a lo que se oye.
+    fn ajustar_al_entorno(&mut self) {
+        let (r1, r2) = norma_de(self.pais);
+        let norma = if self.sintonia.g5 { r2 } else { r1 };
+        let em = self.sintonia.emision(norma);
+        match self.seguimiento.vuelta(&mut self.e, &self.radio, &em) {
+            Ok(cambio) => {
+                if cambio.potencias {
+                    let r = self.poner_potencias();
+                    self.anotar_fallo("poner las potencias compensadas", r);
+                }
+                if cambio.recalibrar {
+                    self.calibrar_pendiente = true;
+                    self.calibrar();
+                }
+            }
+            Err(f) => self.e.anotar(f.texto),
+        }
+        if self.e.chip() == Chip::R8822c {
+            let r = tx8822c::seguir(&mut self.e, &mut self.radio.correcciones);
+            self.anotar_fallo("ajustar la predistorsión", r);
+        }
+        let de_0_a_100 = |dbm: i8| (dbm != 0).then(|| (i16::from(dbm) + 100).clamp(0, 100) as u8);
+        let oido = dinamico::Enlace {
+            senal_min: self.estaciones.iter().filter_map(|p| de_0_a_100(p.medidas.senal)).min(),
+            tasa_min: self.estaciones.iter().filter_map(|p| p.codigo_tx).min(),
+            g5: self.sintonia.g5,
+            norma,
+            dos_cadenas: self.radio.antena_tx == 3 && self.radio.antena_rx == 3,
+        };
+        let r = self.dinamico.vuelta(&mut self.e, self.radio.caminos, &oido);
+        self.anotar_fallo("ajustar la recepción", r);
+        for i in 0..self.estaciones.len() {
+            let Some(p) = self.estaciones.get_mut(i) else { continue };
+            let Some(senal) = de_0_a_100(p.medidas.senal) else { continue };
+            if p.estado < EstadoEstacion::Asociada {
+                continue;
+            }
+            let (macid, antes) = (p.macid, p.nivel_senal);
+            p.nivel_senal = dinamico::nivel_de_senal(antes, senal);
+            let cambio = p.nivel_senal != antes;
+            let r = ordenes::informar_senal(&mut self.e, macid, senal);
+            self.anotar_fallo("informar la señal", r);
+            if cambio {
+                let r = self.poner_estado_de(i, false);
+                self.anotar_fallo("ajustar las tasas", r);
+            }
+        }
     }
 
     /// Antes de hablar de verdad por un canal nuevo. Si falla, se sigue con
@@ -329,11 +398,15 @@ impl Modulo {
         let r = match self.e.chip() {
             Chip::R8822b => r8822b::calibrar(&mut self.e, asociado),
             Chip::R8821c => r8821c::calibrar(&mut self.e, asociado),
-            Chip::R8822c => r8822c::calibrar(&mut self.e),
+            Chip::R8822c => r8822c::calibrar(&mut self.e, &mut self.radio.correcciones, self.radio.efuse.tipo_seguimiento),
             Chip::R8814a => r8814a::calibrar(&mut self.e, &self.sintonia),
-            _ => Ok(()),
+            Chip::R8723d | Chip::R8703b => iqk8723::calibrar(&mut self.e).map(|m| self.radio.iq = Some(m)),
+            Chip::R8812a | Chip::R8821a => iqk88xxa::calibrar(&mut self.e, &self.radio, &self.sintonia),
         };
         self.anotar_fallo("calibrar el canal", r);
+        self.seguimiento.olvidar();
+        let r = self.poner_potencias();
+        self.anotar_fallo("volver a poner las potencias", r);
     }
 
     fn puesta(&self, id: u16) -> Option<usize> {
@@ -396,7 +469,8 @@ impl Modulo {
         let Some(p) = self.estaciones.get(i) else {
             return Ok(());
         };
-        let (tasas, macid, lista) = (p.perfil.tasas, p.macid, p.estado >= EstadoEstacion::Asociada);
+        let (mut tasas, macid, lista) = (p.perfil.tasas, p.macid, p.estado >= EstadoEstacion::Asociada);
+        tasas.mascara = dinamico::mascara_por_senal(tasas.mascara, p.nivel_senal);
         if lista {
             ordenes::informar_tasas(&mut self.e, &tasas, nueva_lista)?;
             ordenes::estado_medio(&mut self.e, macid, true)?;
@@ -435,8 +509,10 @@ impl Modulo {
                 }
             }
             Some(Mensaje::Tasa { macid, tasa, gi_corto, ancho }) => {
+                self.seguimiento.tasa(tasa);
                 if let Some(p) = self.estaciones.iter_mut().find(|p| p.macid == macid) {
                     p.medidas.tasa_tx = tramas::tasa_de(u32::from(tasa), u32::from(ancho), gi_corto);
+                    p.codigo_tx = Some(tasa);
                 }
             }
             _ => {}
@@ -464,6 +540,7 @@ impl Modulo {
                             let antes = p.medidas.senal;
                             p.medidas.senal = if antes == 0 { t.senal } else { ((i16::from(antes) * 7 + i16::from(t.senal)) / 8) as i8 };
                         }
+                        self.dinamico.oida(t.senal_antena);
                         p.medidas.tasa_rx = t.tasa;
                         p.medidas.sin_actividad_ms = 0;
                     }
@@ -734,17 +811,7 @@ impl ControladorWifi for Modulo {
             return n;
         }
         if !self.recorriendo && self.activo.is_some() {
-            let (r1, r2) = norma_de(self.pais);
-            let em = self.sintonia.emision(if self.sintonia.g5 { r2 } else { r1 });
-            match self.seguimiento.vuelta(&mut self.e, &self.radio, &em) {
-                Ok(recalibrar) => {
-                    if recalibrar {
-                        self.calibrar_pendiente = true;
-                        self.calibrar();
-                    }
-                }
-                Err(f) => self.e.anotar(f.texto),
-            }
+            self.ajustar_al_entorno();
         }
         if self.ahorro.activo && asociada && !self.recorriendo && trafico == 0 {
             let r = self.entrar_en_ahorro();
@@ -956,6 +1023,9 @@ impl ControladorWifi for Modulo {
 
     fn recorriendo(&mut self, _interfaz: u8, si: bool) {
         self.recorriendo = si;
+        if self.encendido {
+            self.dinamico.recorrido(&mut self.e, self.radio.caminos, si);
+        }
         if si {
             let r = self.salir_del_ahorro();
             self.anotar_fallo("salir del ahorro", r);
@@ -1025,7 +1095,7 @@ impl ControladorWifi for Modulo {
             }
             None => {
                 self.calibrar();
-                self.estaciones.push(Puesta { estacion: estacion.clone(), estado, macid, perfil, medidas: MedidasEstacion::default() });
+                self.estaciones.push(Puesta { estacion: estacion.clone(), estado, macid, perfil, medidas: MedidasEstacion::default(), codigo_tx: None, nivel_senal: 0 });
             }
         }
         match self.puesta(estacion.id) {

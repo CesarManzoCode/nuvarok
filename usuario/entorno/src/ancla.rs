@@ -118,6 +118,51 @@ pub mod orden {
     /// Texto id de una distribución → conexión con `archivos` con todos los
     /// permisos solo dentro de ella; fuera, los de la persona. Pide `SUDO`.
     pub const DISTRIBUCION: u32 = 22;
+    /// → `u32` cuántas y cada `Unidad`.
+    pub const UNIDADES: u32 = 23;
+    /// `u32` unidad, `u32` entera, `u32` desmontar antes lo que tenga → canal con
+    /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
+    /// orden; si no, solo mira y mueve el disco de una óptica.
+    pub const UNIDAD: u32 = 24;
+    /// `u32` sí o no, trozo clave (vacío al quitar): que las huellas de ahora de
+    /// la persona de esta conexión sirvan para el super sudo. Ponerlo pide la
+    /// llave.
+    pub const HUELLA_SUPER_SUDO: u32 = 25;
+    /// `u32` protecciones, `u32` minutos: como `LEVANTAR`, con el dedo en vez de
+    /// la clave. Falla si la persona no lo permitió; si no, empieza a leer.
+    pub const HUELLA_LEVANTAR: u32 = 26;
+    /// → `u32` `huella::*` y texto de lo que pide el lector.
+    pub const HUELLA_ESTADO: u32 = 27;
+    pub const HUELLA_CANCELAR: u32 = 28;
+    /// `u32` protecciones → canal que el ancla cierra en cuanto dejan de estar
+    /// abiertas para la sesión (se bajan, vencen o la sesión se va). Falla si
+    /// no lo están. Quien entrega algo que solo vale mientras tanto (`sistema`)
+    /// lo vigila y lo retira al cerrarse.
+    pub const VIGIA: u32 = 29;
+    /// → `u32` cuántos y cada `GrupoRaid`, y textos con lo que no se pudo mirar.
+    pub const RAID: u32 = 30;
+    /// `u32` un disco del grupo, texto volumen (vacío = todos), `u32`
+    /// `opcion_raid::*` → textos: los discos que aparecieron (`DISCOS`).
+    pub const RAID_ARMAR: u32 = 31;
+    /// `u32` nodo del volumen (`DISCOS`).
+    pub const RAID_SOLTAR: u32 = 32;
+    /// `u32` nodo, `u32` disco, que se borra (`DISCOS`; si arranca una máquina,
+    /// también `ARRANQUE`).
+    pub const RAID_AGREGAR: u32 = 33;
+    /// `u32` nodo, `u32` miembro (`DISCOS`).
+    pub const RAID_SACAR: u32 = 34;
+    /// `u32` nodo, `u32` corregir lo que no coincida (`DISCOS`).
+    pub const RAID_COMPROBAR: u32 = 35;
+}
+
+/// Cómo va una comprobación de dedo.
+pub mod huella {
+    /// Sigue: hay que volver a preguntar.
+    pub const ESPERA: u32 = 0;
+    /// Coincidió y ya está levantado.
+    pub const LEVANTADO: u32 = 1;
+    /// No coincidió o falló: queda la clave.
+    pub const NO: u32 = 2;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -178,6 +223,9 @@ pub struct Disco {
     pub arranque: bool,
     /// Está dentro de la máquina (si no, es USB).
     pub interno: bool,
+    /// Es un volumen armado con varios (ver `GrupoRaid`): la máquina no puede
+    /// arrancar Nuvarok desde él.
+    pub armado: bool,
 }
 
 impl Disco {
@@ -186,16 +234,136 @@ impl Disco {
             .u32(self.tamano_bloque)
             .u64(self.bloques)
             .texto(&self.nombre)
-            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1);
+            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1 | u32::from(self.armado) << 2);
     }
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Disco, Error> {
         let (id, tamano_bloque, bloques, nombre, b) = (l.u32()?, l.u32()?, l.u64()?, l.texto()?, l.u32()?);
-        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0 })
+        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0, armado: b & 4 != 0 })
     }
 
     pub fn bytes(&self) -> u64 {
         self.bloques * u64::from(self.tamano_bloque)
+    }
+}
+
+/// Qué es una `Unidad`.
+pub mod clase_unidad {
+    pub const OPTICA: u32 = 1;
+    pub const CINTA: u32 = 2;
+    /// El brazo de una biblioteca o un cargador de cintas o discos.
+    pub const CAMBIADOR: u32 = 3;
+    pub const OTRA: u32 = 4;
+}
+
+/// Una unidad de discos ópticos, de cinta o un cambiador.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unidad {
+    /// No se repite: si la unidad se va, deja de valer.
+    pub id: u32,
+    /// `clase_unidad::*`.
+    pub clase: u32,
+    pub nombre: String,
+    pub con_medio: bool,
+    /// Bytes de datos del disco puesto.
+    pub bytes: u64,
+    /// Dónde está montado, o vacío.
+    pub punto: String,
+}
+
+impl Unidad {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.u32(self.id).u32(self.clase).texto(&self.nombre).u32(u32::from(self.con_medio)).u64(self.bytes).texto(&self.punto);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Unidad, Error> {
+        Ok(Unidad { id: l.u32()?, clase: l.u32()?, nombre: l.texto()?, con_medio: l.u32()? != 0, bytes: l.u64()?, punto: l.texto()? })
+    }
+}
+
+/// Cómo se arma un RAID.
+pub mod opcion_raid {
+    /// Aunque le falte un disco.
+    pub const INCOMPLETO: u32 = 1 << 0;
+    pub const SOLO_LECTURA: u32 = 1 << 1;
+    /// Aunque además tenga escrituras a medias, que pueden salir mal.
+    pub const FORZAR: u32 = 1 << 2;
+}
+
+/// Unos discos con volúmenes de RAID que hizo el firmware.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrupoRaid {
+    pub formato: String,
+    /// `Disco::id` y nombre de cada uno.
+    pub discos: Vec<(u32, String)>,
+    /// Series de los que esperan de repuesto.
+    pub repuestos: Vec<String>,
+    pub volumenes: Vec<VolumenRaid>,
+    /// Por qué no se pudo leer.
+    pub fallo: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumenRaid {
+    pub nombre: String,
+    pub nivel: String,
+    pub bytes: u64,
+    pub armado: bool,
+    /// Con qué se nombra mientras está armado.
+    pub nodo: u32,
+    /// El `Disco` que es mientras está armado.
+    pub disco: u32,
+    pub solo_lectura: bool,
+    pub estado: String,
+    /// Un renglón por miembro, y lo que pase con ellos.
+    pub lugares: Vec<String>,
+    /// Se está sincronizando, rehaciendo o comprobando.
+    pub trabajando: bool,
+    pub hecho: u64,
+    pub total: u64,
+}
+
+impl GrupoRaid {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.texto(&self.formato).u32(self.discos.len() as u32);
+        for (id, nombre) in &self.discos {
+            e.u32(*id).texto(nombre);
+        }
+        e.textos(&self.repuestos);
+        e.texto(&self.fallo).u32(self.volumenes.len() as u32);
+        for v in &self.volumenes {
+            let marcas = u32::from(v.armado) | u32::from(v.solo_lectura) << 1 | u32::from(v.trabajando) << 2;
+            e.texto(&v.nombre).texto(&v.nivel).u64(v.bytes).u32(marcas).u32(v.nodo).u32(v.disco).texto(&v.estado);
+            e.textos(&v.lugares);
+            e.u64(v.hecho).u64(v.total);
+        }
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<GrupoRaid, Error> {
+        let mut g = GrupoRaid { formato: l.texto()?, ..GrupoRaid::default() };
+        for _ in 0..l.u32()? {
+            g.discos.push((l.u32()?, l.texto()?));
+        }
+        g.repuestos = l.textos()?;
+        g.fallo = l.texto()?;
+        for _ in 0..l.u32()? {
+            let (nombre, nivel, bytes, marcas) = (l.texto()?, l.texto()?, l.u64()?, l.u32()?);
+            g.volumenes.push(VolumenRaid {
+                nombre,
+                nivel,
+                bytes,
+                armado: marcas & 1 != 0,
+                solo_lectura: marcas & 2 != 0,
+                trabajando: marcas & 4 != 0,
+                nodo: l.u32()?,
+                disco: l.u32()?,
+                estado: l.texto()?,
+                lugares: l.textos()?,
+                hecho: l.u64()?,
+                total: l.u64()?,
+            });
+        }
+        Ok(g)
     }
 }
 
@@ -241,6 +409,30 @@ impl Ancla {
         self.0.pedir_secreto(orden::CAMBIAR, e)
     }
 
+    /// Permite o quita el super sudo con las huellas de la persona.
+    pub fn huella_super_sudo(&self, si: bool, clave: &[u8]) -> R<()> {
+        let mut e = Escritor(Vec::with_capacity(8 + clave.len()));
+        e.u32(u32::from(si)).trozo(clave);
+        self.0.pedir_secreto(orden::HUELLA_SUPER_SUDO, e)
+    }
+
+    /// Empieza a levantar con el dedo; se sigue con `huella_estado`.
+    pub fn huella_levantar(&self, protecciones: u32, minutos: u32) -> R<()> {
+        self.0.pedir(orden::HUELLA_LEVANTAR, Escritor::default().u32(protecciones).u32(minutos), &[]).map(drop)
+    }
+
+    /// `huella::*` y lo que pide el lector. Conviene preguntar unas cuantas
+    /// veces por segundo.
+    pub fn huella_estado(&self) -> R<(u32, String)> {
+        let v = self.0.orden(orden::HUELLA_ESTADO)?;
+        let mut l = v.lector();
+        Ok((l.u32()?, l.texto()?))
+    }
+
+    pub fn huella_cancelar(&self) -> R<()> {
+        self.0.orden(orden::HUELLA_CANCELAR).map(drop)
+    }
+
     pub fn levantar(&self, protecciones: u32, minutos: u32, clave: &[u8]) -> R<()> {
         self.levantar_por(orden::LEVANTAR, protecciones, minutos, clave)
     }
@@ -277,6 +469,11 @@ impl Ancla {
 
     pub fn distribucion(&self, id: &str) -> R<Canal> {
         self.0.pedir(orden::DISTRIBUCION, Escritor::default().texto(id), &[])?.canal()
+    }
+
+    /// Un canal que se cierra cuando `protecciones` dejen de estar abiertas.
+    pub fn vigia(&self, protecciones: u32) -> R<Canal> {
+        self.0.pedir(orden::VIGIA, Escritor::default().u32(protecciones), &[])?.canal()
     }
 
     pub fn verificar(&self, protecciones: u32, otra: Option<&Canal>) -> R<u32> {
@@ -343,6 +540,60 @@ impl Ancla {
 
     pub fn desmontar(&self, punto: &str) -> R<()> {
         self.0.pedir(orden::DESMONTAR, Escritor::default().texto(punto), &[]).map(drop)
+    }
+
+    pub fn unidades(&self) -> R<Vec<Unidad>> {
+        let v = self.0.orden(orden::UNIDADES)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        let mut unidades = Vec::new();
+        for _ in 0..n {
+            unidades.push(Unidad::leer(&mut l)?);
+        }
+        Ok(unidades)
+    }
+
+    /// Un canal para `disco::Cliente` que solo alcanza esa unidad.
+    pub fn unidad(&self, id: u32, entera: bool, desmontar: bool) -> R<Canal> {
+        let mut e = Escritor::default();
+        e.u32(id).u32(u32::from(entera)).u32(u32::from(desmontar));
+        self.0.pedir(orden::UNIDAD, &e, &[])?.canal()
+    }
+
+    /// Los RAID del firmware que hay, y lo que no se pudo mirar.
+    pub fn raid(&self) -> R<(Vec<GrupoRaid>, Vec<String>)> {
+        let v = self.0.orden(orden::RAID)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        let mut grupos = Vec::new();
+        for _ in 0..n {
+            grupos.push(GrupoRaid::leer(&mut l)?);
+        }
+        Ok((grupos, l.textos()?))
+    }
+
+    /// Arma un volumen, o todos si va vacío, del grupo que tiene ese disco.
+    pub fn raid_armar(&self, disco: u32, volumen: &str, opciones: u32) -> R<Vec<String>> {
+        let mut e = Escritor::default();
+        e.u32(disco).texto(volumen).u32(opciones);
+        Ok(self.0.pedir(orden::RAID_ARMAR, &e, &[])?.lector().textos()?)
+    }
+
+    pub fn raid_soltar(&self, nodo: u32) -> R<()> {
+        self.0.pedir(orden::RAID_SOLTAR, Escritor::default().u32(nodo), &[]).map(drop)
+    }
+
+    /// Suma un disco al grupo de un volumen armado; se borra entero.
+    pub fn raid_agregar(&self, nodo: u32, disco: u32) -> R<()> {
+        self.0.pedir(orden::RAID_AGREGAR, Escritor::default().u32(nodo).u32(disco), &[]).map(drop)
+    }
+
+    pub fn raid_sacar(&self, nodo: u32, miembro: u32) -> R<()> {
+        self.0.pedir(orden::RAID_SACAR, Escritor::default().u32(nodo).u32(miembro), &[]).map(drop)
+    }
+
+    pub fn raid_comprobar(&self, nodo: u32, reparar: bool) -> R<()> {
+        self.0.pedir(orden::RAID_COMPROBAR, Escritor::default().u32(nodo).u32(u32::from(reparar)), &[]).map(drop)
     }
 
     pub fn conectar(&self) -> R<Ancla> {

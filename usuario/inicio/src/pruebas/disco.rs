@@ -1,8 +1,9 @@
-//! Discos AHCI (servicio de modo usuario `disco`): se lanza desde el paquete
+//! Discos (servicio de modo usuario `disco`): se lanza desde el paquete
 //! de arranque con `biblioteca::lanzar` (como programa propio o, si comparte
 //! grupo de aislamiento con otros manejadores, dentro del `anfitrion`; ver
 //! `manejadores`), entregándole una conexión con el administrador de aparatos
-//! (de donde toma los controladores SATA) y su canal de servicio; después se
+//! (de donde toma los controladores), una con el catálogo (de donde salen sus
+//! módulos) y su canal de servicio; después se
 //! lista, identifica, lee la tabla GPT y se lee.
 //!
 //! **Esta sección solo lee.** Ninguna prueba escribe ni manda un vaciado: todo pedido se hace por una conexión de solo lectura, y
@@ -78,7 +79,7 @@ pub fn ejecutar(
     administrador: Option<&administrador::Prueba>,
     manejadores: &mut Manejadores,
 ) -> Option<Servicio> {
-    informe.seccion("discos AHCI (servicio de modo usuario; solo lectura)");
+    informe.seccion("discos (servicio de modo usuario; solo lectura)");
     let Some(admin) = administrador else {
         informe.probar("Lanzar disco", || {
             Err(Falla::con_error("el administrador de aparatos no está corriendo: el servicio de disco no tiene de dónde tomar los controladores", Error::EstadoIncorrecto))
@@ -92,7 +93,7 @@ pub fn ejecutar(
     if e.lectura.is_none() {
         return None;
     }
-    informe.probar_con("Controladores SATA entregados por el administrador", |d| controladores(admin, &e, d));
+    informe.probar_con("Controladores AHCI y NVMe entregados por el administrador", |d| controladores(admin, &e, d));
     informe.probar_con("LISTAR discos", |d| listar(&mut e, d));
     informe.probar_con("IDENTIFICAR (IDENTIFY DEVICE: modelo, serie, capacidad, sector, NCQ, TRIM)", |d| identificar(&e, d));
     informe.probar_con("PARTICIONES (tabla GPT)", |d| particiones(&mut e, d));
@@ -141,32 +142,35 @@ fn gib(bytes: u64) -> String {
     format!("{}.{:02} GiB", bytes >> 30, ((bytes & ((1 << 30) - 1)) * 100) >> 30)
 }
 
+/// Un controlador para el que hay módulo en el paquete de arranque: AHCI o NVMe.
+fn con_modulo(a: &::administrador::EntradaAparato) -> bool {
+    matches!((a.subclase, a.interfaz), (0x06, 0x01) | (0x08, 0x02))
+}
+
 fn controladores(admin: &administrador::Prueba, e: &Estado, detalle: &mut Vec<String>) -> R {
     let (lista, _) = admin.listar_actual()?;
-    let sata: Vec<_> = lista.iter().filter(|a| a.clase == 0x01 && a.subclase == 0x06 && !a.desconocido()).collect();
-    exigir(!sata.is_empty(), || "el administrador no lista ningún controlador SATA (clase 0x01, subclase 0x06)".into())?;
-    let mut entregados = 0;
-    for a in &sata {
+    let todos: Vec<_> = lista.iter().filter(|a| a.clase == 0x01 && !a.desconocido()).collect();
+    exigir(!todos.is_empty(), || "el administrador no lista ningún controlador de almacenamiento (clase 0x01)".into())?;
+    for a in &todos {
         detalle.push(format!(
-            "{} {} {:04x}:{:04x} interfaz {:#04x}{}",
+            "{} {} {:04x}:{:04x} subclase {:#04x} interfaz {:#04x}{}",
             a.nombre(),
             direccion(a.direccion),
             a.fabricante,
             a.aparato,
+            a.subclase,
             a.interfaz,
             if a.entregado() { format!(" entregado al proceso {}", a.proceso) } else { String::from(" libre") }
         ));
-        if a.interfaz == 0x01 && a.entregado() {
-            entregados += 1;
-        }
     }
-    let ahci = sata.iter().filter(|a| a.interfaz == 0x01).count();
-    exigir(entregados == ahci, || format!("de {} controladores AHCI, el servicio de disco tomó {}", ahci, entregados))?;
+    let suyos = todos.iter().filter(|a| con_modulo(a)).count();
+    let entregados = todos.iter().filter(|a| con_modulo(a) && a.entregado()).count();
+    exigir(entregados == suyos, || format!("de {} controladores AHCI y NVMe, el servicio de disco tomó {}", suyos, entregados))?;
     // Una conexión ya respondió, así que el servicio terminó de abrirlos.
     let _ = lectura(e)?;
     Ok(dice(
         "comparó la lista del administrador con lo que tomó el servicio",
-        format!("{} controladores SATA, {} AHCI, todos entregados", sata.len(), ahci),
+        format!("{} controladores de almacenamiento, {} AHCI o NVMe, todos entregados", todos.len(), suyos),
     ))
 }
 
@@ -220,18 +224,43 @@ fn identificar(e: &Estado, detalle: &mut Vec<String>) -> R {
     let mut cuenta = 0;
     for d in usables(e) {
         let (info, crudo) = c.identificar(d.indice).en("disco: IDENTIFICAR")?;
+        exigir(info.tamano_sector.is_power_of_two() && info.tamano_sector >= 512 && info.tamano_fisico >= info.tamano_sector, || {
+            format!("disco {}: tamaños de sector incoherentes ({} lógico, {} físico)", d.indice, info.tamano_sector, info.tamano_fisico)
+        })?;
+        exigir(info.profundidad >= 1 && !info.modelo().is_empty(), || {
+            format!("disco {}: modelo «{}» y profundidad de cola {}", d.indice, info.modelo(), info.profundidad)
+        })?;
+        // Uno que no habla ATA no tiene esos 512 bytes.
+        if crudo.iter().all(|b| *b == 0) {
+            let u = c.detalle(d.indice).en("disco: DETALLE")?;
+            exigir(u.sectores == info.sectores && u.modelo.starts_with(info.modelo()), || {
+                format!("disco {}: DETALLE dice «{}» con {} sectores y la lista «{}» con {}", d.indice, u.modelo, u.sectores, info.modelo(), info.sectores)
+            })?;
+            detalle.push(format!(
+                "disco {}: «{}» serie «{}» firmware «{}» · {} · {} · sector lógico {} B, físico {} B · profundidad {} · interrupción {}",
+                info.indice,
+                u.modelo,
+                u.serie,
+                u.firmware,
+                u.transporte.nombre(),
+                gib(info.bytes()),
+                info.tamano_sector,
+                info.tamano_fisico,
+                info.profundidad,
+                nombre_interrupcion(info.interrupcion)
+            ));
+            cuenta += 1;
+            continue;
+        }
         let id = ata::interpretar(&crudo)
             .map_err(|er| Falla::texto(format!("disco {}: los 512 bytes de IDENTIFY no se interpretan: {:?}", d.indice, er)))?;
         exigir(id.sectores == info.sectores && id.tamano_logico == info.tamano_sector, || {
             format!("disco {}: IDENTIFY dice {} sectores de {} B y el servicio {} de {}", d.indice, id.sectores, id.tamano_logico, info.sectores, info.tamano_sector)
         })?;
-        exigir(info.modelo() == id.modelo && info.serie() == id.serie && !info.modelo().is_empty(), || {
+        exigir(info.modelo() == id.modelo && info.serie() == id.serie, || {
             format!("disco {}: el modelo o la serie del servicio no coinciden con IDENTIFY", d.indice)
         })?;
-        exigir(info.tamano_sector.is_power_of_two() && info.tamano_sector >= 512 && info.tamano_fisico >= info.tamano_sector, || {
-            format!("disco {}: tamaños de sector incoherentes ({} lógico, {} físico)", d.indice, info.tamano_sector, info.tamano_fisico)
-        })?;
-        exigir(info.profundidad >= 1 && info.profundidad <= 32, || format!("disco {}: profundidad de cola {}", d.indice, info.profundidad))?;
+        exigir(info.profundidad <= 32, || format!("disco {}: profundidad de cola {}", d.indice, info.profundidad))?;
         detalle.push(format!("disco {}: «{}» serie «{}» firmware «{}»", info.indice, info.modelo(), info.serie(), info.firmware()));
         detalle.push(format!(
             "  {} · sector lógico {} B, físico {} B, alineación {} · ATA-{} · enlace {} Mb/s · {}",

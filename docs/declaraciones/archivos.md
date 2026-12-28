@@ -3,7 +3,7 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
+depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
@@ -133,6 +133,11 @@ guarda). Orígenes:
   disco y el primer bloque, así que lo mismo no se monta dos veces. Un fallo
   del aparato se escribe en el diario del servicio con todo su detalle. Como
   todo montaje, solo lo puede pedir una conexión con todos los permisos.
+- **Disco óptico** (2026-12-27): también por `DISCO`, sin salir en la lista de discos que
+  usan los instaladores (`Discos::opticas`). Con `OpcionesMontar::sesion`, desde la
+  última sesión. Si lo sacan, el tramo se da por perdido y todo contesta con error. Un
+  disco dañado detiene al servicio mientras la unidad reintenta: estos formatos no tienen
+  hilo lector.
 - **Temporal**: un sistema en memoria nuevo, con un tope de bytes (0 = sin
   tope) y los permisos de su raíz.
 - **Enlazado**: un directorio del árbol visto en otro punto, opcionalmente de
@@ -259,8 +264,14 @@ en un envío posterior. El escritor los lleva en orden.
 
 **Leer sin detenerse** (`lector.rs`, 2026-12-23, E-306): con lector, `esperar_lecturas(false)` hace que lo que no está en la
 caché dé `ErrorBloques::Pendiente`. `pedir_falta` lo encarga y `recoger_lecturas` dice qué llegó; lo que se escribió mientras
-tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (hoy ext4): Btrfs, ante un error de lectura, prueba la
+tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (ext4, udf e iso9660): Btrfs, ante un error de lectura, prueba la
 otra copia y lo anota, así que sigue leyendo como antes, y NTFS y FAT también.
+
+**Discos ópticos** (2026-12-27, escrito, sin compilar ni probar): montar, reconocer y leer uno va por su propio lector,
+también el montaje mismo, que se repite hasta que está todo lo que necesita. Un sector que falló se recuerda 10 s
+(`MALO_NS`) y contesta el error sin volver a pedirlo. Al desmontar se cortan las lecturas en curso. Los formatos no
+repetibles (FAT, NTFS, Btrfs) sobre una óptica sí esperan al aparato una vez montados, y también la petición que tras 64
+intentos sigue sin caber en la caché.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
@@ -397,7 +408,10 @@ memoria y se mapea (`ArchivoMapeado`: el objeto, el tamaño y la clave para
 ### Formatos (`formatos.rs`)
 Un `Formato` tiene un nombre, `reconocer` (lee solo lo mínimo y dice sí o
 no) y `montar` (da un `VolumenMontado`). `formatos_del_sistema()` es el
-registro por omisión: `fat`, `ext4`, `btrfs` y `ntfs`, en ese orden. **Sumar un
+registro por omisión: `fat`, `ext4`, `btrfs`, `ntfs`, `udf` e `iso9660`, en ese orden. Los dos últimos
+**ceden** (`Formato::cede`): solo se prueban si ningún otro reconoce el volumen, y gana el
+primero, porque muchos discos traen los dos a la vez. Esos dos se buscan en la última sesión del disco
+(`OpcionesMontaje::sesion`). **Sumar un
 formato**: agregar su crate a las dependencias de `usuario/archivos/Cargo.toml`
 y una entrada `formato_de_crate!` en `formatos_del_sistema()`; el crate debe
 cumplir el contrato de montaje de `comun::archivos` (`reconocer`, `montar`,

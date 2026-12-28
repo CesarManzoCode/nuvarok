@@ -123,6 +123,18 @@ impl Aparato {
         funcion(self.indice).expect("aparatos: un Aparato apunta a una función que no existe")
     }
 
+    /// `AparatoDireccionFisica`: dónde empieza en la memoria física el rango de
+    /// una memoria contigua.
+    pub fn direccion_fisica(&self, memoria: &ObjetoMemoria, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        self.funcion().estado.lock().vigente(self.id)?;
+        if largo == 0 || desplazamiento % PAGINA != 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        // Solo las memorias cuyas páginas nunca se mueven: físicas y contiguas.
+        let paginas = memoria.paginas_fisicas(desplazamiento, largo)?;
+        paginas.first().map(|p| p.0).ok_or(Error::ArgumentoInvalido)
+    }
+
     /// `AparatoConfigLeer`.
     pub fn config_leer(&self, desplazamiento: u64, ancho: u64) -> Result<u32, Error> {
         let (registro, ancho) = validar_acceso(desplazamiento, ancho)?;
@@ -726,6 +738,42 @@ impl ConfigGuardada {
 /// en su fabricante por especificación: se mira su clase, que copia de la física.
 pub(super) fn responde(f: &Funcion) -> bool {
     if f.virtual_de.is_some() { f.leer32(reg::REVISION) != u32::MAX } else { !matches!(f.leer16(reg::FABRICANTE), 0xFFFF | 0x0001) }
+}
+
+/// Antes de un `_RST` de ACPI (ACPI 6.5, 7.3.25): la función PCI que describe
+/// el aparato `ruta`, con su configuración guardada. `None` si no describe
+/// ninguna; `Ocupado` si es de otro proceso.
+pub(super) fn antes_de_reiniciar(ruta: &str, proceso: u64) -> Result<Option<(&'static Funcion, ConfigGuardada)>, Error> {
+    let lista = crate::acpi::aml::aparatos()?;
+    let Some(info) = lista.iter().find(|i| i.ruta() == ruta && i.tiene & comun::aparatos_acpi::tiene::PCI != 0) else {
+        return Ok(None);
+    };
+    let funcion = funciones().find(|f| {
+        let d = &f.direccion;
+        info.funcion_pci
+            == u64::from(d.segmento) << 16 | u64::from(d.bus) << 8 | u64::from(d.dispositivo) << 3 | u64::from(d.funcion)
+    });
+    let Some(f) = funcion else { return Ok(None) };
+    {
+        let mut est = f.estado.lock();
+        if (est.entregado && est.proceso != proceso) || est.reiniciando {
+            return Err(Error::Ocupado);
+        }
+        // Que nadie la tome a medias.
+        est.reiniciando = true;
+    }
+    Ok(Some((f, ConfigGuardada::de(f))))
+}
+
+/// Después del `_RST`: se espera a que responda y se le repone lo guardado.
+pub(super) fn despues_de_reiniciar(f: &'static Funcion, guardada: &ConfigGuardada) -> Result<(), Error> {
+    dormir_ns(ESPERA_REINICIO_NS);
+    let r = esperar_lista(f);
+    if r.is_ok() {
+        guardada.restaurar(f);
+    }
+    f.estado.lock().reiniciando = false;
+    r
 }
 
 /// Espera a que la función vuelva a responder a la configuración.

@@ -4,7 +4,9 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 
+use biblioteca::sinc::Mutex;
 use biblioteca::tiempo::Duracion;
 use biblioteca::{Canal, Error, eprintln};
 use comun::bloques::{AparatoBloques, ErrorBloques};
@@ -16,14 +18,90 @@ use crate::discos::{Bloques, Disco, Discos, Origen, Tramo};
 /// de cada conexión (E-306).
 const ESPERA_S: u64 = 120;
 
+/// Con lo que otro hilo corta lo que se esté leyendo de un disco óptico: con un
+/// disco dañado una lectura puede tardar minutos.
+#[derive(Clone, Default)]
+pub(crate) struct Corte(Arc<Mutex<EstadoCorte>>);
+
+#[derive(Default)]
+struct EstadoCorte {
+    /// Al soltarla, el servicio del disco deja lo que lee y cierra la conexión.
+    vida: Option<Canal>,
+    cortado: bool,
+}
+
+impl Corte {
+    /// Corta lo que se lee y no deja leer más hasta `empezar`.
+    pub(crate) fn cortar(&self) {
+        let mut e = self.0.tomar();
+        e.cortado = true;
+        e.vida = None;
+    }
+
+    pub(crate) fn empezar(&self) {
+        self.0.tomar().cortado = false;
+    }
+
+    pub(crate) fn cortado(&self) -> bool {
+        self.0.tomar().cortado
+    }
+}
+
+fn cortada() -> ErrorBloques {
+    ErrorBloques::Aparato(Error::Cancelado as u64)
+}
+
+/// La conexión por la que se lee un disco óptico, que se puede cortar. Se abre con
+/// la primera lectura y se cambia tras cada fallo: la que falló puede tener algo en
+/// curso, y al soltarla se deja.
+#[derive(Default)]
+struct Cortable {
+    corte: Corte,
+    por: Discos,
+}
+
+impl Cortable {
+    fn preparar(&mut self, discos: &Discos) -> Result<(), ErrorBloques> {
+        {
+            let e = self.corte.0.tomar();
+            if e.cortado {
+                return Err(cortada());
+            }
+            if e.vida.is_some() {
+                return Ok(());
+            }
+        }
+        let otra = discos.internos.as_ref().ok_or(Error::NoEncontrado).and_then(|c| c.conectar_cortable(true));
+        let (mut c, vida) = otra.map_err(|e| ErrorBloques::Aparato(e as u64))?;
+        c.espera = Duracion::desde_s(ESPERA_S);
+        self.por.internos = Some(c);
+        let mut e = self.corte.0.tomar();
+        if e.cortado {
+            return Err(cortada());
+        }
+        e.vida = Some(vida);
+        Ok(())
+    }
+
+    fn soltar(&self) {
+        self.corte.0.tomar().vida = None;
+    }
+}
+
 pub(crate) struct TramoDisco {
+    /// Con un disco óptico, solo para preguntar y abrir otras: nunca espera al
+    /// aparato.
     discos: Discos,
+    /// Solo con un disco óptico.
+    cortable: Option<Cortable>,
     disco: Disco,
     primero: u64,
     cantidad: u64,
     solo_lectura: bool,
     /// Dice si el disco USB se desconectó: su número puede pasar a otro.
     avisos: Option<Suscripcion>,
+    /// Lo mismo de un disco óptico: lo pueden sacar en cualquier momento.
+    cambios: Option<Canal>,
     perdido: bool,
     /// La otra conexión del mismo montaje es la que dice en pantalla que el
     /// disco se desconectó.
@@ -58,8 +136,22 @@ impl TramoDisco {
                 c.espera = espera;
                 discos.internos = Some(c);
             }
+            Origen::Armado(_) => {
+                let mut c = disco::Cliente::nuevo(canal).conectar(solo_lectura).map_err(propia)?;
+                c.espera = espera;
+                discos.armados = Some(c);
+            }
         }
-        let lista = discos.listar();
+        let mut lista = discos.listar();
+        let opticas = discos.opticas().unwrap_or_default();
+        let cambios = match &discos.internos {
+            Some(c) if opticas.iter().any(|d| d.origen == origen) => Some(c.suscribir().map_err(propia)?),
+            _ => None,
+        };
+        let cortable = opticas.iter().any(|d| d.origen == origen).then(Cortable::default);
+        // Lo que se graba en un disco óptico no va por bloques sueltos.
+        let solo_lectura = solo_lectura || cortable.is_some();
+        lista.discos.extend(opticas);
         let d = lista
             .discos
             .into_iter()
@@ -71,7 +163,7 @@ impl TramoDisco {
         if cantidad == 0 || primero.checked_add(cantidad).is_none_or(|fin| fin > d.bloques) {
             return Err(format!("{} bloques desde el {} no caben en el disco {}, que tiene {}", cantidad, primero, origen, d.bloques));
         }
-        Ok(TramoDisco { discos, disco: d, primero, cantidad, solo_lectura, avisos, perdido: false, callado: false })
+        Ok(TramoDisco { discos, cortable, disco: d, primero, cantidad, solo_lectura, avisos, cambios, perdido: false, callado: false })
     }
 
     /// El mismo tramo por otra conexión, para usarlo desde otro hilo.
@@ -83,6 +175,11 @@ impl TramoDisco {
             .map_err(|e| format!("abrir otra conexión para el disco {}: {:?}", origen, e))?;
         let otra = TramoDisco::abrir(canal, origen, self.disco.tamano_bloque, self.primero, self.cantidad, self.solo_lectura)?;
         Ok(TramoDisco { callado: true, ..otra })
+    }
+
+    /// Con qué cortar lo que lee, si es un disco óptico.
+    pub(crate) fn corte(&self) -> Option<Corte> {
+        self.cortable.as_ref().map(|c| c.corte.clone())
     }
 
     /// Lo que dice el origen del montaje.
@@ -113,17 +210,40 @@ impl TramoDisco {
                 }
             }
         }
+        let mut algo = false;
+        while self.cambios.as_ref().is_some_and(|c| c.leer().is_ok()) {
+            algo = true;
+        }
+        if algo && !self.perdido && self.discos.opticas().is_ok_and(|v| !v.contains(&self.disco)) {
+            self.perdido = true;
+            if !self.callado {
+                eprintln!("archivos: sacaron el disco de la unidad {} «{}»", self.disco.origen, self.disco.nombre);
+            }
+        }
         if self.perdido { Err(ErrorBloques::Aparato(Error::NoEncontrado as u64)) } else { Ok(()) }
     }
 
     fn pedir<R>(&mut self, que: &str, f: impl FnOnce(&mut Bloques<'_>) -> Result<R, ErrorBloques>) -> Result<R, ErrorBloques> {
         self.sigue()?;
-        let mut b = self.discos.bloques(&self.disco, self.primero, self.cantidad, self.solo_lectura);
-        let r = f(&mut b);
-        if let (Err(_), Some((_, texto))) = (&r, b.ultimo_error()) {
+        if let Some(c) = &mut self.cortable {
+            c.preparar(&self.discos)?;
+        }
+        let discos = self.cortable.as_ref().map_or(&self.discos, |c| &c.por);
+        let mut b = discos.bloques(&self.disco, self.primero, self.cantidad, self.solo_lectura);
+        let e = match f(&mut b) {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if let Some(c) = &self.cortable {
+            c.soltar();
+            if c.corte.cortado() {
+                return Err(cortada());
+            }
+        }
+        if let Some((_, texto)) = b.ultimo_error() {
             eprintln!("archivos: disco {}: {}: {}", self.disco.origen, que, texto);
         }
-        r
+        Err(e)
     }
 }
 

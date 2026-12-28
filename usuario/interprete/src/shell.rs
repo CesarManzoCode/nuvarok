@@ -274,8 +274,7 @@ impl Shell {
         {
             palabras = &palabras[1..];
             if self.ancla.estado().map_err(|f| format!("super-sudo: {}", f))?.levantadas != proteccion::TODAS {
-                let clave = self.consola.clave("clave del super sudo: ")?;
-                self.ancla.levantar(proteccion::TODAS, 0, &clave.0).map_err(|f| format!("super-sudo: {}", f))?;
+                self.levantar_llave(proteccion::TODAS, 0).map_err(|t| format!("super-sudo: {}", t))?;
                 bajar = true;
                 self.refrescar_llave();
             }
