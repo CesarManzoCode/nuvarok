@@ -29,7 +29,7 @@ use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega};
 use crate::red::Firmware;
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
-use crate::{banda_base, calibracion, descarga, encendido, mac, puerto};
+use crate::{banda_base, calibracion, coexistencia, descarga, encendido, mac, puerto};
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -129,6 +129,7 @@ impl Radio {
         self.cadenas = Cadenas { tx: de(tx), rx: de(rx) };
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
         calibracion::al_encender(r, chip).con("calibrar la radio")?;
+        coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
         let base = self.par.phycap_dir;
         let capacidades = |d: u32| {
             let i = (d as usize).checked_sub(base);

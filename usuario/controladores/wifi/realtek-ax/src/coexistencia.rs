@@ -1,0 +1,98 @@
+//! Convivencia con el Bluetooth del mismo chip: se enciende el árbitro de
+//! hardware (PTA), que da la antena a quien la pide, con las respuestas y las
+//! balizas del wifi por delante. No hay reparto de tiempos según lo que esté
+//! haciendo el Bluetooth.
+
+use controlador::espera;
+use controlador::fallo::{Causa, Fallo};
+use realtek_wifi::Regs;
+
+use crate::banda_base::{TODO_RF, rf_escribir};
+use crate::chip::Chip;
+use crate::transporte::Bus;
+
+/// Escribe en el bloque de LTE, que está detrás de una ventana propia.
+fn escribir_lte(r: &mut Regs<Bus>, dir: u32, valor: u32) -> Result<(), Fallo> {
+    if !espera::hasta(50_000, || r.l8(0xdaf3) & 1 << 5 != 0) {
+        return Err(Fallo::nuevo(Causa::PlazoVencido, "la ventana del árbitro de antena no quedó libre"));
+    }
+    r.e32(0xdaf4, valor);
+    r.e32(0xdaf0, 0xc00f_0000 | dir);
+    Ok(())
+}
+
+fn leer_lte(r: &mut Regs<Bus>, dir: u32) -> Result<u32, Fallo> {
+    if !espera::hasta(50_000, || r.l8(0xdaf3) & 1 << 5 != 0) {
+        return Err(Fallo::nuevo(Causa::PlazoVencido, "la ventana del árbitro de antena no quedó libre"));
+    }
+    r.e32(0xdaf0, 0x800f_0000 | dir);
+    Ok(r.l32(0xdaf8))
+}
+
+/// Qué hace cada cadena mientras la antena es del Bluetooth.
+fn mascara_de_envio(r: &mut Regs<Bus>, chip: Chip, cadena: u8, grupo: u32, valor: u32) -> Result<(), Fallo> {
+    rf_escribir(r, chip, cadena, 0xef, TODO_RF, 0x20000)?;
+    rf_escribir(r, chip, cadena, 0x33, TODO_RF, grupo)?;
+    rf_escribir(r, chip, cadena, 0x3f, TODO_RF, valor)?;
+    rf_escribir(r, chip, cadena, 0xef, TODO_RF, 0)
+}
+
+/// Deja arbitrando las antenas. `rfe` es el tipo de placa: con uno par distinto
+/// de cero el Bluetooth tiene antena propia; con los demás la comparte.
+pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
+    let compartida = rfe == 0 || rfe % 2 == 1;
+    let reciente = chip == Chip::R8852bt;
+
+    // El árbitro, en modo Realtek y con las patillas hacia dentro.
+    r.poner8(0x40, 1 << 5);
+    if !reciente {
+        r.poner8(0xda20, 1 << 1);
+    }
+    r.poner8(0xda35, 1);
+    r.poner8(0xda40, 1 << 2 | 1 << 3);
+    r.poner8(0xda42, 1);
+    if !reciente {
+        r.quitar8(0xcc07, 1 << 1);
+    }
+    let cca = r.l16(0xc340);
+    r.e16(0xc340, (cca | 1 << 5) & !(1 << 9));
+    let lte = leer_lte(r, 0x3c)?;
+    escribir_lte(r, 0x3c, lte & (1 << 8))?;
+    let modo = r.l8(0x40) & !0xc0;
+    r.e8(0x40, modo);
+    r.poner8(0xda4c, 1);
+    let tasa = r.l8(0xda6c) & !0x3f;
+    r.e8(0xda6c, tasa | 5);
+    let sentido = r.l8(0x41);
+    r.e8(0x41, sentido & !(1 << 2) | 1 << 1);
+
+    // Las respuestas de envío y las balizas del wifi van por delante.
+    r.poner32(0xda30, 1 << 3);
+    r.poner32(0xda10, 1 << 8);
+    for cadena in 0..2 {
+        rf_escribir(r, chip, cadena, 0x02, TODO_RF, 0)?;
+    }
+    // Grupos 0 (espectro ensanchado), 2 (envío) y 3 (recepción).
+    if compartida {
+        mascara_de_envio(r, chip, 0, 0, 0x5ff)?;
+        mascara_de_envio(r, chip, 1, 0, 0x5ff)?;
+        mascara_de_envio(r, chip, 0, 2, 0x5ff)?;
+        mascara_de_envio(r, chip, 1, 2, 0x55f)?;
+    } else {
+        mascara_de_envio(r, chip, 0, 0, 0x5df)?;
+        mascara_de_envio(r, chip, 1, 0, 0x5df)?;
+        mascara_de_envio(r, chip, 0, 2, 0x5ff)?;
+        mascara_de_envio(r, chip, 1, 2, 0x5ff)?;
+    }
+    if reciente {
+        mascara_de_envio(r, chip, 0, 3, 0x5df)?;
+        mascara_de_envio(r, chip, 1, 3, 0x5df)?;
+    }
+    r.e32(0xda2c, 0xf0ff_ffff);
+    r.poner32(0xda40, 1 << 16 | 1 << 2);
+
+    // Ninguna concesión forzada: decide el árbitro, gobernado desde el wifi.
+    escribir_lte(r, 0x38, 0)?;
+    r.poner8(0x73, 1 << 2);
+    r.comprobar("encender el árbitro de antena con el Bluetooth")
+}

@@ -15,6 +15,7 @@ mod banda_base;
 mod calibracion;
 mod capacidades;
 mod chip;
+mod coexistencia;
 mod conexion;
 mod descarga;
 mod descriptor;
