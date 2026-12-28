@@ -1,6 +1,6 @@
 //! Cuándo se hace cada calibración. Acá están las cortas del 8852B y el 8852BT:
 //! la constante RC del filtro (RCK), la continua de los convertidores (DACK,
-//! solo 8852B) y la continua de recepción (RXDCK, en cada canal).
+//! la del 8852BT está aparte) y la continua de recepción (RXDCK, en cada canal).
 
 use alloc::format;
 
@@ -11,6 +11,7 @@ use realtek_wifi::Regs;
 use crate::banda_base::{self, TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
 use crate::calibracion_8851b;
 use crate::calibracion_8852a;
+use crate::calibracion_8852bt;
 use crate::chip::Chip;
 use crate::iqk_8852b;
 use crate::ordenes::Ordenes;
@@ -36,6 +37,49 @@ pub(crate) fn esperar_rf(
         }
     });
     falla.map_or(Ok(bien), Err)
+}
+
+/// Lo que se mide de los convertidores de envío de una cadena: por cada
+/// componente (I y Q), dieciséis correcciones de sus bits altos, su sesgo y su
+/// continua.
+pub(crate) struct Medidas {
+    bits: [[u8; 16]; 2],
+    sesgo: [u32; 2],
+    continua: [u8; 2],
+}
+
+/// Lee lo que midió la DACK (8852BT y 8851B), con el banco de la cadena
+/// abierto; `suma` se añade a la continua leída.
+pub(crate) fn leer_medidas(r: &mut Regs<Bus>, cadena: u8, suma: u8) -> Medidas {
+    let base = 0xc000 + u32::from(cadena) * 0x100;
+    let mut bits = [[0u8; 16]; 2];
+    for i in 0..16 {
+        poner_campo(r, base, 0x1e, i as u32);
+        bits[0][i] = campo(r, base + 0x5c, 0xff00_0000) as u8;
+        poner_campo(r, base + 0x20, 0x1e, i as u32);
+        bits[1][i] = campo(r, base + 0x80, 0xff00_0000) as u8;
+    }
+    let sesgo = [campo(r, base + 0x48, 0xffc), campo(r, base + 0x6c, 0xffc)];
+    let continua = [base + 0x60, base + 0x84].map(|d| (campo(r, d, 0xff00_0000) as u8).wrapping_add(suma));
+    Medidas { bits, sesgo, continua }
+}
+
+/// Fija lo medido, para que el convertidor lo use sin volver a calibrarse.
+pub(crate) fn cargar_medidas(r: &mut Regs<Bus>, cadena: u8, m: &Medidas) {
+    for (componente, medidos) in m.bits.iter().enumerate() {
+        let desfase = componente as u32 * 0x14 + u32::from(cadena) * 0x28;
+        for d in [0xc004, 0xc024, 0xc104, 0xc124] {
+            poner(r, d, 1 << 17);
+        }
+        // Los grupos van del más alto al más bajo.
+        for (grupo, cuatro) in medidos.chunks_exact(4).rev().enumerate() {
+            let v = u32::from_le_bytes([cuatro[0], cuatro[1], cuatro[2], cuatro[3]]);
+            banda_base::escribir(r, 0xc200 + desfase + 4 * grupo as u32, v);
+        }
+        let v = m.sesgo[componente] << 22 | u32::from(m.continua[componente]) << 14;
+        banda_base::escribir(r, 0xc210 + desfase, v);
+        poner(r, 0xc210 + desfase, 0x1);
+    }
 }
 
 /// Ajusta la constante RC de cada cadena.
@@ -209,7 +253,7 @@ fn dack(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 }
 
 /// Las que se hacen una vez al encender.
-pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
     if chip == Chip::R8851b {
         calibracion_8851b::aack(r)?;
         rck(r, chip)?;
@@ -220,11 +264,11 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
         return calibracion_8852a::dack(r);
     }
     rck(r, chip)?;
-    // La DACK del 8852BT es otra y no está escrita.
-    if chip == Chip::R8852b {
-        dack(r, chip)?;
+    if chip == Chip::R8852bt {
+        calibracion_8852bt::dack(r, rfe)
+    } else {
+        dack(r, chip)
     }
-    Ok(())
 }
 
 /// Las que se repiten en cada canal: la continua de recepción y, en el 8852B,

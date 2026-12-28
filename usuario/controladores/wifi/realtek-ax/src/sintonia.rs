@@ -155,6 +155,8 @@ impl Ajuste {
 pub struct Sintonizador {
     tramos: [[Ganancias; 2]; 4],
     ajuste: Ajuste,
+    /// El tipo de placa.
+    rfe: u8,
     /// Bases que la banda base trae en sus tablas: ganancia y potencia.
     base_ganancia: i8,
     base_potencia: i8,
@@ -258,7 +260,7 @@ impl Sintonizador {
         let base_ganancia = campo(r, 0x49b0, 0xff) as u8 as i8;
         let base_potencia = campo(r, 0x4a00, 0xff) as u8 as i8;
         r.comprobar("leer las bases de ganancia")?;
-        Ok(Sintonizador { tramos, ajuste, base_ganancia, base_potencia })
+        Ok(Sintonizador { tramos, ajuste, base_ganancia, base_potencia, rfe })
     }
 
     fn ganancias(&self, r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
@@ -448,7 +450,7 @@ impl Sintonizador {
         }
         self.correccion_por_subcanal(r, chip, s);
 
-        anchura(r, chip, s, self.ajuste.adc);
+        anchura(r, chip, s, self.ajuste.adc, self.rfe);
 
         // El CCK solo existe en 2,4 GHz.
         poner_campo(r, 0x0700, 0x20, u32::from(!s.cinco));
@@ -559,7 +561,24 @@ fn convertidores_8851b(r: &mut Regs<Bus>, s: &Sintonia, adc: u8) {
     poner_campo(r, 0x12a0, 0xff80_0000, 0x92);
 }
 
-fn anchura(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, adc: u8) {
+/// Los convertidores de una cadena del 8852BT, según se use todo el ancho de
+/// 80 MHz o menos. `rfe` es el tipo de placa.
+pub(crate) fn convertidores_8852bt(r: &mut Regs<Bus>, cadena: u32, ochenta: bool, rfe: u8) {
+    let base = cadena * 0x100;
+    poner_campo(r, 0xc0d4 + base, 0x780, 0x8);
+    poner_campo(r, 0xc0e8 + base, 0xffff_0000, 0x9);
+    poner_campo(r, 0xc0e4 + base, 0x30, 0x2);
+    poner_campo(r, 0x12a0 + cadena * 0x2000, 0xff80_0000, 0x49);
+    poner_campo(r, 0xc0ec + base, 0x6000, 0);
+    poner_campo(r, 0xc0d4 + base, 0x7800, 0x2);
+    poner_campo(r, 0xc0d4 + base, 0x0c00_0000, if ochenta { 0x2 } else { 0x3 });
+    poner_campo(r, 0xc0d8 + base, 0x1e0, if ochenta { 0x8 } else { 0xf });
+    poner_campo(r, 0xc0c4 + base, 0x003e_0000, 0);
+    poner_campo(r, 0xc0ec + base, 0x00ff_0000, if rfe >= 51 { 0x2 } else { 0x3 });
+    poner_campo(r, 0x0704, 0x300, u32::from(ochenta));
+}
+
+fn anchura(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, adc: u8, rfe: u8) {
     let lugar = u32::from(s.lugar);
     let camino_solo = campo(r, 0x49c4, 0xf);
     poner_campo(r, 0x49c0, 0xc000_0000, u32::from(s.ancho));
@@ -588,19 +607,7 @@ fn anchura(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, adc: u8) {
             poner_campo(r, 0xc0ec + base, 0x6000, 0);
             poner_campo(r, 0xc0e4 + base, 0x30, 2);
         } else {
-            // Los convertidores del 8852BT.
-            poner_campo(r, 0xc0d4 + base, 0x780, 0x8);
-            poner_campo(r, 0xc0e8 + base, 0xffff_0000, 0x9);
-            poner_campo(r, 0xc0e4 + base, 0x30, 0x2);
-            poner_campo(r, 0x12a0 + cadena * 0x2000, 0xff80_0000, 0x49);
-            poner_campo(r, 0xc0ec + base, 0x6000, 0);
-            let ochenta = s.ancho == 2;
-            poner_campo(r, 0xc0d4 + base, 0x7800, 0x2);
-            poner_campo(r, 0xc0d4 + base, 0x0c00_0000, if ochenta { 0x2 } else { 0x3 });
-            poner_campo(r, 0xc0d8 + base, 0x1e0, if ochenta { 0x8 } else { 0xf });
-            poner_campo(r, 0xc0c4 + base, 0x003e_0000, 0);
-            poner_campo(r, 0xc0ec + base, 0x00ff_0000, 0x3);
-            poner_campo(r, 0x0704, 0x300, u32::from(ochenta));
+            convertidores_8852bt(r, cadena, s.ancho == 2, rfe);
         }
     }
     // Con una sola cadena de recepción, la otra se queda sin reloj.

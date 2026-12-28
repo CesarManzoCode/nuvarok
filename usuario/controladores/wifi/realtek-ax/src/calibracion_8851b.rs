@@ -9,7 +9,7 @@ use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
 use crate::banda_base::{TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
-use crate::calibracion::esperar_rf;
+use crate::calibracion::{cargar_medidas, esperar_rf, leer_medidas};
 use crate::chip::Chip;
 use crate::transporte::Bus;
 
@@ -95,40 +95,6 @@ fn continua_de_entrada(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     r.comprobar("cargar la continua de recepción")
 }
 
-/// Lo que se mide de los convertidores de envío: por cada componente (I y Q),
-/// dieciséis correcciones de sus bits altos y su continua.
-fn leer_medidas(r: &mut Regs<Bus>) -> ([[u8; 16]; 2], [u32; 2], [u8; 2]) {
-    let mut bits = [[0u8; 16]; 2];
-    poner(r, 0x12b8, 1 << 30);
-    for i in 0..16 {
-        poner_campo(r, 0xc000, 0x1e, i as u32);
-        bits[0][i] = campo(r, 0xc05c, 0xff00_0000) as u8;
-        poner_campo(r, 0xc020, 0x1e, i as u32);
-        bits[1][i] = campo(r, 0xc080, 0xff00_0000) as u8;
-    }
-    let sesgo = [campo(r, 0xc048, 0xffc), campo(r, 0xc06c, 0xffc)];
-    let continua = [0xc060, 0xc084].map(|d| (campo(r, d, 0xff00_0000) as u8).wrapping_add(24));
-    (bits, sesgo, continua)
-}
-
-/// Fija lo medido, para que el convertidor lo use sin volver a calibrarse.
-fn cargar_medidas(r: &mut Regs<Bus>, (bits, sesgo, continua): ([[u8; 16]; 2], [u32; 2], [u8; 2])) {
-    for (componente, medidos) in bits.iter().enumerate() {
-        let desfase = componente as u32 * 0x14;
-        poner(r, 0xc004, 1 << 17);
-        poner(r, 0xc024, 1 << 17);
-        // Los grupos van del más alto al más bajo.
-        for (grupo, cuatro) in medidos.chunks_exact(4).rev().enumerate() {
-            let v = u32::from_le_bytes([cuatro[0], cuatro[1], cuatro[2], cuatro[3]]);
-            crate::banda_base::escribir(r, 0xc200 + desfase + 4 * grupo as u32, v);
-        }
-        let v = sesgo[componente] << 22 | u32::from(continua[componente]) << 14;
-        crate::banda_base::escribir(r, 0xc210 + desfase, v);
-        poner(r, 0xc210 + desfase, 0x1);
-    }
-    quitar(r, 0x12b8, 1 << 30);
-}
-
 /// Los convertidores de envío.
 fn salida(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     poner(r, 0x12a0, 1 << 15);
@@ -147,8 +113,11 @@ fn salida(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     quitar(r, 0xc004, 0x1);
     quitar(r, 0x12a0, 1 << 15);
     poner_campo(r, 0x12a0, 0x7000, 0x7);
-    let medidas = leer_medidas(r);
-    cargar_medidas(r, medidas);
+    poner(r, 0x12b8, 1 << 30);
+    // La continua se lee desplazada en 24.
+    let medidas = leer_medidas(r, 0, 24);
+    cargar_medidas(r, 0, &medidas);
+    quitar(r, 0x12b8, 1 << 30);
     r.comprobar("cargar la calibración de los convertidores de envío")
 }
 

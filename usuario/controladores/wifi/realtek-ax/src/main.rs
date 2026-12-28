@@ -15,6 +15,7 @@ mod banda_base;
 mod calibracion;
 mod calibracion_8851b;
 mod calibracion_8852a;
+mod calibracion_8852bt;
 mod capacidades;
 mod chip;
 mod coexistencia;

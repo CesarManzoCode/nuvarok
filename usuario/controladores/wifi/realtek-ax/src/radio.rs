@@ -145,7 +145,7 @@ impl Radio {
         let de = |n: u8| if n == 0 { hay } else { n.min(hay) };
         self.cadenas = Cadenas { tx: de(tx), rx: de(rx) };
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
-        calibracion::al_encender(r, chip).con("calibrar la radio")?;
+        calibracion::al_encender(r, chip, self.fabrica.rfe).con("calibrar la radio")?;
         coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
         potencia::iniciar(r, chip)?;
         if chip != Chip::R8852a {
