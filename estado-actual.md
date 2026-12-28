@@ -552,7 +552,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Red por Bluetooth (PAN) ([bluetooth](docs/declaraciones/bluetooth.md))
 - [ ] 36. Video
   - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
-  - [~] AMD GCN: pantalla, dibujo, UVD, VCE y energía; en curso los relojes por SMC de las de 2012 a 2015 ([radeon-gcn](docs/declaraciones/ctl-video-radeon-gcn.md))
+  - [~] AMD GCN: pantalla, dibujo, UVD, VCE y energía, con los relojes por SMC; falta el SMC de Vega M ([radeon-gcn](docs/declaraciones/ctl-video-radeon-gcn.md))
   - [~] AMD Vega: motores, pantalla, dibujo, video y energía ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md), [motores](docs/declaraciones/video-motores.md))
   - [~] AMD RDNA 1 a 4: motores, pantalla, dibujo, video y energía ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md), [motores](docs/declaraciones/video-motores.md))
   - [~] Intel generaciones 4 a 8: pantalla, dibujo, decodificación, codificación H.264 y energía ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
