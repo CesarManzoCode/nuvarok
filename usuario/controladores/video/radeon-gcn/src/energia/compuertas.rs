@@ -1,6 +1,6 @@
 //! El ahorro por compuertas de reloj de los bloques que no dibujan: el
-//! controlador de memoria, la coherencia de memoria del procesador (HDP) y, en
-//! Southern Islands, los motores de copia.
+//! controlador de memoria, la coherencia de memoria del procesador (HDP) y los
+//! motores de copia. Las de UVD y VCE las pone el módulo de video.
 
 use crate::chip::{Chip, Familia};
 use crate::mmio::Mmio;
@@ -18,6 +18,14 @@ const DMA_POWER_CNTL: u32 = 0x342f;
 const DMA_CLK_CTRL: u32 = 0x3430;
 const DMA_SEGUNDO: u32 = 0x0200;
 const DMA_SIN_SUENO: u32 = 1 << 8;
+
+/// Los dos motores de copia desde Sea Islands (SDMA).
+const SDMA0_POWER_CNTL: u32 = 0x3402;
+const SDMA0_CLK_CTRL: u32 = 0x3403;
+const SDMA_SEGUNDO: u32 = 0x0200;
+/// `SOFT_OVERRIDE0` a `7`: con ellos puestos el reloj no se corta.
+const SDMA_SIN_COMPUERTA: u32 = 0xff00_0000;
+const SDMA_SUENO: u32 = 1 << 8;
 
 /// Enciende lo que este chip admite. Se repite tras cada suspensión.
 pub fn encender(chip: Chip, mmio: &Mmio) {
@@ -37,6 +45,11 @@ pub fn encender(chip: Chip, mmio: &Mmio) {
         for motor in [0, DMA_SEGUNDO] {
             mmio.cambiar(DMA_POWER_CNTL + motor, DMA_SIN_SUENO, 0);
             mmio.escribir(DMA_CLK_CTRL + motor, 0x0000_0100);
+        }
+    } else {
+        for motor in [0, SDMA_SEGUNDO] {
+            mmio.cambiar(SDMA0_CLK_CTRL + motor, SDMA_SIN_COMPUERTA, 0);
+            mmio.cambiar(SDMA0_POWER_CNTL + motor, 0, SDMA_SUENO);
         }
     }
 }
