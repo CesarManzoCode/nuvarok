@@ -7,11 +7,12 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use biblioteca::Aparato;
 use controlador::familias::wifi::{
     Acceso, Banda, CanalChip, CapacidadesBanda, Edca, Enviada, ErrorTx, Mac, TASAS_LEGADAS, Tasa, Trama, limite, mhz_de, recibida,
 };
 use controlador::pci::dma::{publicar, recoger};
-use controlador::pci::{Aparato, Dma, Vectores};
+use controlador::pci::{Dma, Vectores};
 use controlador::{Avisos, Con, Fallo};
 use mediatek_wifi::pcie::Pcie;
 use mediatek_wifi::registros::{Bus, esperar, hubo};

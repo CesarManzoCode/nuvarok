@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use controlador::familias::wifi::{
     Banda, CanalChip, CapacidadesBanda, Enviada, ErrorTx, Mac, TASAS_LEGADAS, Tasa, Trama, limite, mhz_de, recibida,
 };
-use controlador::usb::AparatoUsb;
+use controlador::buses::usb::AparatoUsb;
 use controlador::{Avisos, Con, Fallo};
 use mediatek_wifi::bytes;
 use mediatek_wifi::usb::Usb;

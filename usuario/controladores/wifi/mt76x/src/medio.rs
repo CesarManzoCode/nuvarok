@@ -10,9 +10,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::Aparato;
 use controlador::buses::usb::{AparatoUsb, Pedido, tipo};
 use controlador::familias::wifi::{Acceso, ErrorTx};
-use controlador::pci::{Aparato, Dma, Registros, Vectores};
+use controlador::pci::{Dma, Registros, Vectores};
 use controlador::{Avisos, Causa, Con, Fallo};
 use mediatek_wifi::anillos::{Envios, Recepciones};
 use mediatek_wifi::pcie::Pcie;

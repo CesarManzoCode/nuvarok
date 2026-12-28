@@ -4,7 +4,8 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::vec::Vec;
 
-use controlador::pci::{Aparato, Dma, Registros, Vectores};
+use biblioteca::Aparato;
+use controlador::pci::{Dma, Registros, Vectores};
 use controlador::{Avisos, Causa, Con, Fallo};
 use mediatek_wifi::anillos::{Envios, Recepciones};
 use mediatek_wifi::bytes::{Escritor, byte, le32};

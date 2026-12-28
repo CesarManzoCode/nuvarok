@@ -14,11 +14,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::Aparato;
 use controlador::familias::wifi::{
     Acceso, Baliza, Banda, Canal, Contadores, ControladorWifi, Enlace, Enviada, Estacion, Evento, Mac, Modo, Novedades, Region, Tasa, limite,
     recibida,
 };
-use controlador::pci::Aparato;
 use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::bytes::{Escritor, le32};
