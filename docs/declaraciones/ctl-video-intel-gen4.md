@@ -66,7 +66,7 @@ de Intel está en [intel-pantalla](intel-pantalla.md).
   gira).
 - Un motor que deja de avanzar se reinicia y sus trabajos fallan (menos en el i965,
   cuyo reinicio se lleva la pantalla).
-- RC6 y turbo de gen 5 (Ironlake portátil) en adelante; en gen 6 a 8 con caché compartida,
+- Turbo de gen 5 (Ironlake portátil) en adelante y RC6 de gen 6 en adelante; en gen 6 a 8 con caché compartida,
   la tabla de frecuencias del anillo que se da al firmware; perfiles de energía y medidas.
 
 ### Video (`codec/`)
@@ -154,8 +154,8 @@ Cada punto dice con qué contesta el módulo.
 - En Cherryview la frecuencia máxima sale de la mínima de los fusibles de unidades.
 - En Valleyview y Cherryview, sin RC6 si el firmware no reservó dónde guardar el contexto
   (queda dicho en el informe).
-- Ironlake: RC6 y turbo solo en el portátil; su RC6 tiene fama de colgar algunas máquinas
-  (i915 lo trae apagado) y, tras un cuelgue, se queda apagado.
+- Ironlake: turbo solo en el portátil. Su RC6 está escrito y apagado de fábrica
+  (`RC6_DE_FABRICA` en `motor/ilk.rs`), porque cuelga algunas máquinas.
 - En gen 8 no van los arreglos que necesitan un lote por contexto, ni los propios de GT3.
 
 ## Pruebas

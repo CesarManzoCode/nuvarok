@@ -22,10 +22,13 @@ const MI_FLUSH: u32 = 0x04 << 23;
 /// En la GGTT, guardando y restaurando el estado extendido y sin cargar nada.
 const CONTEXTO_NUEVO: u32 = 1 << 8 | 1 << 3 | 1 << 2 | 1;
 
+/// Apagado de fábrica: en algunas máquinas el RC6 de Ironlake cuelga la gráfica.
+const RC6_DE_FABRICA: bool = false;
+
 impl Motores {
     /// Solo el Ironlake portátil.
     pub(super) fn abrir_rc6_ilk(&mut self, regs: &Mmio, bufers: &mut Bufers) -> Result<(), Fallo> {
-        if self.chip.id != 0x0046 {
+        if !RC6_DE_FABRICA || self.chip.id != 0x0046 {
             return Ok(());
         }
         let (_, energia) = bufers.interno(regs, PAGINA)?;
