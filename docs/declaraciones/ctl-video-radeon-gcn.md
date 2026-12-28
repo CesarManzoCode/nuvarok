@@ -131,20 +131,22 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 - **De fábrica** no se cambia ningún voltaje ni se toca el ventilador: relojes y voltajes
   se gobiernan desde que se pide un perfil.
 - **Relojes**: en Carrizo y Stoney reparte su SMU, en Kaveri, Kabini y Mullins su SMC
-  (`energia/dpm_kv.rs`) y en Fiji y Polaris 10, 11 y 12 su SMC con las tablas que se
-  arman en `energia/vi/`; el perfil le pone los niveles. El reparto se enciende al pedir el
-  primer perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
-  En Fiji y Polaris, además, la memoria va a su reloj más alto salvo en ahorro, donde queda en el
-  del arranque. En Southern y Sea Islands con
-  tarjeta, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
-  niveles de PowerPlay; en automático sube al haber trabajo y baja tras unos segundos sin
-  él. El voltaje solo se cambia donde se puede releer (Sea Islands con tarjeta), nunca
-  por encima del máximo de la tabla de la placa, antes que el reloj al subir y después al
-  bajar, y nunca por debajo del de arranque porque la memoria queda como estaba. Cada
-  cambio se relee; si no quedó lo pedido se deshace y no se vuelve a subir.
-- **Topes de la placa** (Fiji y Polaris): los vatios, los amperios y las temperaturas de la
-  tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes son los de su
-  tabla (los identificadores de fuga, los que dé su BIOS), entre 500 y 1300 mV.
+  (`energia/dpm_kv.rs`) y en las tarjetas su SMC con las tablas que se arman aquí: Southern
+  Islands en `energia/si/`, Bonaire y Hawaii en `energia/ci/`, Fiji y Polaris 10, 11 y 12
+  en `energia/vi/`. El perfil le pone los niveles. El reparto se enciende al pedir el primer
+  perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
+  La memoria va a su reloj más alto salvo en ahorro. Sin la tabla de registros de memoria
+  del BIOS, su reloj no se toca y se dice.
+- **Southern y Sea Islands con tarjeta**: ningún nivel pasa de la tabla PowerPlay ni baja
+  del voltaje de arranque (los relojes de video se ponen aparte y están probados a ese
+  voltaje). Si el firmware del SMC no está o el reparto no arranca, el motor va por las
+  órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los niveles de PowerPlay; ahí la
+  memoria no se cambia, el voltaje solo se cambia donde se puede releer (Sea Islands),
+  nunca por encima del máximo de la tabla, antes que el reloj al subir y después al bajar,
+  y cada cambio se relee: si no quedó lo pedido se deshace y no se vuelve a subir.
+- **Topes de la placa** (Fiji, Polaris, Bonaire y Hawaii): los vatios, los amperios y las
+  temperaturas de la tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes
+  son los de su tabla (los identificadores de fuga, los que dé su BIOS).
 - **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
   10 °C (sin tocar el voltaje si no se pidió perfil).
 - **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el chip. Con el perfil de
@@ -195,16 +197,19 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
 - **Energía**:
   - No se arman las tablas del SMC de Topaz, Tonga ni Vega M: quedan a los relojes
-    de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`. En
-    Southern y Sea Islands con tarjeta no hay reparto por el SMC ni cambia el reloj de la
-    memoria.
+    de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`.
+  - Southern Islands: sin contención de potencia, CAC ni DTE (la placa queda protegida por
+    los relojes de su tabla y el freno térmico), sin ULV, sin rampa del SQ, sin recorte de
+    fases del regulador, sin espectro ensanchado ni cambio del enlace por el SMC; el SMC no
+    ve el intervalo vertical de cada pantalla, así que cambiar de perfil puede parpadear.
+  - Bonaire y Hawaii con tarjeta: sin ULV ni cambio del enlace por el SMC.
   - Fiji y Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo ni cambio del
     enlace por el SMC; con varios monitores el cambio del reloj de memoria puede
     parpadear.
   - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
     reparto del puente norte ni sueño profundo.
-  - Fuera de Fiji y Polaris, los topes de potencia y corriente se informan y no se programan; el
-    trait no tiene cómo cambiar topes ni curva.
+  - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
+    no se programan; el trait no tiene cómo cambiar topes ni curva.
   - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
     anchura del enlace PCIe y ASPM.
   - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
