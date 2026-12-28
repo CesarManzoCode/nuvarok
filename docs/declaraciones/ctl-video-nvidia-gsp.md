@@ -101,7 +101,7 @@ Nada se ha compilado ni probado en una gráfica.
   cabeceras de ventilador, temperatura y relojes (`ctrl2080fan.h`, `ctrl2080thermal.h`,
   `ctrl2080clk.h`) no traen ninguna orden y `ctrl2080pmgr.h` solo da la identificación del
   módulo; `PERF_RATED_TDP_SET_CONTROL` no fija vatios ni topes. Sin orden ni estructura
-  publicadas no se escribe nada.
+  publicadas no se escribe nada ([I-133](../investigacion/externa/I-133.md)).
 - Modos que necesiten DSC o HDMI FRL.
 - Frecuencia variable por HDMI o detrás de un concentrador MST; tampoco hay G-SYNC.
 - Sonido por MST o DVI. I²C con un monitor que no esté directo en un DisplayPort.
