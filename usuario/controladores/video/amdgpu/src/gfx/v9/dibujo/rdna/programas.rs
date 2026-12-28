@@ -8,15 +8,17 @@
 //! atributo 0 y coordenadas en el 1. Desde RDNA 3 los atributos van al anillo
 //! de atributos, cuyo descriptor está en 0x10 de la tabla.
 
-use crate::motor::Gen;
+use crate::motor::perfil::Gen;
 
 /// Un programa ensamblado y los registros vectoriales que usa.
+#[derive(Debug)]
 pub struct Ensamblado {
     pub codigo: &'static [u32],
     pub vectoriales: u32,
 }
 
 /// Los programas de una generación.
+#[derive(Debug)]
 pub struct Programas {
     pub vertices: Ensamblado,
     pub color: Ensamblado,
