@@ -122,7 +122,8 @@ pub mod orden {
     pub const UNIDADES: u32 = 23;
     /// `u32` unidad, `u32` entera, `u32` desmontar antes lo que tenga → canal con
     /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
-    /// orden; si no, solo mira y mueve el disco de una óptica.
+    /// orden, y al dejar de estar abierto solo termina lo que tenga a medias; si no,
+    /// solo mira y mueve el disco de una óptica.
     pub const UNIDAD: u32 = 24;
     /// `u32` sí o no, trozo clave (vacío al quitar): que las huellas de ahora de
     /// la persona de esta conexión sirvan para el super sudo. Ponerlo pide la
@@ -153,6 +154,10 @@ pub mod orden {
     pub const RAID_SACAR: u32 = 34;
     /// `u32` nodo, `u32` corregir lo que no coincida (`DISCOS`).
     pub const RAID_COMPROBAR: u32 = 35;
+    /// `capas` terminó: adjunta una conexión con la que lo reemplaza, o nada si no
+    /// se pudo levantar → textos: lo que se perdió con la anterior. Solo por la
+    /// primera conexión.
+    pub const CAPAS: u32 = 36;
 }
 
 /// Cómo va una comprobación de dedo.
@@ -451,6 +456,16 @@ impl Ancla {
     /// `configuracion`, que el ancla se queda (se envía una copia).
     pub fn configuracion(&self, canal: &Canal) -> R<()> {
         self.0.pedir(orden::CONFIGURACION, &Escritor::default(), &[canal]).map(drop)
+    }
+
+    /// Para `sistema`, por la primera conexión: `capas` terminó y `canal` es una
+    /// conexión con la nueva. Devuelve lo que se perdió con la anterior.
+    pub fn capas(&self, canal: Option<&Canal>) -> R<Vec<String>> {
+        let vuelta = match canal {
+            Some(c) => self.0.pedir(orden::CAPAS, &Escritor::default(), &[c])?,
+            None => self.0.orden(orden::CAPAS)?,
+        };
+        Ok(vuelta.lector().textos()?)
     }
 
     pub fn registro(&self) -> R<Vec<String>> {

@@ -69,7 +69,8 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
   llaman las pruebas.
 - Los volúmenes del firmware no se arman solos, y Nuvarok no puede estar instalado en uno:
   su partición se monta antes de lanzar este servicio.
-- Si este servicio cae no se vuelve a lanzar hasta que se levanten todos otra vez.
+- Si este servicio cae, `sistema` lanza otro sin tocar los demás (2026-12-27), pero lo que
+  tenía armado queda suelto y sus montajes se quitan: hay que volver a armarlo.
 
 ## Se toca libremente
 El cliente, los textos del árbol y el ritmo del trabajo a ratos.
