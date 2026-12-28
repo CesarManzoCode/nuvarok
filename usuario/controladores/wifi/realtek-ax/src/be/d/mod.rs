@@ -10,6 +10,7 @@ mod carga;
 pub mod encendido;
 pub mod enlace;
 pub mod mac;
+pub mod phy;
 
 use alloc::format;
 use alloc::string::String;

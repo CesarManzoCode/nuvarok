@@ -26,6 +26,9 @@ pub struct Fabrica {
     /// El mismo ajuste de la segunda cadena (solo los 802.11be; en los demás
     /// va sin escribir).
     pub ganancia_rx_b: [u8; 13],
+    /// En el 8922D, por cadena, el ajuste de la mitad alta de cada tramo; en
+    /// los demás va sin escribir.
+    pub ganancia_rx_segunda: [[u8; 13]; 2],
     /// Por cadena, el ajuste de fábrica del lazo de potencia: 6 grupos de CCK,
     /// 5 de OFDM de 2,4 GHz y 14 de 5 GHz.
     pub tssi: [[u8; 25]; 2],
@@ -166,6 +169,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         arranque_seguro: arranque != [0xff, 0xff],
         ganancia_rx,
         ganancia_rx_b: [0xff; 13],
+        ganancia_rx_segunda: [[0xff; 13]; 2],
         tssi,
         tssi_6,
         termica: [byte(0x2d0), byte(0x2d1)],

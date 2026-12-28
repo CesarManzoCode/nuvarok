@@ -182,6 +182,11 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, 
         arranque_seguro: seguro.get(2..4) != Some(&[0xff, 0xff][..]),
         ganancia_rx: ganancia([0xd5, 0xd4, 0xd6, 0xd7, 0xd8], 0x1a8),
         ganancia_rx_b: ganancia([0xda, 0xd9, 0xdb, 0xdc, 0xdd], 0x1b0),
+        ganancia_rx_segunda: if par.chip == Chip::R8922d {
+            [ganancia([0xf7, 0xf6, 0xf8, 0xf9, 0xfa], 0x212), ganancia([0xfc, 0xfb, 0xfd, 0xfe, 0xff], 0x21a)]
+        } else {
+            [[0xff; 13]; 2]
+        },
         tssi,
         tssi_6,
         termica: [byte(0xd0), byte(0xd1)],
