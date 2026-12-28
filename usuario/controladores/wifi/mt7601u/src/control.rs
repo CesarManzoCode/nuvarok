@@ -311,6 +311,7 @@ impl ControladorWifi for Chip {
             self.sintonizar(&canal, false)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();
         Ok(())

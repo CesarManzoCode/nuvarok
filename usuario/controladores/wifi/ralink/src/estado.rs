@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, Firmware};
 use mediatek_wifi::recorrido::Recorrido;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::escribir_bytes;
 use mediatek_wifi::trama::es_grupo;
@@ -96,6 +97,7 @@ pub struct Ralink {
     toca: Toca,
     /// La radio estaba encendida al suspender.
     pub al_despertar: bool,
+    reloj: Reloj,
 }
 
 impl Ralink {
@@ -132,6 +134,7 @@ impl Ralink {
             proximo_oscilador: 0,
             rearranques: 0,
             al_despertar: false,
+            reloj: Reloj::nuevo(),
         })
     }
 
@@ -413,6 +416,7 @@ impl Ralink {
         let ms = if activa { rec.que.activa_ms.max(20) } else { rec.que.pasiva_ms.max(100) };
         rec.plazo = ahora().saturating_add(i64::from(ms) * 1_000_000);
         self.recorrido = Some(rec);
+        self.programar_reloj();
     }
 
     pub fn terminar_recorrido(&mut self, interfaz: u8, cancelada: bool) {
@@ -505,6 +509,16 @@ impl Ralink {
         let _ = self.avisos.avisar(AVISO_SEGUIR, [0; 4]);
     }
 
+    /// Pide el aviso para lo primero que venza antes de la vigilancia.
+    pub fn programar_reloj(&mut self) {
+        let proximos = [self.recorrido.as_ref().map(|r| r.plazo), self.permanencia.map(|(_, t)| t)];
+        if let Some(t) = proximos.into_iter().flatten().min()
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: la búsqueda va al paso de la vigilancia");
+        }
+    }
+
     pub fn recoger(&mut self, numero: u32) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida || self.perdido.is_some() {
@@ -527,6 +541,7 @@ impl Ralink {
             }
         }
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         n
     }

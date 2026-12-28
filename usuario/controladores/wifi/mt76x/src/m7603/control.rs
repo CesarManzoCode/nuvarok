@@ -469,6 +469,7 @@ impl ControladorWifi for Chip {
             self.sintonizar(&canal)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         // La radio ya está en el canal.
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();

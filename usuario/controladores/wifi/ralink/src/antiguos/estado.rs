@@ -19,6 +19,7 @@ use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo};
 use mediatek_wifi::recorrido::baliza_con_tim;
+use mediatek_wifi::reloj::Reloj;
 use mediatek_wifi::{tasas, trama};
 
 use super::{Circuito, Erp, Filtrado, Salida, Sincronia};
@@ -85,6 +86,7 @@ pub struct Antiguo {
     siesta: Siesta,
     /// Lo que dijo la última baliza del punto, por aplicar.
     toca: Toca,
+    reloj: Reloj,
 }
 
 impl Antiguo {
@@ -95,6 +97,7 @@ impl Antiguo {
         Ok(Antiguo {
             siesta,
             toca: Toca::Nada,
+            reloj: Reloj::nuevo(),
             c,
             avisos,
             diario,
@@ -333,6 +336,15 @@ impl Antiguo {
         (self.ajenas, self.fcs_mal, self.control) = (false, false, false);
     }
 
+    /// Pide el aviso para el fin del canal retenido, si hay uno.
+    fn programar_reloj(&mut self) {
+        if let Some((_, t)) = self.permanencia
+            && !self.reloj.armar(&self.avisos, t)
+        {
+            self.diario.avisar("el temporizador no se pudo armar: los plazos van al paso de la vigilancia");
+        }
+    }
+
     fn recoger(&mut self, numero: u32) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida || self.perdido.is_some() {
@@ -364,6 +376,7 @@ impl Antiguo {
             self.hacer_siesta();
         }
         self.vigilar();
+        self.programar_reloj();
         n.eventos = core::mem::take(&mut self.eventos);
         n
     }
@@ -656,6 +669,7 @@ impl ControladorWifi for Antiguo {
             self.sintonizar(&canal)?;
         }
         self.permanencia = Some((interfaz, ahora().saturating_add(i64::from(ms) * 1_000_000)));
+        self.programar_reloj();
         // La radio ya está en el canal.
         self.eventos.push(Evento::Protegido { interfaz });
         self.avisarse();
