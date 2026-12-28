@@ -154,6 +154,9 @@ fn preparar<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8) -> Resul
         r.quitar32(0x0040, 1 << 19);
         r.quitar32(0x001c, 1 << 6);
     }
+    if chip.es_be() {
+        return crate::be::encendido::reponer(r);
+    }
     let estado = (r.l32(0x03f0) >> 8) & 0x3;
     r.comprobar("preparar el encendido")?;
     if estado == 1 {
@@ -279,7 +282,8 @@ pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8, cali
             ejecutar(r, &[Poner(0x8400, FUNCIONES_DMAC | 0x4000), Poner(0xc000, FUNCIONES_CMAC)], fase)?;
             ejecutar(r, &[Campo(0x02dc, 0x0f00_0000, 0x1)], fase)?;
         }
-        Chip::R8922a | Chip::R8922d => return Err(Fallo::no_soportado("el encendido de los chips 802.11be")),
+        Chip::R8922a => return crate::be::encendido::encender(r, corte),
+        Chip::R8922d => return Err(Fallo::no_soportado("el encendido del 8922D")),
     }
     Ok(())
 }
@@ -369,7 +373,8 @@ pub fn apagar<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8) -> Res
             ejecutar(r, &[Quitar(0x0004, 0x40_0000), Poner(0x0010, 0x400), Campo(0x0200, 0x6_0000, 0x3)], fase)?;
             dormir(r)?;
         }
-        Chip::R8922a | Chip::R8922d => return Err(Fallo::no_soportado("el apagado de los chips 802.11be")),
+        Chip::R8922a => return crate::be::encendido::apagar(r),
+        Chip::R8922d => return Err(Fallo::no_soportado("el apagado del 8922D")),
     }
     Ok(())
 }

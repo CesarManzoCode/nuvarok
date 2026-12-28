@@ -11,6 +11,7 @@ mod adaptador;
 mod anillos;
 mod archivo;
 mod banda_base;
+mod be;
 mod calibracion;
 mod calibracion_8851b;
 mod calibracion_8852a;
