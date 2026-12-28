@@ -122,7 +122,8 @@ pub mod orden {
     pub const UNIDADES: u32 = 23;
     /// `u32` unidad, `u32` entera, `u32` desmontar antes lo que tenga → canal con
     /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
-    /// orden; si no, solo mira y mueve el disco de una óptica.
+    /// orden, y al dejar de estar abierto solo termina lo que tenga a medias; si no,
+    /// solo mira y mueve el disco de una óptica.
     pub const UNIDAD: u32 = 24;
     /// `u32` sí o no, trozo clave (vacío al quitar): que las huellas de ahora de
     /// la persona de esta conexión sirvan para el super sudo. Ponerlo pide la

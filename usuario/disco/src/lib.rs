@@ -65,6 +65,7 @@ extern crate self as disco;
 pub use ::ata;
 pub mod gpt;
 
+mod a_medias;
 mod concesion;
 mod fijacion;
 mod manejador;
@@ -180,6 +181,9 @@ pub mod opciones {
     pub const UNA_UNIDAD: u32 = 1 << 2;
     /// `CONECTAR` con `SOLO_LECTURA`: puede además expulsar, cargar y bloquear.
     pub const MOVER_MEDIO: u32 = 1 << 3;
+    /// `CONECTAR` con ese canal: al cerrarse, lo que la conexión tenga empezado en
+    /// la unidad (grabar, borrar, leer una cinta) termina; nada nuevo empieza.
+    pub const TERMINAR: u32 = 1 << 4;
 }
 
 /// `Peticion::particion` cuando el pedido es sobre el disco entero.
@@ -873,9 +877,10 @@ impl Cliente {
 
     /// Una conexión que solo alcanza la unidad `disco`, para dársela a otro
     /// programa: entera, o solo para mirar y mover el medio. Al cerrarse el canal
-    /// que vuelve segundo, deja de servir.
+    /// que vuelve segundo, deja de servir; la entera, cuando acabe lo que tenga a
+    /// medias.
     pub fn conectar_unidad(&self, disco: u32, entera: bool) -> Result<(Canal, Canal), Error> {
-        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
+        let limites = if entera { opciones::TERMINAR } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
         self.conectar_con(Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() })
     }
 

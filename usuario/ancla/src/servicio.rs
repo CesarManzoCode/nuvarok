@@ -229,6 +229,7 @@ impl Ancla {
         }
         // Al soltar el canal, quien vigila retira lo que dio.
         s.dado.vigias.retain(|(p, _)| abiertas & p == *p);
+        s.dado.unidades.retain(|(p, _)| abiertas & p == *p);
         if abiertas & proteccion::BASE == 0 {
             for (_, p) in core::mem::take(&mut s.dado.procesos) {
                 // `EstadoIncorrecto`: el proceso ya terminó.
@@ -646,8 +647,8 @@ impl Ancla {
                 let (canal, vida) = opticas::entregar(self.discos.internos(), &self.archivos, id, entera, desmontar)?;
                 let sesion = self.sesiones.de(conexion);
                 let dadas = &mut self.sesiones.sesion(sesion).dado.unidades;
-                dadas.retain(|v| v.leer().err() != Some(Error::ParCerrado));
-                dadas.push(vida);
+                dadas.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
+                dadas.push((if entera { proteccion::DISCOS } else { 0 }, vida));
                 if entera {
                     self.anotar(conexion, &format!("tomó la unidad {}", id));
                 }

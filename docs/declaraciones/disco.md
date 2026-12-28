@@ -120,6 +120,11 @@ SCSI o NVMe tal cual), `MEDIO`, `AHORRAR`, `REINICIAR`, `BUSCAR` y `SUSCRIBIR` (
 - **Una sola unidad** (`Cliente::conectar_unidad`): conexión que no ve ni usa las demás,
   entera o solo para mirar y mover el medio. Deja de servir al cerrarse el canal que la
   acompaña. Es lo que [ancla](ancla.md) entrega.
+- **Terminar lo empezado** (`a_medias.rs`, `opciones::TERMINAR`, 2026-12-28, sin compilar ni probar): la
+  entera, retirada, solo sigue con la grabación, el borrado o la lectura que ya tenía empezada. Se
+  sabe por las órdenes SCSI que pasan. Acaba al soltar el medio o tras 60 s sin escribir, sin leer y sin que la
+  unidad se diga ocupada; borrar, dar formato, poner claves o mover elementos ya no se le
+  aceptan. Quien siga escribiendo sin parar en el mismo disco puesto la conserva.
 - **Ópticas, cintas y cambiadores** (`unidades.rs`): `Cliente::optica`, `cinta` y
   `cambiador` dan las piezas [optica](optica.md) y [cinta](cinta.md) sobre órdenes crudas.
   Hasta 32 KiB van en el mensaje; hasta 4 MiB (`MAX_BYTES_CRUDA`), por memoria. Una orden
