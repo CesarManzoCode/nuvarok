@@ -558,7 +558,7 @@ const FILTRO_FCC: [u32; 8] = [0x39a3bc, 0x2aa339, 0x15b202, 0x0550c7, 0xfe0009, 
 const FILTRO: [u32; 8] = [0x3d23ff, 0x29b354, 0x0fc1c8, 0xfdb053, 0xf86f9a, 0xfaef92, 0xfe5fcc, 0xffdff5];
 
 fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia) {
-    canal_del_mac_comun(r, s);
+    canal_del_mac_comun(r, s, 0);
     let sifs = match s.ancho {
         0 => 0x82,
         1 => 0x84,
@@ -603,7 +603,7 @@ fn canal_de_banda_base(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia, 
     r.poner_campo32(0x2_4ee8, 0x1fff, mhz);
     r.poner_campo32(0x2_4ef4, 0xffff, ((1 << 27) + mhz / 2) / mhz);
     r.poner_campo32(0x2_0734, 0x00ff_0000, indice_de_canal(s, s.primario));
-    poner_ganancias(r, &b.ganancias, s);
+    poner_ganancias(r, &b.ganancias, s, 0);
     ganancia_de_fabrica(r, b, f, s);
     if dos {
         let filtro = match (s.central, fcc) {
@@ -617,7 +617,7 @@ fn canal_de_banda_base(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia, 
     }
 
     // El ancho.
-    let (de_20, _) = subcanal(s);
+    let (de_20, ..) = subcanal(s);
     r.poner_campo32(0x2_4ee4, 0x70, u32::from(s.ancho));
     r.poner_campo32(0x2_4ee4, 0x0f, if s.ancho == 0 { 0 } else { de_20 });
     let filtro = u32::from(s.ancho) + 2;

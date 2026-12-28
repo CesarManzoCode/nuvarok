@@ -151,6 +151,27 @@ impl Usb {
         false
     }
 
+    /// Recoge las lecturas ya terminadas sin esperar sus avisos, para quien
+    /// espera una contestación dentro de su propia llamada; cuando esos avisos
+    /// lleguen no encontrarán nada.
+    pub fn recoger_lecturas(&mut self, entregar: &mut dyn FnMut(&[u8])) {
+        let mut i = 0;
+        while let Some(&id) = self.lecturas.get(i) {
+            match self.aparato.recoger(id) {
+                Err(ref f) if f.causa == Causa::Lleno => {
+                    i += 1;
+                    continue;
+                }
+                Ok(t) => entregar(t.datos.get(..t.largo).unwrap_or(&t.datos)),
+                Err(_) => self.errores_rx = self.errores_rx.saturating_add(1),
+            }
+            self.lecturas.remove(i);
+        }
+        if !self.aparato.ausente() && self.alimentar().is_err() {
+            self.errores_rx = self.errores_rx.saturating_add(1);
+        }
+    }
+
     /// Recoge los envíos ya terminados sin esperar sus avisos.
     pub fn recoger_envios(&mut self) {
         let Usb { aparato, envios, errores_tx, .. } = self;

@@ -1,6 +1,10 @@
 //! La interfaz de red: encender y apagar, cambiar de canal, enviar y recibir,
 //! y ser estación o punto de acceso. El encendido y la sintonía son distintos
 //! en los 802.11ax y en los 802.11be.
+//!
+//! Con dos enlaces (8922A) el contexto de canal 1 es el de la segunda banda
+//! base: se guarda hasta que el servicio activa los enlaces y entonces la radio
+//! se reparte, una cadena para cada uno.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -10,18 +14,19 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::wifi::{
-    AccionBa, Ahorro, Ancho, Baliza, Banda, Canal, CanalPermitido, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio,
-    Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Interfaz, Mac, Modo, Novedades, Region, Trama, UsoClave,
-    recibida,
+    AccionBa, Acceso, Ahorro, Ancho, Baliza, Banda, Canal, CanalPermitido, Capacidades, Clave, Contadores, ControladorWifi,
+    Enlace, Envio, Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, Modo, Novedades,
+    Region, Trama, UsoClave, recibida,
 };
 use controlador::familias::{Comun, Reanudacion};
 use realtek_wifi::{Regs, Via};
 
 use crate::anillos::{Entrega, Marca};
-use crate::be::rfk::{Apartados, Calibrador, Lazo};
+use crate::be::rfk::{self, Apartados, Calibrador, Lazo};
 use crate::be::{self, phy};
 use crate::archivo::{Archivo, Imagen};
-use crate::capacidades::{self, Cadenas};
+use crate::averias::{self, Nivel};
+use crate::capacidades::{self, Alcance, Cadenas};
 use crate::chip::{Chip, Parametros};
 use crate::conexion::{Conexion, Medio};
 use crate::potencia::{self, Pedido, Tablas};
@@ -29,8 +34,8 @@ use crate::tssi;
 use crate::efuse::Fabrica;
 use crate::envio;
 use crate::mac::FILTRO_RECEPCION;
-use crate::ordenes::Ordenes;
-use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, paquete_be};
+use crate::ordenes::{Ordenes, confirma_ahorro};
+use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, informe_de_entrega_be, paquetes_be};
 use crate::red::Firmware;
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
@@ -40,6 +45,20 @@ use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac
 fn banda_de(s: &Sintonia) -> u8 {
     if s.seis { 2 } else { u8::from(s.cinco) }
 }
+
+fn ancho_de(ancho: Ancho) -> u8 {
+    match ancho {
+        Ancho::M40 => 1,
+        Ancho::M80 => 2,
+        Ancho::M160 => 3,
+        _ => 0,
+    }
+}
+
+/// El contexto de canal del segundo enlace y cuánto más allá están los
+/// registros de su MAC.
+const CONTEXTO_SEGUNDO: u8 = 1;
+const SEGUNDO_MAC: u32 = 0x4000;
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -82,6 +101,8 @@ pub struct Radio {
     conexion: Conexion,
     /// Las que tiene este ejemplar; dos mientras no se le haya preguntado.
     cadenas: Cadenas,
+    /// Si el firmware dijo que este ejemplar llega a 4096-QAM.
+    qam_4096: bool,
     recorriendo: bool,
     sin_calibrar: bool,
     tablas: Tablas,
@@ -95,6 +116,8 @@ pub struct Radio {
     potencia_del_usuario: Option<i8>,
     contextos: Vec<(u8, Canal)>,
     canal: Canal,
+    /// El de la segunda banda base, mientras está en uso.
+    partido: Option<Canal>,
     filtro: Filtro,
     cuentas: Contadores,
     diario: Vec<String>,
@@ -140,10 +163,12 @@ impl Radio {
             ausente: false,
             conexion: Conexion::default(),
             cadenas: Cadenas { tx: banda_base::cadenas(par.chip), rx: banda_base::cadenas(par.chip) },
+            qam_4096: false,
             recorriendo: false,
             sin_calibrar: false,
             contextos: Vec::new(),
             canal: PRIMERO,
+            partido: None,
             filtro: Filtro::default(),
             cuentas: Contadores::default(),
             diario,
@@ -159,6 +184,38 @@ impl Radio {
             self.diario.remove(0);
         }
         self.diario.push(texto);
+    }
+
+    /// Lo que solo dice el firmware y hay que saber antes de anunciarse: en el
+    /// 8922A, si llega a 4096-QAM. Carga el firmware, pregunta y apaga; si no
+    /// sale, queda dicho y no se anuncia.
+    pub fn preguntar_alcance(&mut self) {
+        if self.par.chip != Chip::R8922a {
+            return;
+        }
+        match self.preguntar_modulacion() {
+            Ok(v) => self.qam_4096 = v,
+            Err(f) => self.anotar(format!("no se anuncia 4096-QAM: {}", f.texto)),
+        }
+    }
+
+    fn preguntar_modulacion(&mut self) -> Result<bool, Fallo> {
+        let (chip, corte, par) = (self.par.chip, self.corte, self.par);
+        let banda_base = self.archivo.banda_base_mcu(corte)?;
+        let r = &mut self.regs;
+        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+        let respuesta = be::descarga::cargar(r, par, corte, &self.imagen, &banda_base)
+            .con("cargar el firmware")
+            .and_then(|()| {
+                be::efuse::activar(r, true);
+                let v = Ordenes::default().llega_a_4096(r, chip);
+                be::efuse::activar(r, false);
+                v
+            });
+        Bus::parar(r, chip);
+        let apagado = encendido::apagar(r, chip, corte);
+        let _ = self.regs.comprobar("apagar tras preguntar");
+        apagado.and(respuesta)
     }
 
     fn levantar(&mut self) -> Result<Encendido, Fallo> {
@@ -181,6 +238,7 @@ impl Radio {
         descarga::cargar(r, self.par, corte, &self.imagen).con("cargar el firmware")?;
         mac::iniciar(r, chip, corte).con("preparar el MAC")?;
         let mut ordenes = Ordenes::default();
+        ordenes.confirma_ahorro = confirma_ahorro(chip, self.imagen.numero);
         ordenes.ajustar_descarga(r, self.par)?;
         let (tx, rx) = ordenes.cadenas(r, chip).con("preguntar las cadenas de radio")?;
         let hay = banda_base::cadenas(chip);
@@ -218,7 +276,7 @@ impl Radio {
         potencia::poner(r, &self.tablas, &s, &pedido)?;
         self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
             .con("calibrar el canal")?;
-        aplicar_filtro(r, false, &self.filtro, None, false)?;
+        aplicar_filtro(r, false, &self.filtro, None, false, 0)?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, canalizador: Canalizador::Ax(sintonizador) })
     }
@@ -246,12 +304,17 @@ impl Radio {
             be::descarga::cargar(r, par, corte, &self.imagen, &banda_base).con("cargar el firmware")?;
             be::mac::preparar(r, corte).con("preparar el MAC")?;
             Firmware { r: &mut *r, par, ordenes: &mut ordenes }.preparar_acuses()?;
-            be::enlace::abrir(r)?;
+            if r.via() == Via::Usb {
+                be::enlace::usb_despues(r)?;
+            } else {
+                be::enlace::abrir(r)?;
+            }
             ordenes.ajustar_descarga(r, par)?;
+            ordenes.confirma_ahorro = confirma_ahorro(chip, self.imagen.numero);
             let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
                 .con("encender la radio")?;
             coexistencia::iniciar_be(r, self.fabrica.rfe, corte)?;
-            phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte).con("sintonizar el canal")?;
+            phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte, None).con("sintonizar el canal")?;
             BandaBase::R8922a(Box::new(ganancias))
         };
         r.bus.escuchar().con("empezar a recibir")?;
@@ -263,14 +326,15 @@ impl Radio {
             chip,
             corte,
         };
-        potencia::poner_be(r, &self.tablas, &s, &pedido)?;
-        aplicar_filtro(r, true, &self.filtro, None, false)?;
+        potencia::poner_be(r, &self.tablas, &s, &pedido, 0)?;
+        aplicar_filtro(r, true, &self.filtro, None, false, 0)?;
         let mut calibrador = Calibrador {
             par,
             ordenes: &mut ordenes,
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte,
+            enlaces: None,
             silicio: self.silicio.map(|s| (s.aid, s.acv)),
         };
         // Una calibración que no acaba no impide usar la radio: queda dicho.
@@ -286,7 +350,10 @@ impl Radio {
 
     /// Las calibraciones del canal puesto en los 802.11be. Al recorrer canales
     /// solo se ajusta el lazo de potencia cuando cambia la banda.
-    fn calibrar_be(&mut self, s: &Sintonia) {
+    fn calibrar_be(&mut self, s: &Sintonia, base: u8) {
+        let enlaces = self
+            .partido
+            .and_then(|c| Some((base, [Sintonia::de(&self.canal).ok()?, Sintonia::de(&c).ok()?])));
         let Some(Encendido { ordenes, canalizador: Canalizador::Be { lazo, banda, .. } }) = &mut self.encendido else {
             return;
         };
@@ -296,11 +363,14 @@ impl Radio {
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte: self.corte,
+            enlaces,
             silicio: self.silicio.map(|s| (s.aid, s.acv)),
         };
         // El 8922D quita sus correcciones en cualquier canal que recorra.
-        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s) || self.par.chip == Chip::R8922d;
-        let hecho = if !self.recorriendo {
+        let cambia = base == 0 && core::mem::replace(banda, banda_de(s)) != banda_de(s);
+        let otra = cambia || self.par.chip == Chip::R8922d;
+        // El segundo enlace no recorre canales.
+        let hecho = if !self.recorriendo || base == 1 {
             calibrador.en_el_canal(&mut self.regs, s, lazo)
         } else if otra {
             calibrador.al_recorrer(&mut self.regs, s, lazo)
@@ -333,6 +403,7 @@ impl Radio {
         self.sin_lugar = 0;
         self.apartados = Apartados::default();
         self.recorriendo = false;
+        self.partido = None;
         self.conexion.olvidar();
         self.regs.bus.abandonar(&mut self.por_contar);
         self.regs.bus.callar();
@@ -343,8 +414,20 @@ impl Radio {
         apagado
     }
 
-    fn sintonizar(&mut self, canal: &Canal) -> Result<(), Fallo> {
+    fn sintonia_de(&self, canal: &Canal) -> Result<Sintonia, Fallo> {
         let s = Sintonia::de(canal)?;
+        if s.ancho > self.par.chip.ancho_maximo() {
+            return Err(Fallo::no_soportado("anchos de más de 80 MHz en este chip"));
+        }
+        Ok(s)
+    }
+
+    fn sintonizar(&mut self, canal: &Canal) -> Result<(), Fallo> {
+        let s = self.sintonia_de(canal)?;
+        let reparto = match self.partido {
+            Some(otro) => Some(phy::Reparto { banda: 0, anchos: [s.ancho, self.sintonia_de(&otro)?.ancho] }),
+            None => None,
+        };
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
@@ -353,7 +436,7 @@ impl Radio {
                 sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
             }
             Canalizador::Be { base: BandaBase::R8922a(ganancias), .. } => {
-                phy::sintonizar(&mut self.regs, ganancias, &self.fabrica, &s, self.corte)?;
+                phy::sintonizar(&mut self.regs, ganancias, &self.fabrica, &s, self.corte, reparto)?;
             }
             Canalizador::Be { base: BandaBase::R8922d(banda), .. } => {
                 let fcc = self.tablas.es_fcc(self.pais);
@@ -366,9 +449,82 @@ impl Radio {
         self.calibrar_canal(&s)
     }
 
+    /// Pone el canal en la segunda banda base, con la radio ya repartida.
+    fn sintonizar_segundo(&mut self, canal: &Canal) -> Result<(), Fallo> {
+        let s = self.sintonia_de(canal)?;
+        let anchos = [self.sintonia_de(&self.canal)?.ancho, s.ancho];
+        let Some(Encendido { canalizador: Canalizador::Be { base: BandaBase::R8922a(ganancias), .. }, .. }) = &self.encendido else {
+            return Err(Fallo::no_soportado("una segunda banda base en este chip"));
+        };
+        let reparto = Some(phy::Reparto { banda: 1, anchos });
+        phy::sintonizar(&mut self.regs, ganancias, &self.fabrica, &s, self.corte, reparto)?;
+        self.partido = Some(*canal);
+        self.poner_potencia()?;
+        self.calibrar_be(&s, 1);
+        Ok(())
+    }
+
+    /// Dos enlaces a la vez: el 8922A por PCIe, con sus dos cadenas y un
+    /// firmware que sabe calibrarlos.
+    fn dos_posibles(&self) -> bool {
+        self.par.chip == Chip::R8922a
+            && self.regs.via() == Via::Pcie
+            && self.cadenas.tx >= 2
+            && self.cadenas.rx >= 2
+            && self.imagen.numero >= rfk::VERSION_MINIMA
+    }
+
+    fn es_segundo(&self, contexto: u8) -> bool {
+        contexto == CONTEXTO_SEGUNDO && self.conexion.interfaz().is_some_and(|i| i.multienlace)
+    }
+
+    /// Reparte la radio entre las dos bandas base y pone en marcha el segundo
+    /// enlace.
+    fn encender_dos(&mut self) -> Result<(), Fallo> {
+        let Some(&(_, canal)) = self.contextos.iter().find(|c| c.0 == CONTEXTO_SEGUNDO) else {
+            return Err(Fallo::nuevo(Causa::Argumento, "el segundo enlace no tiene canal"));
+        };
+        self.partido = Some(canal);
+        let primero = self.canal;
+        self.sintonizar(&primero)?;
+        self.sintonizar_segundo(&canal)?;
+        self.en_red(|c, fw, m| c.encender_segundo(fw, m))?;
+        self.filtro_del_chip()
+    }
+
+    /// Vuelve a un solo enlace: el segundo sale del firmware y la primera banda
+    /// base recupera las dos cadenas.
+    fn un_solo_enlace(&mut self) -> Result<(), Fallo> {
+        if self.encendido.is_none() {
+            return Ok(());
+        }
+        if self.conexion.segundo_activo() {
+            self.en_red(|c, fw, m| c.apagar_segundo(fw, m))?;
+        }
+        if self.partido.take().is_some() {
+            let primero = self.canal;
+            self.sintonizar(&primero)?;
+            self.filtro_del_chip()?;
+        }
+        Ok(())
+    }
+
+    /// Dice al punto que el segundo enlace está despierto: al asociarse empieza
+    /// dormido.
+    fn avisar_despierto(&mut self) {
+        let Some((trama, estacion, enlace, interfaz)) = self.conexion.aviso_del_segundo() else { return };
+        let mut envio = Envio::nuevo(&trama, Formato::Dot11, interfaz);
+        envio.enlace = Some(enlace);
+        envio.estacion = Some(estacion);
+        envio.acceso = Acceso::Voz;
+        if let Err(e) = self.transmitir(&envio) {
+            self.anotar(format!("avisar al punto por el segundo enlace: {}", e.texto()));
+        }
+    }
+
     fn calibrar_canal(&mut self, s: &Sintonia) -> Result<(), Fallo> {
         if self.par.chip.es_be() {
-            self.calibrar_be(s);
+            self.calibrar_be(s, 0);
             return Ok(());
         }
         let Some(e) = &mut self.encendido else {
@@ -404,7 +560,13 @@ impl Radio {
             corte: self.corte,
         };
         if self.par.chip.es_be() {
-            return potencia::poner_be(&mut self.regs, &self.tablas, &s, &pedido);
+            potencia::poner_be(&mut self.regs, &self.tablas, &s, &pedido, 0)?;
+            if let Some(otro) = self.partido {
+                let s = Sintonia::de(&otro)?;
+                let pedido = Pedido { primario_mhz: otro.primario, ..pedido };
+                potencia::poner_be(&mut self.regs, &self.tablas, &s, &pedido, 1)?;
+            }
+            return Ok(());
         }
         potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }
@@ -413,11 +575,8 @@ impl Radio {
         Medio {
             cadenas: self.cadenas,
             banda: self.canal.banda,
-            ancho: match self.canal.ancho {
-                Ancho::M40 => 1,
-                Ancho::M80 => 2,
-                _ => 0,
-            },
+            ancho: ancho_de(self.canal.ancho),
+            segundo: self.partido.map(|c| (c.banda, ancho_de(c.ancho))),
             seguro: self.fabrica.arranque_seguro,
             por_usb: self.regs.via() == Via::Usb,
         }
@@ -474,7 +633,12 @@ impl Radio {
 
     fn filtro_del_chip(&mut self) -> Result<(), Fallo> {
         let modo = self.conexion.interfaz().map(|i| i.modo);
-        aplicar_filtro(&mut self.regs, self.par.chip.es_be(), &self.filtro, modo, self.recorriendo)
+        let be = self.par.chip.es_be();
+        aplicar_filtro(&mut self.regs, be, &self.filtro, modo, self.recorriendo, 0)?;
+        if self.partido.is_some() {
+            aplicar_filtro(&mut self.regs, be, &self.filtro, modo, self.recorriendo, SEGUNDO_MAC)?;
+        }
+        Ok(())
     }
 
     /// Convierte los avisos de entrega en lo que espera el servicio.
@@ -512,6 +676,31 @@ impl Radio {
         self.contar(n);
     }
 
+    /// El chip avisó de un fallo suyo: se hace lo que pide su nivel, y
+    /// arrancar entero queda para cuando no basta.
+    fn atender_averia(&mut self, nivel: Nivel, codigo: u32, n: &mut Novedades) {
+        let chip = self.par.chip;
+        let retrato = averias::retrato(&mut self.regs, chip, codigo);
+        match nivel {
+            Nivel::Leve => self.anotar(format!("el chip corrigió solo un fallo suyo ({retrato})")),
+            Nivel::Suelto => self.anotar(format!("aviso de fallo sin tratamiento ({retrato})")),
+            Nivel::Previo | Nivel::Reiniciar => {
+                self.anotar(format!("fallo del MAC: se reinicia su envío y recepción ({retrato})"));
+                if self.conexion.dormido()
+                    && let Err(f) = self.en_red(|c, fw, _| c.despertar(fw))
+                {
+                    self.anotar(format!("despertar para recuperar: {}", f.texto));
+                }
+                let previo = nivel == Nivel::Previo;
+                match averias::reiniciar(&mut self.regs, chip, previo, &mut self.por_contar) {
+                    Ok(()) => n.hay_lugar |= core::mem::take(&mut self.sin_lugar),
+                    Err(f) => self.rearrancar(format!("no se pudo reiniciar el envío y la recepción: {}", f.texto), n),
+                }
+            }
+            Nivel::Entero => self.rearrancar(format!("el firmware se cayó ({retrato})"), n),
+        }
+    }
+
     /// Reparte lo recibido: lo que llega en `bloques` y lo que se apartó al
     /// esperar una calibración.
     fn repartir(&mut self, bloques: Vec<Vec<u8>>, n: &mut Novedades) {
@@ -533,23 +722,31 @@ impl Radio {
         }
     }
 
-    fn bloque(&mut self, bloque: &[u8], pendientes: &mut Vec<(u8, Trama)>, n: &mut Novedades) {
-        // Los 802.11be traen un paquete por búfer.
+    fn bloque(&mut self, bloque: &[u8], pendientes: &mut Vec<((u8, u8), Trama)>, n: &mut Novedades) {
         let be = self.par.chip.es_be();
-        let unico = if be { paquete_be(bloque) } else { None };
-        let varios = (!be).then(|| Paquetes(bloque));
-        for p in unico.into_iter().chain(varios.into_iter().flatten()) {
+        let de_be = be.then(|| paquetes_be(bloque, self.regs.via() == Via::Usb));
+        let de_ax = (!be).then(|| Paquetes(bloque));
+        for p in de_be.into_iter().flatten().chain(de_ax.into_iter().flatten()) {
             match p.tipo {
                 TRAMA => {
-                    if let Some(mut t) = p.trama(self.canal.primario) {
-                        t.interfaz = self.conexion.interfaz().map(|i| i.id);
-                        pendientes.push((p.ppdu, t));
+                    let mhz = self.partido.filter(|_| p.banda == 1).map_or(self.canal.primario, |c| c.primario);
+                    if let Some(mut t) = p.trama(mhz) {
+                        let interfaz = self.conexion.interfaz();
+                        t.interfaz = interfaz.map(|i| i.id);
+                        if interfaz.is_some_and(|i| i.multienlace) {
+                            t.enlace = self.conexion.enlace_de(p.banda);
+                        }
+                        pendientes.push(((p.banda, p.ppdu), t));
                     }
                 }
                 // El informe llega después de sus tramas y les pone la señal.
                 INFORME => {
                     if let Some((senal, antenas)) = p.senal() {
-                        for (ppdu, mut t) in pendientes.drain(..) {
+                        // Cada banda base numera las suyas.
+                        let (de_esta, quedan): (Vec<_>, Vec<_>) =
+                            pendientes.drain(..).partition(|((banda, _), _)| *banda == p.banda);
+                        *pendientes = quedan;
+                        for ((_, ppdu), mut t) in de_esta {
                             if ppdu == p.ppdu {
                                 t.senal = senal;
                                 t.senal_antena = antenas;
@@ -560,7 +757,8 @@ impl Radio {
                     }
                 }
                 C2H => {
-                    if let Some((numero, acusada)) = informe_de_entrega(p.datos) {
+                    let leer = if self.par.chip == Chip::R8922a { informe_de_entrega_be } else { informe_de_entrega };
+                    if let Some((numero, acusada)) = leer(p.datos) {
                         self.regs.bus.informe_usb(numero, acusada, &mut self.por_contar);
                     }
                 }
@@ -577,6 +775,7 @@ fn aplicar_filtro(
     filtro: &Filtro,
     modo: Option<Modo>,
     recorriendo: bool,
+    mac: u32,
 ) -> Result<(), Fallo> {
     // Coincidencia de la dirección propia, de difusión y de grupo, las dos de
     // la memoria de direcciones y la comprobación de balizas.
@@ -585,7 +784,7 @@ fn aplicar_filtro(
     const GRUPO: u32 = 1 << 3;
     const EN_MEMORIA: u32 = 1 << 4 | 1 << 5;
     const BALIZAS: u32 = 1 << 7;
-    let (registro, mut v) = if be { (0x1_1420, be::mac::FILTRO) } else { (0xce20, FILTRO_RECEPCION) };
+    let (registro, mut v) = if be { (0x1_1420 + mac, be::mac::FILTRO) } else { (0xce20, FILTRO_RECEPCION) };
     if modo == Some(Modo::Monitor) {
         v &= !(PROPIA | DIFUSION | GRUPO | EN_MEMORIA | BALIZAS);
         v |= 1;
@@ -679,7 +878,17 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a | Chip::R8922d), self.par.chip.es_be())
+            ..capacidades::de_radio(
+                self.cadenas,
+                Alcance {
+                    seis: matches!(self.par.chip, Chip::R8852c | Chip::R8922a | Chip::R8922d),
+                    be: self.par.chip.es_be(),
+                    a_160: self.par.chip.ancho_maximo() >= 3,
+                    sin_ng16: matches!((self.par.chip, self.corte), (Chip::R8852a, 1) | (Chip::R8852b, 0)),
+                    qam_4096: self.qam_4096,
+                    dos_enlaces: self.dos_posibles(),
+                },
+            )
         }
     }
 
@@ -733,6 +942,12 @@ impl ControladorWifi for Radio {
             self.contar(&mut n);
             return n;
         }
+        if let Some((nivel, codigo)) = averias::aviso(&mut self.regs, self.par.chip) {
+            self.atender_averia(nivel, codigo, &mut n);
+            if self.encendido.is_none() {
+                return n;
+            }
+        }
         let atascado = self.regs.bus.envejecer(&mut self.por_contar);
         self.repartir(Vec::new(), &mut n);
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
@@ -755,12 +970,7 @@ impl ControladorWifi for Radio {
         {
             self.anotar(f.texto);
         }
-        // El firmware avisa de que se cayó dejando el motivo en un registro.
-        let caido = self.regs.l32(0x0164);
-        if caido != 0 && caido != u32::MAX {
-            let motivo = format!("el firmware se cayó (motivo {:#010x})", self.regs.l32(0x016c));
-            self.rearrancar(motivo, &mut n);
-        } else if atascado {
+        if atascado {
             self.rearrancar("una cola de envío se atascó".to_string(), &mut n);
         }
         n
@@ -776,7 +986,8 @@ impl ControladorWifi for Radio {
         if self.encendido.is_none() {
             return Err(ErrorTx::Desconocida);
         }
-        if envio.fuera_de_canal.is_some_and(|f| f != self.canal.primario) {
+        let segundo = self.partido.filter(|_| envio.enlace.is_some() && envio.enlace == self.conexion.enlace_de(1));
+        if envio.fuera_de_canal.is_some_and(|f| f != segundo.map_or(self.canal.primario, |c| c.primario)) {
             return Err(ErrorTx::NoSoportado);
         }
         let medio = self.medio();
@@ -830,6 +1041,9 @@ impl ControladorWifi for Radio {
             return Ok(());
         }
         self.en_red(|c, fw, m| c.quitar_interfaz(fw, m, id))?;
+        if self.partido.is_some() {
+            self.un_solo_enlace()?;
+        }
         self.filtro_del_chip()
     }
 
@@ -838,11 +1052,38 @@ impl ControladorWifi for Radio {
     }
 
     fn estacion(&mut self, estacion: &Estacion, estado: EstadoEstacion) -> Result<(), Fallo> {
-        self.en_red(|c, fw, m| c.estacion(fw, m, estacion, estado))
+        self.en_red(|c, fw, m| c.estacion(fw, m, estacion, estado))?;
+        if self.partido.is_some() && !self.conexion.segundo_activo() {
+            self.un_solo_enlace()?;
+        }
+        Ok(())
     }
 
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {
-        self.en_red(|c, fw, m| c.quitar_estacion(fw, m, id))
+        self.en_red(|c, fw, m| c.quitar_estacion(fw, m, id))?;
+        if self.partido.is_some() && !self.conexion.segundo_activo() {
+            self.un_solo_enlace()?;
+        }
+        Ok(())
+    }
+
+    /// Si el segundo no se puede poner en marcha queda dicho y se sigue con
+    /// uno: el punto lo da por dormido mientras no se le hable por él.
+    fn activar_enlaces(&mut self, interfaz: u8, enlaces: u16) -> Result<(), Fallo> {
+        if !self.en_red(|c, _, _| c.quiere_segundo(interfaz, enlaces))? {
+            return self.un_solo_enlace();
+        }
+        if self.partido.is_some() {
+            return Ok(());
+        }
+        match self.encender_dos() {
+            Ok(()) => self.avisar_despierto(),
+            Err(f) => {
+                self.anotar(format!("no se usa el segundo enlace: {}", f.texto));
+                self.un_solo_enlace()?;
+            }
+        }
+        Ok(())
     }
 
     fn poner_clave(&mut self, clave: &Clave) -> Result<UsoClave, Fallo> {
@@ -900,7 +1141,13 @@ impl ControladorWifi for Radio {
     }
 
     fn poner_contexto(&mut self, id: u8, canal: &Canal) -> Result<(), Fallo> {
-        self.sintonizar(canal)?;
+        if !self.es_segundo(id) {
+            self.sintonizar(canal)?;
+        } else if self.partido.is_some() {
+            self.sintonizar_segundo(canal)?;
+        } else {
+            self.sintonia_de(canal)?;
+        }
         match self.contextos.iter_mut().find(|c| c.0 == id) {
             Some(c) => c.1 = *canal,
             None => self.contextos.push((id, *canal)),
@@ -910,18 +1157,26 @@ impl ControladorWifi for Radio {
 
     fn quitar_contexto(&mut self, id: u8) -> Result<(), Fallo> {
         self.contextos.retain(|c| c.0 != id);
-        match self.contextos.last() {
+        if self.es_segundo(id) {
+            return Ok(());
+        }
+        match self.contextos.iter().rev().find(|c| !self.es_segundo(c.0)) {
             Some(&(_, canal)) if canal != self.canal => self.sintonizar(&canal),
             _ => Ok(()),
         }
     }
 
-    fn ligar_contexto(&mut self, _interfaz: u8, _enlace: u8, contexto: Option<u8>) -> Result<(), Fallo> {
-        let Some(id) = contexto else { return Ok(()) };
+    fn ligar_contexto(&mut self, _interfaz: u8, enlace: u8, contexto: Option<u8>) -> Result<(), Fallo> {
+        let Some(id) = contexto else {
+            self.conexion.ligar(enlace, None);
+            return Ok(());
+        };
         let Some(&(_, canal)) = self.contextos.iter().find(|c| c.0 == id) else {
             return Err(Fallo::nuevo(Causa::Argumento, "ese contexto de canal no está puesto"));
         };
-        if canal == self.canal { Ok(()) } else { self.sintonizar(&canal) }
+        let segundo = self.es_segundo(id);
+        self.conexion.ligar(enlace, Some(u8::from(segundo)));
+        if segundo || canal == self.canal { Ok(()) } else { self.sintonizar(&canal) }
     }
 
     fn filtrar(&mut self, filtro: &Filtro) -> Result<(), Fallo> {

@@ -112,6 +112,27 @@ fn mapa(chip: Chip) -> Mapa {
 
 const CANAL_ORDENES: u32 = 1 << 18;
 
+/// Pone a cero en el chip los índices de todos los anillos.
+fn limpiar_indices(r: &mut Regs<Bus>, chip: Chip) {
+    let mut indices = 0x0000_070f;
+    if matches!(chip, Chip::R8852a | Chip::R8852c) {
+        indices |= 0x0000_00f0;
+        r.poner32(if chip == Chip::R8852c { 0x11c4 } else { 0x1314 }, 0x3);
+    }
+    r.poner32(0x1014, indices);
+    r.poner32(if chip == Chip::R8852c { 0x1200 } else { 0x1018 }, 0x3);
+}
+
+/// El registro y los bits que paran los puntos USB de envío y recepción.
+fn reinicio_usb(chip: Chip) -> Result<(u32, u32), Fallo> {
+    match chip {
+        Chip::R8852a | Chip::R8852b | Chip::R8851b => Ok((0x1174, 1 << 9 | 1 << 8)),
+        Chip::R8852c => Ok((0x5174, 1 << 9 | 1 << 8)),
+        Chip::R8922a => Ok((0x41bc, 1 << 1 | 1 << 0)),
+        _ => Err(Fallo::no_soportado("reiniciar los puntos USB de este chip")),
+    }
+}
+
 /// Máscaras y estados de interrupción.
 const HIMR0: u32 = 0x01a0;
 const HISR0: u32 = 0x01a4;
@@ -334,19 +355,12 @@ impl Pcie {
             Bus::Usb(_) => return Ok(()),
         };
         let (dir_total, total) = parada_total(chip);
-        let limpiar_rx = if chip == Chip::R8852c { 0x1200 } else { 0x1018 };
         enlace::pcie_antes(r, chip, corte)?;
         r.poner32(0x1010, 1 << 19);
         r.poner32(dir_total, total);
         r.quitar32(0x1000, m_hci | m_rx);
         r.esperar32("parar el acceso a memoria", 100, 0x101c, m_canales, 0)?;
-        let mut indices = 0x0000_070f;
-        if matches!(chip, Chip::R8852a | Chip::R8852c) {
-            indices |= 0x0000_00f0;
-            r.poner32(if chip == Chip::R8852c { 0x11c4 } else { 0x1314 }, 0x3);
-        }
-        r.poner32(0x1014, indices);
-        r.poner32(limpiar_rx, 0x3);
+        limpiar_indices(r, chip);
         r.quitar32(0x1000, m_modo);
         enlace::pcie_modo(r, chip, corte);
         r.comprobar("preparar el enlace PCIe")?;
@@ -542,10 +556,13 @@ impl UsbAx {
     /// Una trama con su descriptor delante, por el punto de salida de su canal.
     fn enviar(&mut self, chip: Chip, d: &Descriptor, trama: &[u8], para: Marca) -> Result<(), Fallo> {
         let dos = matches!(chip, Chip::R8852a | Chip::R8852c);
-        // Gestión, alta, órdenes (tercero) y las cuatro de acceso.
+        // Gestión, alta, órdenes (tercero) y las cuatro de acceso. En los
+        // 802.11be, gestión y alta de cada banda por un solo punto: la primera
+        // y la segunda.
         let n = match d.canal {
             8 => 0,
-            9 if dos => 0,
+            10 if chip.es_be() => 1,
+            9 if dos || chip.es_be() => 0,
             9 => 1,
             c => 3 + usize::from(c),
         };
@@ -578,6 +595,8 @@ impl Bus {
     pub fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         match r.via() {
             Via::Pcie => Pcie::preparar(r, chip, corte),
+            // En los 802.11be no hay nada propio del enlace USB que preparar.
+            _ if chip.es_be() => Ok(()),
             _ => {
                 let v1 = chip == Chip::R8852c;
                 r.poner32(if v1 { 0x5078 } else { 0x1078 }, 1 << 4);
@@ -718,18 +737,21 @@ impl Bus {
         }
     }
 
-    /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
-    /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
-    /// con lugar.
     /// Recoge a mano lo que haya llegado, para las órdenes cuya contestación
-    /// se espera antes de seguir (solo PCIe, que es por donde van los BE).
+    /// se espera antes de seguir.
     pub fn recibir(&mut self, bloques: &mut Vec<Vec<u8>>, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
         match self {
             Bus::Pcie(p) => p.recoger(bloques, entregas),
-            Bus::Usb(_) => Err(Fallo::no_soportado("esperar una contestación del firmware por USB")),
+            Bus::Usb(u) => {
+                u.usb.recoger_lecturas(&mut |b| bloques.push(b.to_vec()));
+                Ok(())
+            }
         }
     }
 
+    /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
+    /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
+    /// con lugar.
     pub fn atender(
         &mut self,
         numero: u32,
@@ -768,6 +790,73 @@ impl Bus {
             Bus::Pcie(p) => p.mmio.leer(0x00f0, 4).map_or(true, |v| v == u32::MAX),
             Bus::Usb(u) => u.usb.aparato.ausente(),
         }
+    }
+
+    /// Para el envío y la recepción para que el chip reinicie su MAC, y da
+    /// por perdido lo que estaba en vuelo.
+    pub fn detener_para_reinicio(r: &mut Regs<Bus>, chip: Chip, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
+        if r.via() == Via::Usb {
+            let (registro, bits) = reinicio_usb(chip)?;
+            r.poner32(registro, bits);
+            espera::pausa_ms(30);
+        } else if chip.es_be() {
+            be::enlace::detener(r)?;
+        } else if chip != Chip::R8852c {
+            // El 8852C no pide parar su acceso a memoria: solo rehacer los
+            // anillos.
+            let (m_hci, m_rx) = match &*r.bus {
+                Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci),
+                Bus::Usb(_) => return Ok(()),
+            };
+            let (dir_total, total) = parada_total(chip);
+            r.poner32(dir_total, total);
+            r.quitar32(0x1000, m_hci | m_rx);
+            const OCUPADO: u32 = 7 << 20;
+            if r.esperar32("parar el acceso a memoria", 1_000, 0x101c, OCUPADO, 0).is_err() {
+                r.quitar32(0x8380, 0x3);
+                r.poner32(0x8380, 0x3);
+                r.esperar32("parar el acceso a memoria", 1_000, 0x101c, OCUPADO, 0)?;
+            }
+        }
+        r.bus.abandonar(entregas);
+        r.comprobar("parar el envío para reiniciar el MAC")
+    }
+
+    /// Con el MAC ya reiniciado, rehace los anillos y vuelve a abrir.
+    pub fn reanudar_tras_reinicio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+        if r.via() == Via::Usb {
+            let (registro, bits) = reinicio_usb(chip)?;
+            r.quitar32(registro, bits);
+        } else if chip.es_be() {
+            let d = chip == Chip::R8922d;
+            be::enlace::limpiar(r, if d { be::d::enlace::CANALES } else { 0x7fff })?;
+            let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
+            p.montar()?;
+            if d {
+                be::d::enlace::reanudar(r);
+            } else {
+                be::enlace::reanudar(r);
+            }
+        } else if chip == Chip::R8852c {
+            let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
+            p.montar()?;
+        } else {
+            let (m_hci, m_rx) = match &*r.bus {
+                Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci),
+                Bus::Usb(_) => return Ok(()),
+            };
+            let (dir_total, total) = parada_total(chip);
+            r.quitar32(0x8380, 0x3);
+            r.poner32(0x8380, 0x3);
+            limpiar_indices(r, chip);
+            r.poner32(0x1000, 1 << 3);
+            r.esperar32("limpiar la memoria de descriptores", 100, 0x1000, 1 << 3, 0)?;
+            let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
+            p.montar()?;
+            r.quitar32(dir_total, total);
+            r.poner32(0x1000, m_hci | m_rx);
+        }
+        r.comprobar("reabrir el envío tras reiniciar el MAC")
     }
 
     pub fn parar(r: &mut Regs<Bus>, chip: Chip) {

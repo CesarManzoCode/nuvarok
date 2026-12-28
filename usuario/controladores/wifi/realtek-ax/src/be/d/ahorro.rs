@@ -2,7 +2,6 @@
 //! ganancias de recepción para oír él solo las balizas; al despertar hay que
 //! comprobar que salió y reponer lo que no conserva.
 
-use alloc::format;
 use alloc::vec::Vec;
 
 use controlador::espera;
@@ -161,13 +160,7 @@ pub fn despertar(
     s: &Sintonia,
     macid: u8,
 ) -> Result<(), Fallo> {
-    let vuelta = ordenes.contestacion(r, par.chip, 0xd).con("confirmar la salida del ahorro")?;
-    if (vuelta[0] >> 16) != u32::from(macid) || vuelta[1] & 0xff != 0 {
-        return Err(Fallo::protocolo(format!(
-            "el firmware no salió del ahorro: contestó {:#010x} {:#010x}",
-            vuelta[0], vuelta[1],
-        )));
-    }
+    ordenes.confirmar_despertar(r, par.chip, macid)?;
     // Cuatro bits por MACID dicen si sigue dormido.
     let dormido = 0xeu32.checked_shl(4 * u32::from(macid)).unwrap_or(0);
     if !espera::hasta(50_000, || r.l32(0x1_0e0c) & dormido == 0) {

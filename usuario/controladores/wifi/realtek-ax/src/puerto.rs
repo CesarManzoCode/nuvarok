@@ -1,4 +1,5 @@
-//! El puerto del MAC que lleva la red propia (siempre el 0): su modo, los
+//! El puerto del MAC que lleva la red propia (siempre el 0, en el MAC de su
+//! banda): su modo, los
 //! tiempos alrededor de cada baliza, el reloj (TSF), y las tablas de envío que
 //! se ponen a cero al crear un MACID.
 
@@ -44,6 +45,8 @@ const SEPARAR: u32 = 1 << 16;
 pub struct Puerto {
     /// Los 802.11be llevan los registros del puerto en otro sitio.
     pub be: bool,
+    /// El MAC: 1 solo para el segundo enlace.
+    pub mac: u8,
     /// `red::RED_*`.
     pub red: u32,
     /// En unidades de 1024 µs.
@@ -52,12 +55,16 @@ pub struct Puerto {
     pub color: u8,
 }
 
+/// Cuánto más allá están los registros del segundo MAC.
+const SEGUNDO_MAC: u32 = 0x4000;
+
 /// Dónde está en los 802.11be el registro que en los 802.11ax está en `ax`.
-fn donde(be: bool, ax: u32) -> u32 {
+fn donde(p: (bool, u8), ax: u32) -> u32 {
+    let (be, mac) = p;
     if !be {
         return ax;
     }
-    ax + match ax {
+    ax + SEGUNDO_MAC * u32::from(mac) + match ax {
         TIRAR_GRUPO | COLOR => 0x4200,
         SELLO_TSF => 0x4400,
         AID_BALIZAS => 0x4600,
@@ -71,7 +78,7 @@ fn campo16(r: &mut Regs<Bus>, d: u32, mascara: u16, valor: u16) {
 }
 
 /// Deja de emitir la baliza y vacía su cola.
-fn tirar_balizas(r: &mut Regs<Bus>, be: bool) {
+fn tirar_balizas(r: &mut Regs<Bus>, be: (bool, u8)) {
     r.poner32(donde(be, TIRAR_BALIZA), 1);
     r.poner_campo32(donde(be, PROHIBIR_TBTT), 0x0000_00ff, 1);
     r.poner_campo32(donde(be, AREA_BALIZA), 0x0fff_0000, 0);
@@ -87,7 +94,7 @@ fn tirar_balizas(r: &mut Regs<Bus>, be: bool) {
 }
 
 fn parar(r: &mut Regs<Bus>, anterior: Puerto) {
-    let be = anterior.be;
+    let be = (anterior.be, anterior.mac);
     if r.l32(donde(be, CONFIGURACION)) & EN_MARCHA == 0 {
         return;
     }
@@ -104,7 +111,7 @@ fn parar(r: &mut Regs<Bus>, anterior: Puerto) {
 /// Deja el puerto parado.
 pub fn apagar(r: &mut Regs<Bus>, anterior: Puerto) -> Result<(), Fallo> {
     parar(r, anterior);
-    let be = anterior.be;
+    let be = (anterior.be, anterior.mac);
     r.quitar32(donde(be, CONFIGURACION), PROHIBE_EN_TBTT | SEPARAR | SOLO_SU_BSSID | SIGUE_TSF | EMITE_BALIZA | MODO);
     r.comprobar("apagar el puerto")
 }
@@ -112,7 +119,7 @@ pub fn apagar(r: &mut Regs<Bus>, anterior: Puerto) -> Result<(), Fallo> {
 /// Pone el puerto según lo que es ahora la interfaz. `anterior`: lo que era.
 pub fn actualizar(r: &mut Regs<Bus>, anterior: Puerto, p: Puerto) -> Result<(), Fallo> {
     parar(r, anterior);
-    let be = p.be;
+    let be = (p.be, p.mac);
     let poner = |r: &mut Regs<Bus>, bits: u32, si: bool| {
         if si { r.poner32(donde(be, CONFIGURACION), bits) } else { r.quitar32(donde(be, CONFIGURACION), bits) }
     };
@@ -150,6 +157,7 @@ pub fn actualizar(r: &mut Regs<Bus>, anterior: Puerto, p: Puerto) -> Result<(), 
 
 /// El reloj del punto, en µs.
 pub fn tsf(r: &mut Regs<Bus>, be: bool) -> Option<u64> {
+    let be = (be, 0);
     let mut alta = r.l32(donde(be, TSF_ALTA));
     let mut baja = r.l32(donde(be, TSF_BAJA));
     // Si la baja dio la vuelta entre las dos lecturas, se repite.
@@ -183,21 +191,23 @@ pub fn limpiar_tablas(r: &mut Regs<Bus>, macid: u8) -> Result<(), Fallo> {
 
 /// En los 802.11be: si la red es HE y no EHT, se apagan las respuestas EHT a
 /// las tramas de disparo.
-pub fn disparo_eht(r: &mut Regs<Bus>, solo_he: bool) -> Result<(), Fallo> {
-    r.poner_campo32(0x1_1040, 1 << 24, u32::from(solo_he));
+pub fn disparo_eht(r: &mut Regs<Bus>, solo_he: bool, mac: u8) -> Result<(), Fallo> {
+    r.poner_campo32(0x1_1040 + SEGUNDO_MAC * u32::from(mac), 1 << 24, u32::from(solo_he));
     r.comprobar("ajustar las respuestas a las tramas de disparo")
 }
 
 /// El color de la red y el AID propio, que la banda base mira en HE.
-pub fn color_bss(r: &mut Regs<Bus>, be: bool, color: u8, aid: u16) -> Result<(), Fallo> {
+pub fn color_bss(r: &mut Regs<Bus>, be: bool, color: u8, aid: u16, banda: u8) -> Result<(), Fallo> {
     // Registro de la banda base: válido, color y AID. En los 802.11be la marca
     // de válido va en otro registro.
     const MAPA: u32 = 0x1_43b0;
     const MAPA_BE: u32 = 0x2_4eb0;
     if be {
-        r.poner32(0x2_4ebc, 1 << 2);
-        r.poner_campo32(MAPA_BE, 0x3f << 22, u32::from(color));
-        r.poner_campo32(MAPA_BE, 0x7ff << 11, u32::from(aid));
+        // La segunda banda base tiene esta página 0x1000 más allá.
+        let paso = 0x1000 * u32::from(banda);
+        r.poner32(0x2_4ebc + paso, 1 << 2);
+        r.poner_campo32(MAPA_BE + paso, 0x3f << 22, u32::from(color));
+        r.poner_campo32(MAPA_BE + paso, 0x7ff << 11, u32::from(aid));
         return r.comprobar("poner el color de la red");
     }
     r.poner_campo32(MAPA, 1 << 28, 1);

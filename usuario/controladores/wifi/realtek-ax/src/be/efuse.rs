@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
-use realtek_wifi::Regs;
+use realtek_wifi::{Regs, Via};
 
 use crate::chip::{Chip, Parametros};
 use crate::efuse::Fabrica;
@@ -22,6 +22,8 @@ const BLOQUE_RADIO: (u32, usize) = (1, 0x240);
 /// La MAC por PCIe del 8922A no está en la memoria lógica: el chip la deja en
 /// registros. El 8922D la trae en el bloque lógico del bus.
 const MAC_PCIE: u32 = 0x3104;
+/// Por USB la del 8922A está en otros.
+const MAC_USB: u32 = 0x4078;
 /// Página de ese bloque, sus bytes y dónde va en él la MAC.
 const BLOQUE_BUS_8922D: (u32, usize) = (2, 0x4800);
 const MAC_8922D: usize = 0x4104;
@@ -29,7 +31,7 @@ const ARRANQUE_SEGURO: u32 = 0x1580;
 const CORTE: u32 = 0x17c8;
 
 /// Activa o deja en reposo la memoria.
-fn activar(r: &mut Regs<Bus>, si: bool) {
+pub fn activar(r: &mut Regs<Bus>, si: bool) {
     if si {
         r.quitar32(0x0068, 1 << 16);
         // Si el estado no llega a cambiar, las lecturas lo dirán.
@@ -139,8 +141,9 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, 
             mac.copy_from_slice(v);
         }
     } else {
+        let donde = if r.via() == Via::Usb { MAC_USB } else { MAC_PCIE };
         for (k, par_de_bytes) in mac.chunks_mut(2).enumerate() {
-            let v = r.l16(MAC_PCIE + 2 * k as u32).to_le_bytes();
+            let v = r.l16(donde + 2 * k as u32).to_le_bytes();
             par_de_bytes.copy_from_slice(&v);
         }
         r.comprobar("leer la dirección MAC")?;

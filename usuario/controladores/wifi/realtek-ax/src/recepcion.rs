@@ -19,6 +19,8 @@ pub struct Paquete<'a> {
     pub ppdu: u8,
     /// Al principio de los datos van los del MAC.
     pub datos_mac: bool,
+    /// La banda base (0 o 1) que la recibió.
+    pub banda: u8,
     /// Los 802.11be codifican de otra forma la tasa y la cabecera del informe.
     be: bool,
     tasa: u16,
@@ -42,6 +44,20 @@ pub fn informe_de_entrega(c2h: &[u8]) -> Option<(u8, bool)> {
     }
     let w2 = palabra(c2h, 8);
     Some((((w2 >> 8) & 0x0f) as u8, (w2 >> 6) & 0x3 == 0))
+}
+
+/// Lo mismo en el 8922A, cuyo informe es más largo: el número y el resultado
+/// van en la duodécima palabra.
+pub fn informe_de_entrega_be(c2h: &[u8]) -> Option<(u8, bool)> {
+    if c2h.len() < 52 {
+        return None;
+    }
+    let w0 = palabra(c2h, 0);
+    if w0 & 0x3 != 1 || (w0 >> 2) & 0x3f != 0x9 || (w0 >> 8) & 0xff != 1 {
+        return None;
+    }
+    let w12 = palabra(c2h, 48);
+    Some((((w12 >> 12) & 0x0f) as u8, (w12 >> 8) & 0x3 == 0))
 }
 
 /// Lo que sigue al descriptor del primer paquete de un bloque: en los informes
@@ -95,6 +111,7 @@ pub fn paquete_be(b: &[u8]) -> Option<Paquete<'_>> {
         datos,
         ppdu: ((w4 >> 8) & 0x7) as u8,
         datos_mac: tipo == INFORME,
+        banda: u8::from(w0 & 1 << 30 != 0),
         be: true,
         tasa: (w4 >> 20) as u16,
         ancho: ((w4 >> 12) & 0x7) as u8,
@@ -102,6 +119,19 @@ pub fn paquete_be(b: &[u8]) -> Option<Paquete<'_>> {
         tsf: w5,
         fcs_mal,
         descifrada: w3 & 1 << 8 != 0 && w3 & 1 << 7 == 0 && !fcs_mal,
+    })
+}
+
+/// Los paquetes de un bloque de un 802.11be: por PCIe uno solo; por USB, los
+/// que quepan, alineados a dieciséis bytes.
+pub fn paquetes_be(b: &[u8], usb: bool) -> impl Iterator<Item = Paquete<'_>> {
+    let mut queda = b;
+    core::iter::from_fn(move || {
+        let paquete = paquete_be(queda)?;
+        let (descriptor, relleno) = medidas_be(palabra(queda, 0));
+        let fin = descriptor + relleno + paquete.datos.len();
+        queda = if usb { queda.get(fin.next_multiple_of(16)..).unwrap_or(&[]) } else { &[] };
+        Some(paquete)
     })
 }
 
@@ -135,6 +165,7 @@ impl<'a> Iterator for Paquetes<'a> {
             datos,
             ppdu: ((w1 >> 4) & 0x7) as u8,
             datos_mac: w0 & 1 << 23 != 0,
+            banda: 0,
             be: false,
             tasa: ((w1 >> 16) & 0x1ff) as u16,
             ancho: (w1 >> 30) as u8,

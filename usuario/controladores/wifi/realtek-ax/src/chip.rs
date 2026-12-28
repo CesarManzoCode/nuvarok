@@ -36,6 +36,11 @@ impl Chip {
         matches!(self, Chip::R8922a | Chip::R8922d)
     }
 
+    /// El mayor ancho de canal que se sabe poner: 2 es 80 MHz y 3, 160.
+    pub fn ancho_maximo(self) -> u8 {
+        if matches!(self, Chip::R8852c | Chip::R8922a) { 3 } else { 2 }
+    }
+
     pub fn parametros(self) -> &'static Parametros {
         match self {
             Chip::R8852a => &R8852A,

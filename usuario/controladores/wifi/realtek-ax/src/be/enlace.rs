@@ -2,6 +2,7 @@
 //! vigilantes del bus, el ahorro del enlace y la latencia tolerada. Los anillos
 //! los monta el transporte.
 
+use controlador::buses::usb::Velocidad;
 use controlador::fallo::Fallo;
 use realtek_wifi::Regs;
 
@@ -102,6 +103,38 @@ pub fn despues(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
     r.comprobar("abrir el canal de órdenes")
 }
 
+/// Para el motor sin tocar los anillos, para que el chip reinicie su MAC.
+pub fn detener(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    let v = r.l32(MOTOR);
+    r.e32(MOTOR, (v & !0x30) | 0x80);
+    if r.esperar32("parar el motor de envío", 1_000, OCUPADO, 1 << 31, 0).is_ok() {
+        return Ok(());
+    }
+    r.quitar32(0x7880, 0x3);
+    r.poner32(0x7880, 0x3);
+    r.esperar32("parar el motor de envío", 1_000, OCUPADO, 1 << 31, 0)
+}
+
+/// Con el MAC reiniciado y antes de rehacer los anillos: índices y memoria de
+/// descriptores a cero. `canales`: un bit por canal de envío del chip.
+pub fn limpiar(r: &mut Regs<Bus>, canales: u32) -> Result<(), Fallo> {
+    r.quitar32(0x7880, 0x3);
+    r.poner32(0x7880, 0x3);
+    // Qué dirección alta usa cada página de envío.
+    for (i, v) in [0x0302_0100u32, 0x0706_0504, 0x0b0a_0908, 0x0f0e_0d0c].into_iter().enumerate() {
+        r.e32(0xb420 + 4 * i as u32, v);
+    }
+    r.e32(0xb014, canales);
+    r.e32(0xb018, 0x3);
+    r.poner32(MOTOR, 1 << 16);
+    r.esperar32("reiniciar la memoria de descriptores", 500_000, MOTOR, 1 << 16, 0)
+}
+
+/// Vuelve a poner el motor en marcha.
+pub fn reanudar(r: &mut Regs<Bus>) {
+    activar_motor(r);
+}
+
 fn activar_motor(r: &mut Regs<Bus>) {
     let v = r.l32(MOTOR);
     r.e32(MOTOR, (v | 0x30) & !0x80);
@@ -133,6 +166,16 @@ pub(crate) fn mitigacion(r: &mut Regs<Bus>) {
     r.poner_campo32(0x3330, 0x30, 0);
     let v = r.l32(0x3334);
     r.e32(0x3334, (v & !0xff00_ff00) | 128 << 24 | 2 << 8);
+}
+
+/// Por USB, con el MAC ya preparado: cómo junta el chip lo recibido en cada
+/// transferencia (hasta 20 KB, o el plazo que toca según la velocidad).
+pub fn usb_despues(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    let rapido = r.bus.velocidad().is_some_and(|v| v >= Velocidad::Super);
+    let plazo: u32 = if rapido { 1 } else { 32 };
+    r.e32(0x6000, 1 << 31 | 255 << 16 | plazo << 8 | 20);
+    r.e32(0x6004, 0x1f);
+    r.comprobar("juntar la recepción por USB")
 }
 
 /// Con el MAC ya preparado: se abren todos los canales y se agrupan las

@@ -27,7 +27,7 @@ pub struct Sintonia {
     /// El centro de todo el ancho y el primario de 20 MHz, en números de canal.
     pub central: u8,
     pub primario: u8,
-    /// 0 para 20 MHz, 1 para 40 y 2 para 80.
+    /// 0 para 20 MHz, 1 para 40, 2 para 80 y 3 para 160.
     pub ancho: u8,
     /// Dónde cae el primario dentro del ancho.
     pub lugar: u8,
@@ -45,7 +45,8 @@ impl Sintonia {
             Ancho::M20SinHt | Ancho::M20 => 0,
             Ancho::M40 => 1,
             Ancho::M80 => 2,
-            _ => return Err(Fallo::no_soportado("anchos de más de 80 MHz en este chip")),
+            Ancho::M160 => 3,
+            _ => return Err(Fallo::no_soportado("canales de 320 MHz o de 80+80")),
         };
         let numero = |mhz| {
             numero_de(mhz).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{mhz} MHz no es el centro de un canal")))
@@ -58,7 +59,7 @@ impl Sintonia {
                 if p > c { 1 } else { 2 }
             }
             _ => {
-                let lejos = ((p - c).abs() - 10).clamp(0, 30) / 20;
+                let lejos = ((p - c).abs() - 10).clamp(0, 60) / 20;
                 (if p > c { 1 } else { 2 } + lejos * 2) as u8
             }
         };
@@ -84,7 +85,7 @@ impl Sintonia {
         }
     }
 
-    /// El subcanal de `parte` MHz (20 o 40) que ocupa el primario.
+    /// El subcanal de `parte` MHz (20, 40 u 80) que ocupa el primario.
     fn subcanal(&self, parte: u8) -> u32 {
         let (p, c) = (u32::from(self.primario), u32::from(self.central));
         match (self.ancho, parte) {
@@ -94,6 +95,16 @@ impl Sintonia {
             }
             (_, 20) => {
                 if p > c { (p - c) >> 1 } else { (c.saturating_sub(p) >> 1) + 1 }
+            }
+            // En 160 MHz las cuatro parejas de 40 y las dos mitades de 80.
+            (3, 40) => match self.subcanal(20) {
+                1 | 3 => 9,
+                2 | 4 => 10,
+                5 | 7 => 11,
+                _ => 12,
+            },
+            (3, _) => {
+                if p > c { 13 } else { 14 }
             }
             _ => {
                 if p > c { 9 } else { 10 }
@@ -565,6 +576,7 @@ fn antena_compartida(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
 fn mac(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
     r.poner_campo8(0xc010, 0x3, s.ancho);
     let subcanales = match s.ancho {
+        3 => s.subcanal(20) | s.subcanal(40) << 4 | s.subcanal(80) << 8,
         2 => s.subcanal(20) | s.subcanal(40) << 4,
         1 => s.subcanal(20),
         _ => 0,

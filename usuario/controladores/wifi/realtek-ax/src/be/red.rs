@@ -58,9 +58,13 @@ impl Firmware<'_> {
 
     /// La unión lleva detrás qué clase de estación es y su MACID principal.
     pub(crate) fn unir_be(&mut self, p: &Papel, palabra0: u32) -> Result<(), Fallo> {
-        // Sin multienlace: enlace único (MLSR), con los plazos de 256 µs que se
-        // mandan por defecto.
-        let w1 = u32::from(p.generacion) | u32::from(p.macid) << 4 | 1 << 12 | 4 << 16 | 5 << 19;
+        // El modo de enlace único (MLSR) y los plazos de 256 µs que se mandan
+        // por defecto; entre MLD, además el MACID principal, el número del
+        // enlace y que los que no son el principal empiezan dormidos.
+        let mld = p.mld.map_or(u32::from(p.macid) << 4, |m| {
+            1 << 3 | u32::from(m.principal) << 4 | u32::from(m.principal != p.macid) << 15 | u32::from(m.enlace & 0xf) << 25
+        });
+        let w1 = u32::from(p.generacion) | mld | 1 << 12 | 4 << 16 | 5 << 19;
         self.palabras(RED, 0x0, true, &[palabra0, w1, 0])
     }
 
@@ -92,14 +96,25 @@ impl Firmware<'_> {
             let p = tabla(entrada(self.par.chip, d.indice, true), 16, &filas);
             self.palabras(INTERCAMBIO, 0x10, false, &p)
         } else if self.par.chip.es_be() {
-            let filas = [
-                // No es de multienlace.
-                (2, 0, 1 << 31),
+            let mut filas = alloc::vec![
+                // Si es de multienlace.
+                (2, u32::from(d.mld.is_some()) << 31, 1 << 31),
                 (4, indices, INDICES),
                 (5, validas << 8 | e0 << 24, 0xffff_ff00),
                 (6, e1 | e2 << 8 | e3 << 16 | e4 << 24, u32::MAX),
                 (7, e5 | e6 << 8, 0x0000_ffff),
             ];
+            // La propia, la del punto y la de la red (la misma), seguidas.
+            if let Some((propia, punto)) = d.mld {
+                let mut b = [0u8; 20];
+                for (destino, v) in b.iter_mut().zip(propia.iter().chain(&punto).chain(&punto)) {
+                    *destino = *v;
+                }
+                for (palabra, v) in (8..).zip(b.chunks_exact(4)) {
+                    let mascara = if palabra == 12 { 0x0000_ffff } else { u32::MAX };
+                    filas.push((palabra, u32::from_le_bytes([v[0], v[1], v[2], v[3]]), mascara));
+                }
+            }
             let p = tabla(entrada(self.par.chip, d.indice, false), 16, &filas);
             self.palabras(INTERCAMBIO, 0xc, false, &p)
         } else {
@@ -248,7 +263,13 @@ impl Firmware<'_> {
 
     /// Pone o quita una entrada fija de acuses de bloque; las ocho primeras son
     /// de las que el chip crea solo.
-    pub(crate) fn acuerdo_be(&mut self, macid: u8, lugar: u8, acuerdo: Option<(u8, u16, u16)>) -> Result<(), Fallo> {
+    pub(crate) fn acuerdo_be(
+        &mut self,
+        macid: u8,
+        lugar: u8,
+        acuerdo: Option<(u8, u16, u16)>,
+        mld: bool,
+    ) -> Result<(), Fallo> {
         if self.par.chip == Chip::R8922d {
             return self.acuerdo_be2(macid, lugar, acuerdo);
         }
@@ -262,7 +283,10 @@ impl Firmware<'_> {
             };
             w0 |= 1 | u32::from(tid & 0x0f) << 4 | mapa << 16 | u32::from(secuencia & 0x0fff) << 20;
         }
-        let w1 = 1 << 8 | (8 + u32::from(lugar)) << 24;
+        // Fija, su banda (la del MACID del segundo enlace es la 1) y si es
+        // entre MLD.
+        let banda = u32::from(mld && macid != 0);
+        let w1 = 1 << 8 | banda << 9 | u32::from(mld) << 10 | (8 + u32::from(lugar)) << 24;
         self.palabras(ACUERDOS, 0x1, true, &[w0, w1])
     }
 

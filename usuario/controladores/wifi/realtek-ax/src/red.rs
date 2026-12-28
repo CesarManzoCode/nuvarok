@@ -41,6 +41,19 @@ pub struct Papel {
     /// Qué generación es la otra punta: 0 hasta 802.11ac, 1 802.11ax y 2
     /// 802.11be (solo la miran los chips 802.11be).
     pub generacion: u8,
+    /// El MAC en que vive: 1 solo para el segundo enlace.
+    pub banda: u8,
+    /// Lo que se sabe de él si es un enlace de un MLD.
+    pub mld: Option<Mld>,
+}
+
+/// Lo de un enlace entre MLD que el firmware necesita al unirlo.
+#[derive(Clone, Copy)]
+pub struct Mld {
+    /// El MACID del enlace de la asociación.
+    pub principal: u8,
+    /// El número del enlace.
+    pub enlace: u8,
 }
 
 /// Una entrada de la memoria de direcciones con la de la red a la que sigue.
@@ -56,6 +69,13 @@ pub struct Direcciones {
     /// (entrada de la memoria de claves, índice de la clave) de cada hueco:
     /// 0 y 1 de pareja, 2 a 4 de grupo, 5 y 6 de integridad.
     pub claves: [Option<(u8, u8)>; 7],
+    /// El MAC en que vive.
+    pub banda: u8,
+    /// Su entrada en la memoria de BSSID.
+    pub red_indice: u8,
+    /// Entre MLD: la dirección del propio y la del punto, con las que el chip
+    /// traduce las de cada enlace.
+    pub mld: Option<(Mac, Mac)>,
 }
 
 /// La tabla de control de envío de un MACID: los valores y, con las mismas
@@ -111,6 +131,9 @@ pub struct Tasas {
     pub ldpc: bool,
     pub dcm: bool,
     pub he: bool,
+    /// La estación conforma haces: el firmware elige con qué tasa mandarle los
+    /// informes del canal (solo la miran los chips 802.11ax).
+    pub haz: bool,
     /// 0: 2,4 GHz, 1: 5 y 2: 6 (solo la miran los chips 802.11be).
     pub banda: u8,
 }
@@ -151,7 +174,7 @@ impl Firmware<'_> {
     }
 
     pub fn papel(&mut self, p: &Papel, que: u32) -> Result<(), Fallo> {
-        let w = u32::from(p.macid) | p.propio << 8 | que << 10 | p.wifi << 13;
+        let w = u32::from(p.macid) | p.propio << 8 | que << 10 | p.wifi << 13 | u32::from(p.banda) << 17;
         self.palabras(0x8, 0x4, true, &[w])
     }
 
@@ -159,6 +182,7 @@ impl Firmware<'_> {
     pub fn unir(&mut self, p: &Papel, unido: bool) -> Result<(), Fallo> {
         let w = u32::from(p.macid)
             | u32::from(!unido) << 8
+            | u32::from(p.banda) << 9
             | u32::from(p.disparo) << 12
             | p.red << 24
             | p.wifi << 26
@@ -179,8 +203,10 @@ impl Firmware<'_> {
         w[1] = u32::from(d.indice) | 0x40 << if ancha { 24 } else { 16 };
         w[2] = u32::from(d.valida)
             | (p.red & 3) << 1
+            | u32::from(d.banda) << 7
             | u32::from(dispersa(&d.propia)) << 16
             | u32::from(dispersa(&d.otra)) << 24;
+        w[3] = u32::from(d.red_indice);
         w[4] = mac4(&d.propia);
         w[5] = u32::from_le_bytes([d.propia[4], d.propia[5], d.otra[0], d.otra[1]]);
         w[6] = u32::from_le_bytes([d.otra[2], d.otra[3], d.otra[4], d.otra[5]]);
@@ -197,9 +223,9 @@ impl Firmware<'_> {
                 *v |= u32::from(entrada) << (8 * byte);
             }
         }
-        // La entrada 0 de la memoria de BSSID, de 8 bytes.
-        w[12] = 0x08 << 16;
-        w[13] = 1 | 0x3f << 2
+        // La entrada de la memoria de BSSID, de 8 bytes.
+        w[12] = u32::from(d.red_indice) | 0x08 << 16;
+        w[13] = 1 | u32::from(d.banda) << 1 | 0x3f << 2
             | u32::from(d.color & 0x3f) << 8
             | u32::from(d.bssid[0]) << 16
             | u32::from(d.bssid[1]) << 24;
@@ -274,6 +300,19 @@ impl Firmware<'_> {
             | if t.he { 3 << 27 } else { 0 };
         let w3 = if t.he { 1 << 11 | 3 << 12 } else { 0 };
         let mut w = [w0, t.mascara as u32, (t.mascara >> 32) as u32 & 0x7fff_ffff, w3];
+        if t.haz && !self.par.chip.es_be() {
+            // El informe va con el modo de la estación (HE, VHT o HT) y su
+            // ancho, al MCS 5 de un flujo.
+            let modo: u32 = if t.modos & 1 << 4 != 0 {
+                3
+            } else if t.modos & 1 << 3 != 0 {
+                2
+            } else {
+                u32::from(t.modos & 1 << 2 != 0)
+            };
+            w[2] |= 1 << 31;
+            w[3] |= 1 << 8 | 5 << 16 | modo << 24 | u32::from(t.ancho & 7) << 29;
+        }
         // Los 802.11be añaden una quinta palabra con lo de EHT.
         let eht = self.par.chip.es_be().then(|| Firmware::palabras_de_tasas_be(t, &mut w));
         let carga: Vec<u8> = w.into_iter().chain(eht).flat_map(|v| v.to_le_bytes()).collect();
@@ -283,9 +322,15 @@ impl Firmware<'_> {
 
     /// Pone (con `acuerdo` = TID, primera secuencia y ventana) o quita la
     /// entrada con que el chip contesta los bloques de acuse.
-    pub fn acuerdo(&mut self, macid: u8, entrada: u8, acuerdo: Option<(u8, u16, u16)>) -> Result<(), Fallo> {
+    pub fn acuerdo(
+        &mut self,
+        macid: u8,
+        entrada: u8,
+        acuerdo: Option<(u8, u16, u16)>,
+        mld: bool,
+    ) -> Result<(), Fallo> {
         if self.par.chip.es_be() {
-            return self.acuerdo_be(macid, entrada, acuerdo);
+            return self.acuerdo_be(macid, entrada, acuerdo, mld);
         }
         let mut w0 = u32::from(macid) << 8 | u32::from(entrada & 3) << 2;
         if let Some((tid, secuencia, ventana)) = acuerdo {
@@ -337,8 +382,8 @@ impl Firmware<'_> {
     }
 
     /// Los parámetros de acceso al aire de una categoría.
-    pub fn acceso(&mut self, cola: u8, valor: u32) -> Result<(), Fallo> {
-        self.palabras(0x9, 0xf, true, &[u32::from(cola & 3) << 5, valor, 0])
+    pub fn acceso(&mut self, mac: u8, cola: u8, valor: u32) -> Result<(), Fallo> {
+        self.palabras(0x9, 0xf, true, &[u32::from(mac & 1) << 3 | u32::from(cola & 3) << 5, valor, 0])
     }
 
     /// Deja en el firmware una trama que manda por su cuenta.
@@ -370,8 +415,14 @@ impl Firmware<'_> {
         // último estado pedido a la potencia.
         let w0 = u32::from(macid) | u32::from(dormir) << 8 | 1 << 16 | 1 << 20 | 1 << 24;
         let rpwm: u32 = if dormir { 0x0 } else { 0x6 };
-        // Los 802.11be no piden el aviso de cumplido al salir.
-        let avisar = !dormir && !self.par.chip.es_be();
-        self.palabras(0x2, 0x0, avisar, &[w0, rpwm << 8])
+        // Ni los 802.11be ni el firmware que confirma por registros piden el
+        // aviso de cumplido al salir.
+        let confirmar = !dormir && self.ordenes.confirma_ahorro;
+        let avisar = !dormir && !self.par.chip.es_be() && !confirmar;
+        self.palabras(0x2, 0x0, avisar, &[w0, rpwm << 8])?;
+        if confirmar {
+            self.ordenes.confirmar_despertar(self.r, self.par.chip, macid)?;
+        }
+        Ok(())
     }
 }

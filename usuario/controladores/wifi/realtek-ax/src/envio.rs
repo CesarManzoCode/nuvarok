@@ -6,7 +6,7 @@ use realtek_wifi::Via;
 use realtek_wifi::trama::{Cabecera, CONTROL, DATOS};
 
 use crate::chip::Chip;
-use crate::descriptor::{self, COLA_ALTA, COLA_GESTION, Descriptor, Sellado};
+use crate::descriptor::{self, COLA_ALTA, COLA_GESTION, COLA_GESTION_1, Descriptor, Sellado};
 
 /// Lo que se sabe de quien recibe la trama.
 #[derive(Clone, Copy, Default)]
@@ -20,6 +20,10 @@ pub struct Destino {
     pub stbc: bool,
     pub ldpc: bool,
     pub cifrado: Option<Sellado>,
+    /// La banda del MAC por la que sale cuando el enlace es fijo.
+    pub banda: u8,
+    pub mld: bool,
+    pub enlace_fijo: bool,
 }
 
 /// La tasa como la numera el chip y el ancho con que se envía.
@@ -66,6 +70,9 @@ pub fn preparar(envio: &Envio<'_>, chip: Chip, via: Via, destino: &Destino) -> R
         tasa_minima: destino.tasa_baja,
         cifrado: destino.cifrado,
         intentos: envio.sin_acuse.then_some(1),
+        mld: destino.mld,
+        // La gestión va siempre por el enlace que se le dice.
+        enlace_fijo: destino.enlace_fijo || cab.tipo != DATOS,
         ..Descriptor::default()
     };
     if cab.tipo == DATOS {
@@ -91,7 +98,8 @@ pub fn preparar(envio: &Envio<'_>, chip: Chip, via: Via, destino: &Destino) -> R
             d.ancho = ancho;
         }
     } else {
-        d.cola = if envio.tras_dtim { COLA_ALTA } else { COLA_GESTION };
+        let gestion = if destino.banda == 1 { COLA_GESTION_1 } else { COLA_GESTION };
+        d.cola = if envio.tras_dtim { COLA_ALTA } else { gestion };
         d.numera_el_chip = cab.tipo != CONTROL;
         let (tasa, ancho) = pedida.unwrap_or((destino.tasa_baja, 0));
         d.tasa = Some(tasa);

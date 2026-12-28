@@ -21,7 +21,7 @@ const SIN_MAESTRO: u32 = 1 << 7;
 /// Los canales de datos y gestión (0, 2, 4, 6, 8 y 10) y el de órdenes.
 const DATOS: u32 = 0x0555;
 const CANAL_FIRMWARE: u32 = 1 << 12;
-const CANALES: u32 = DATOS | CANAL_FIRMWARE;
+pub const CANALES: u32 = DATOS | CANAL_FIRMWARE;
 
 /// El motor parado, con los índices a cero y nada a medias.
 fn vaciar(r: &mut Regs<Bus>) -> Result<(), Fallo> {
@@ -115,6 +115,12 @@ pub fn abrir(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     r.quitar32(PARADAS, CANALES);
     mitigacion(r);
     r.comprobar("abrir los canales de envío")
+}
+
+/// Vuelve a poner el motor en marcha tras reiniciar el MAC.
+pub fn reanudar(r: &mut Regs<Bus>) {
+    let v = r.l32(MOTOR);
+    r.e32(MOTOR, (v | ENVIO_Y_RECEPCION) & !SIN_MAESTRO);
 }
 
 /// Deja de despertar al chip y para el motor. Lo que no pare lo corta el

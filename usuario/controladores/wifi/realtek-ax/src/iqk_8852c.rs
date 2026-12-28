@@ -233,7 +233,11 @@ fn preparar_recepcion(c: &mut Cadena<'_>) -> Result<(), Fallo> {
     let n = u32::from(c.n);
     let propio = n << 13;
     poner_campo(c.r, 0x20fc, 0xffff_0000, 0x0101 << n);
-    let (reloj, acuse) = if c.ancho == 2 { (RelojAdc::Mhz960, 1) } else { (RelojAdc::Mhz480, 0) };
+    let (reloj, acuse) = match c.ancho {
+        3 => (RelojAdc::Mhz1920, 2),
+        2 => (RelojAdc::Mhz960, 1),
+        _ => (RelojAdc::Mhz480, 0),
+    };
     poner_campo(c.r, 0x5670 + propio, 1 << 13, 1);
     reloj_de_recepcion(c.r, n, reloj);
     poner_campo(c.r, 0x5670 + propio, 0x6000_0000, acuse);

@@ -1,5 +1,5 @@
-//! Los anillos de envío por PCIe: seis canales (los cuatro de acceso, gestión y
-//! alta). Cada descriptor de búfer apunta a una página con el descriptor de
+//! Los anillos de envío por PCIe: los cuatro de acceso, gestión y alta, y en
+//! los 802.11be la gestión de la segunda banda. Cada descriptor de búfer apunta a una página con el descriptor de
 //! envío, el número de la página y dónde está la trama; el chip devuelve ese
 //! número en el informe de entrega y ahí se libera la página.
 
@@ -14,6 +14,7 @@ use crate::chip::Chip;
 use crate::descriptor::{self, Descriptor};
 
 const CANALES: [u8; 6] = [0, 1, 2, 3, 8, 9];
+const CANALES_BE: [u8; 7] = [0, 1, 2, 3, 8, 9, 10];
 /// El 8922D no tiene los canales impares.
 const CANALES_8922D: [u8; 6] = [0, 2, 4, 6, 8, 10];
 /// Bytes del anillo de un canal.
@@ -99,6 +100,7 @@ fn registro(chip: Chip, canal: u8) -> Registro {
         let (numero, indice, base) = match canal {
             0..=3 => (0xb030 + 2 * c, 0xb100 + 4 * c, 0xb200 + 8 * c),
             8 => (0xb040, 0xb120, 0xb240),
+            10 => (0xb044, 0xb128, 0xb250),
             _ => (0xb042, 0xb124, 0xb248),
         };
         return Registro { numero, indice, base: Some(base), reparto: None };
@@ -134,9 +136,13 @@ pub fn reparto_de_grupo(entradas: usize, desplazamiento: usize) -> u16 {
 
 impl Salidas {
     pub fn nuevas(asignador: &Dma, chip: Chip) -> Result<Salidas, Fallo> {
-        let numeros = if chip == Chip::R8922d { CANALES_8922D } else { CANALES };
+        let numeros: &[u8] = match chip {
+            Chip::R8922d => &CANALES_8922D,
+            c if c.es_be() => &CANALES_BE,
+            _ => &CANALES,
+        };
         let mut canales = Vec::with_capacity(numeros.len());
-        for (i, numero) in numeros.into_iter().enumerate() {
+        for (i, &numero) in numeros.iter().enumerate() {
             canales.push(Canal {
                 numero,
                 desde: i * BYTES_ANILLO,

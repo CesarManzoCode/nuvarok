@@ -253,6 +253,9 @@ impl Motor<'_> {
             }
             self.c.rf(0xdf, 1 << 12, 1)?;
             self.c.rf(0x9e, 1 << 8, 1)?;
+            if self.c.ancho == 3 {
+                self.c.rf(0x8f, 0x60, 0)?;
+            }
             return calibracion_8852c::continua_de_cadena(self.c.r, self.c.n);
         }
         self.c.rf(0x00, TODO_RF, 0x50521)?;
@@ -294,6 +297,8 @@ impl Motor<'_> {
             } else if campo(self.c.r, 0x80ec, 1 << 9) == 1 {
                 1
             } else if campo(self.c.r, 0x80ec, 1 << 10) == 1 {
+                0
+            } else if self.c.ancho == 3 {
                 0
             } else if self.c.ancho == 0 {
                 2
@@ -358,6 +363,7 @@ impl Motor<'_> {
         self.potencia(Some(self.dbm_inicial()));
 
         let (generador, tono) = match self.c.ancho {
+            3 => (3, 0x0180_ff30),
             2 => (0, 0xffe0_fa00),
             1 => (2, 0xff40_09e0),
             _ => (1, 0xf9f0_07d0),

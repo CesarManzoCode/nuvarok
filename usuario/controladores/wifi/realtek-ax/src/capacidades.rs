@@ -1,8 +1,9 @@
 //! Lo que el chip anuncia de sí mismo y lo que se lee de lo que anuncian las
 //! demás estaciones, en los bytes de los elementos `HT`, `VHT` y `HE`.
 //!
-//! No se anuncia la formación de haces: el MAC no está preparado para sondear
-//! el canal.
+//! Del conformado de haz se anuncia solo el lado que recibe: el chip contesta
+//! los sondeos de quien conforma. En VHT, de una sola estación: para varias
+//! hacen falta los grupos, que no llegan al módulo.
 
 use alloc::vec::Vec;
 
@@ -11,10 +12,28 @@ use controlador::familias::wifi::{
     mhz_de, sabe,
 };
 
+use crate::haz;
 use crate::red::Tasas;
 
 /// Las estaciones que se llevan a la vez como punto de acceso.
 pub const ESTACIONES: u8 = 32;
+
+/// Lo del chip que cambia lo que se anuncia.
+#[derive(Clone, Copy)]
+pub struct Alcance {
+    /// Tiene la banda de 6 GHz.
+    pub seis: bool,
+    /// Es 802.11be.
+    pub be: bool,
+    /// Llega a 160 MHz en 5 y 6 GHz.
+    pub a_160: bool,
+    /// Este corte no manda informes de canal con las portadoras de 16 en 16.
+    pub sin_ng16: bool,
+    /// Llega a 4096-QAM.
+    pub qam_4096: bool,
+    /// Puede tener dos enlaces a la vez de un mismo punto (MLO).
+    pub dos_enlaces: bool,
+}
 
 /// Las dos cadenas que este ejemplar tiene para enviar y para recibir.
 #[derive(Clone, Copy)]
@@ -45,27 +64,36 @@ fn ht(c: Cadenas) -> [u8; 26] {
     v
 }
 
-fn vht(c: Cadenas) -> [u8; 12] {
+fn vht(c: Cadenas, a_160: bool) -> [u8; 12] {
     let mut v = [0u8; 12];
     // MPDU de 11454, LDPC, intervalo corto en 80, STBC, HTC y A-MPDU de 1 MB.
     let mut cap: u32 = 0x2 | 0x10 | 0x20 | 0x100 | 0x0040_0000 | 0x0380_0000;
+    // Recibe haces de una estación, sondeada con hasta cuatro flujos.
+    cap |= 0x1000 | 3 << 13;
     if c.tx > 1 {
         cap |= 0x80;
     }
+    if a_160 {
+        // 160 MHz y su intervalo corto.
+        cap |= 0x4 | 0x40;
+    }
     v[..4].copy_from_slice(&cap.to_le_bytes());
-    // MCS 0 a 9 en 80 MHz.
+    // MCS 0 a 9, y la mayor tasa en el ancho mayor.
+    let mayor: u16 = if a_160 { 867 } else { 433 };
     v[4..6].copy_from_slice(&mapa_mcs(c.rx, 2).to_le_bytes());
-    v[6..8].copy_from_slice(&(433 * u16::from(c.rx)).to_le_bytes());
+    v[6..8].copy_from_slice(&(mayor * u16::from(c.rx)).to_le_bytes());
     v[8..10].copy_from_slice(&mapa_mcs(c.tx, 2).to_le_bytes());
-    v[10..12].copy_from_slice(&(433 * u16::from(c.tx)).to_le_bytes());
+    v[10..12].copy_from_slice(&(mayor * u16::from(c.tx)).to_le_bytes());
     v
 }
 
-fn he(c: Cadenas, banda: Banda) -> Vec<u8> {
+fn he(c: Cadenas, banda: Banda, a_160: bool, sin_ng16: bool) -> Vec<u8> {
     // MAC: HTC, relleno de 16 µs en las tramas de disparo, acuse de todo, BSR,
     // A-MPDU mayor, A-MSDU dentro de A-MPDU y disparo en HT y VHT.
     let mac = [0x01u8, 0x08, 0x02 | 0x08, 0x10, 0x40, 0x80];
-    let ancho = if banda == Banda::G2 { 0x02 } else { 0x04 };
+    let a_160 = a_160 && banda != Banda::G2;
+    // En 2,4 GHz, 40 MHz; en las otras, 40 y 80, y 160.
+    let ancho = if banda == Banda::G2 { 0x02 } else if a_160 { 0x04 | 0x08 } else { 0x04 };
     let dos = if c.tx > 1 { 0x04 } else { 0 };
     let phy = [
         ancho,
@@ -75,24 +103,30 @@ fn he(c: Cadenas, banda: Banda) -> Vec<u8> {
         0x02 | 0x04 | 0x08,
         // DCM de hasta 16-QAM en los dos sentidos.
         0x18 | 0x03 | dos,
-        0x00,
-        0x00,
-        0x00,
+        // Recibe haces, sondeado con hasta cuatro flujos (en 160, aparte).
+        0x01 | 0x0c | if a_160 { 0x60 } else { 0 },
+        // Informes con las portadoras de 16 en 16.
+        if sin_ng16 { 0 } else { 0x40 | 0x80 },
+        // Los libros de códigos (4,2) y (7,5) y el informe pedido por disparo.
+        0x01 | 0x02 | 0x04,
         // Factor de potencia y 4xLTF con 0,8 µs.
         0x02 | 0x04 | 0x08,
-        // ER SU con 4x y 1x, y DCM hasta 996 tonos.
-        0x01 | 0x10 | 0x80,
+        // ER SU con 4x y 1x, DCM hasta 996 tonos y, con 160, los PPDU de 20 y
+        // 80 MHz dentro de uno de 160.
+        0x01 | 0x10 | 0x80 | if a_160 { 0x04 | 0x08 } else { 0 },
         // HE-SIG-B largo, 1024-QAM en unidades chicas, MU a todo el ancho y
         // relleno nominal de 16 µs.
         0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 2 << 6,
         0x00,
     ];
-    let mut v = Vec::with_capacity(21);
+    let mut v = Vec::with_capacity(25);
     v.extend_from_slice(&mac);
     v.extend_from_slice(&phy);
-    // MCS 0 a 11.
-    v.extend_from_slice(&mapa_mcs(c.rx, 2).to_le_bytes());
-    v.extend_from_slice(&mapa_mcs(c.tx, 2).to_le_bytes());
+    // MCS 0 a 11, hasta 80 MHz y, aparte, en 160.
+    for _ in 0..1 + usize::from(a_160) {
+        v.extend_from_slice(&mapa_mcs(c.rx, 2).to_le_bytes());
+        v.extend_from_slice(&mapa_mcs(c.tx, 2).to_le_bytes());
+    }
     v
 }
 
@@ -101,22 +135,38 @@ fn he(c: Cadenas, banda: Banda) -> Vec<u8> {
 /// diagrama de antena al enviar y al recibir.
 const HE_6GHZ: u16 = 7 << 3 | 2 << 6 | 3 << 9 | 0x1000 | 0x2000;
 
-/// El elemento `EHT Capabilities` de los 802.11be, hasta 80 MHz (lo que se
-/// anuncia en HE): sin conformado de haz y hasta 1024-QAM.
-fn eht(c: Cadenas) -> Vec<u8> {
+/// El elemento `EHT Capabilities` de los 802.11be, con los anchos que se
+/// anuncian en HE.
+fn eht(c: Cadenas, a_160: bool, qam_4096: bool) -> Vec<u8> {
     // MAC: MPDU de 7991. PHY: factor de potencia y relleno nominal de 20 µs.
     let mac = [1u8 << 6, 0];
-    let phy = [0, 0, 0, 0, 0x04, 3 << 4, 0, 0, 0];
-    // Flujos para MCS 0 a 9, 10 y 11, y 12 y 13 (que no se anuncian).
+    // Recibe haces: sondeo con 3,2 µs, hasta cuatro flujos (en 80 y en 160),
+    // los libros de códigos, informes pedidos por disparo y una columna.
+    let phy = [
+        0x08 | 0x40 | 0x80,
+        0x01 | if a_160 { 0x0c } else { 0 },
+        0,
+        0x08 | 0x10 | 0x20 | 0x40,
+        0x04 | 1 << 4,
+        3 << 4,
+        0,
+        0,
+        0,
+    ];
+    // Flujos para MCS 0 a 9, 10 y 11, y 12 y 13 (los de 4096-QAM), hasta
+    // 80 MHz y, aparte, en 160.
     let flujos = c.rx | c.tx << 4;
-    let mut v = Vec::with_capacity(14);
+    let mapa = [flujos, flujos, if qam_4096 { flujos } else { 0 }];
+    let mut v = Vec::with_capacity(17);
     v.extend_from_slice(&mac);
     v.extend_from_slice(&phy);
-    v.extend_from_slice(&[flujos, flujos, 0]);
+    for _ in 0..1 + usize::from(a_160) {
+        v.extend_from_slice(&mapa);
+    }
     v
 }
 
-fn banda(banda: Banda, c: Cadenas, be: bool) -> CapacidadesBanda {
+fn banda(banda: Banda, c: Cadenas, chip: Alcance) -> CapacidadesBanda {
     let g5 = banda == Banda::G5;
     let seis = banda == Banda::G6;
     let numeros: Vec<u8> = if g5 {
@@ -136,25 +186,24 @@ fn banda(banda: Banda, c: Cadenas, be: bool) -> CapacidadesBanda {
         canales,
         tasas: if g5 || seis { 0x0ff0 } else { 0x0fff },
         ht: (!seis).then(|| ht(c)),
-        vht: g5.then(|| vht(c)),
-        he: Some(he(c, banda)),
+        vht: g5.then(|| vht(c, chip.a_160)),
+        he: Some(he(c, banda, chip.a_160, chip.sin_ng16)),
         he_6ghz: seis.then_some(HE_6GHZ),
-        eht: be.then(|| eht(c)),
+        eht: chip.be.then(|| eht(c, chip.a_160 && (g5 || seis), chip.qam_4096)),
     }
 }
 
-/// Las de los chips que llegan a enviar: estación o punto de acceso. `seis`
-/// dice si el chip tiene la banda de 6 GHz y `be` si es 802.11be.
-pub fn de_radio(c: Cadenas, seis: bool, be: bool) -> Capacidades {
-    let mut bandas = alloc::vec![banda(Banda::G2, c, be), banda(Banda::G5, c, be)];
-    if seis {
-        bandas.push(banda(Banda::G6, c, be));
+/// Las de los chips que llegan a enviar: estación o punto de acceso.
+pub fn de_radio(c: Cadenas, chip: Alcance) -> Capacidades {
+    let mut bandas = alloc::vec![banda(Banda::G2, c, chip), banda(Banda::G5, c, chip)];
+    if chip.seis {
+        bandas.push(banda(Banda::G6, c, chip));
     }
     let antenas = |n: u8| if n >= 2 { 3 } else { 2 };
     Capacidades {
         reparto: Reparto::Equipo,
         descarga: descarga::TASA | descarga::AHORRO | descarga::BALIZA,
-        sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR,
+        sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR | if chip.dos_enlaces { sabe::MULTIENLACE } else { 0 },
         bandas,
         cifrados: alloc::vec![Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
         combinaciones: alloc::vec![
@@ -167,6 +216,11 @@ pub fn de_radio(c: Cadenas, seis: bool, be: bool) -> Capacidades {
         ventana_tx: 64,
         mtu_maximo: 2304,
         max_estaciones: u16::from(ESTACIONES),
+        // Los dos a la vez (sin EMLSR), uno en cada banda base: el campo de
+        // enlaces simultáneos cuenta desde 0.
+        enlaces: if chip.dos_enlaces { 2 } else { 0 },
+        eml: 0,
+        mld: u16::from(chip.dos_enlaces),
         ..Capacidades::default()
     }
 }
@@ -203,13 +257,15 @@ fn largo_de_mapas_eht(he: &[u8], eht: &[u8]) -> usize {
     if n == 0 { 4 } else { 3 * n }
 }
 
-/// Los MCS de EHT que la otra punta recibe a 80 MHz o menos: dieciséis bits
-/// por flujo desde el 12.
-fn mascara_eht(he: &[u8], eht: &[u8]) -> u64 {
+/// Los MCS de EHT que la otra punta recibe, a 160 MHz o a 80 o menos:
+/// dieciséis bits por flujo desde el 12.
+fn mascara_eht(he: &[u8], eht: &[u8], en_160: bool) -> u64 {
     let solo_20 = he.get(6).is_some_and(|&b| b & 0x1e == 0) && largo_de_mapas_eht(he, eht) == 4;
     // El mayor MCS de cada byte del mapa.
     let topes: &[u32] = if solo_20 { &[7, 9, 11, 13] } else { &[9, 11, 13] };
-    let mapas = eht.get(11..).unwrap_or(&[]);
+    // El juego de 160 va tras el de 80, si lo trae.
+    let desde = if en_160 && !solo_20 && eht.len() >= 17 { 14 } else { 11 };
+    let mapas = eht.get(desde..).unwrap_or(&[]);
     let mut m = 0u64;
     for (&tope, &b) in topes.iter().zip(mapas) {
         for flujo in 0..u32::from(b & 0x0f).min(3) {
@@ -225,13 +281,15 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
     const OFDM: u64 = 0xff0;
     let ancho = match e.ancho {
         Ancho::M40 => 1u8,
-        Ancho::M80 | Ancho::M80Mas80 | Ancho::M160 | Ancho::M320 => 2,
+        Ancho::M80 | Ancho::M80Mas80 => 2,
+        Ancho::M160 | Ancho::M320 => 3,
         _ => 0,
     }
     .min(ancho_del_canal);
     let mut t = Tasas {
         macid,
         ancho,
+        haz: haz::conforma(e),
         banda: match banda {
             Banda::G2 => 0,
             Banda::G5 => 1,
@@ -259,7 +317,7 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
         t.dcm = phy(3) & 0x18 != 0;
         if let Some(x) = e.eht.as_deref().filter(|x| x.len() >= 14) {
             modos |= 1 << 5;
-            mascara |= mascara_eht(h, x);
+            mascara |= mascara_eht(h, x, ancho == 3);
             altas = Some((0..cadenas).fold(0u64, |m, f| m | 0xfff << (12 + 16 * f)));
         } else {
             modos |= 1 << 4;
@@ -277,6 +335,7 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
         t.stbc = cap & 0x700 != 0;
         t.ldpc = cap & 0x10 != 0;
         t.intervalo_corto = match ancho {
+            3 => cap & 0x40 != 0,
             2 => cap & 0x20 != 0,
             1 => e.ht.is_some_and(|h| h[0] & 0x40 != 0),
             _ => sgi,
