@@ -13,6 +13,7 @@ use controlador::{Causa, Fallo};
 use qualcomm_wifi::htt::{self, AnilloFw, Clase, Via};
 use qualcomm_wifi::le::o32;
 use qualcomm_wifi::mac::Suceso;
+use qualcomm_wifi::monitor;
 use qualcomm_wifi::radio_srng::{Cuentas, Datos, Destino};
 use qualcomm_wifi::srng::{Anillo, ENLACES_LIBRES, Pedido, Punteros, Sentido, Ventana};
 use qualcomm_wifi::zona::{BUFFER, Zona};
@@ -27,6 +28,9 @@ const ENVIO: usize = 1024;
 const ENLACES: u32 = 32768;
 const LARGO_ENLACE: usize = 128;
 const ENLACES_POR_BANCO: usize = 8192;
+/// Los del monitor: sus descriptores de enlace y sus búferes.
+const ENLACES_MONITOR: usize = 4096;
+const RECEPCION_MONITOR: usize = 1024;
 
 /// Quién devuelve cada cosa (`return buffer manager`).
 const RBM_ENLACES: u32 = 1;
@@ -80,6 +84,106 @@ pub struct Dp {
     colas: Vec<Colas>,
     numero_orden: u16,
     cuentas: Cuentas,
+    /// Los anillos propios del monitor, en los chips que los tienen.
+    monitor: Option<Monitor>,
+}
+
+/// Con el monitor el MAC copia lo que oye a búferes aparte y dice cuáles son en
+/// descriptores de enlace que también son aparte.
+struct Monitor {
+    puesto: bool,
+    buferes: Anillo,
+    destino: Anillo,
+    enlaces: Anillo,
+    banco: Coherente,
+    zona: Zona,
+    en_chip: Vec<bool>,
+    libres: Vec<u16>,
+}
+
+impl Monitor {
+    fn nuevo(dma_: &Dma, v: &mut Ventana, p: &Punteros, msi: (u64, u32)) -> Result<Monitor, Fallo> {
+        let banco = dma_.coherente(ENLACES_MONITOR * LARGO_ENLACE)?;
+        banco.poner_cero(0, ENLACES_MONITOR * LARGO_ENLACE);
+        let lmac = |id: u16, sentido: Sentido, palabras: u16, entradas: u32, msi: Option<(u64, u32)>| Pedido {
+            id,
+            sentido,
+            base: 0,
+            cabeza: 0,
+            palabras,
+            entradas,
+            msi,
+            lote: u32::from(msi.is_some()),
+            espera_us: if msi.is_some() { 256 } else { 0 },
+            umbral_bajo: 0,
+        };
+        // Los tres del primer MAC.
+        let buferes = Anillo::nuevo(dma_, v, p, &lmac(130, Sentido::Origen, 2, 4096, None))?;
+        let destino = Anillo::nuevo(dma_, v, p, &lmac(134, Sentido::Destino, 8, 2048, Some(msi)))?;
+        let mut enlaces = Anillo::nuevo(dma_, v, p, &lmac(135, Sentido::Origen, 2, ENLACES_MONITOR as u32, None))?;
+        for i in 0..ENLACES_MONITOR - 1 {
+            let bus = banco.bus_en(i * LARGO_ENLACE);
+            let Some(d) = enlaces.reservar(p) else { break };
+            enlaces.escribir(d, 0, bus as u32);
+            enlaces.escribir(d, 1, ((bus >> 32) as u32 & 0xff) | RBM_ENLACES << 8);
+        }
+        enlaces.publicar(v, p);
+        Ok(Monitor {
+            puesto: false,
+            buferes,
+            destino,
+            enlaces,
+            banco,
+            zona: Zona::nueva(dma_, RECEPCION_MONITOR)?,
+            en_chip: alloc::vec![false; RECEPCION_MONITOR],
+            libres: (0..RECEPCION_MONITOR as u16).rev().collect(),
+        })
+    }
+
+    fn alimentar(&mut self, v: &mut Ventana, p: &Punteros, rbm: u32) {
+        let mut puso = false;
+        while let Some(&i) = self.libres.last() {
+            let Some(d) = self.buferes.reservar(p) else { break };
+            self.libres.pop();
+            let bus = self.zona.bus(usize::from(i));
+            self.buferes.escribir(d, 0, bus as u32);
+            self.buferes.escribir(d, 1, ((bus >> 32) as u32 & 0xff) | rbm << 8 | u32::from(i) << 11);
+            if let Some(x) = self.en_chip.get_mut(usize::from(i)) {
+                *x = true;
+            }
+            puso = true;
+        }
+        if puso {
+            self.buferes.publicar(v, p);
+        }
+    }
+
+    /// Los búferes que nombra el descriptor de enlace (`bajo`, `alto`), que
+    /// vuelve al chip, y la dirección del que sigue.
+    fn recorrer(&mut self, v: &mut Ventana, p: &Punteros, bajo: u32, alto: u32, de: &mut Vec<(usize, u32)>) -> Option<(u32, u32)> {
+        let bus = u64::from(bajo) | u64::from(alto & 0xff) << 32;
+        let d = bus.checked_sub(self.banco.bus())? as usize;
+        if d % LARGO_ENLACE != 0 || d >= ENLACES_MONITOR * LARGO_ENLACE {
+            return None;
+        }
+        dma::recoger();
+        let e = monitor::leer_enlace(&self.banco, d);
+        for (k, &info) in e.infos.iter().enumerate() {
+            let i = (self.banco.leer32(d + 32 + k * 16 + 4) >> 11 & 0x3_ffff) as usize;
+            let x = self.en_chip.get_mut(i)?;
+            if !core::mem::replace(x, false) {
+                return None;
+            }
+            self.libres.push(i as u16);
+            de.push((i, info));
+        }
+        if let Some(x) = self.enlaces.reservar(p) {
+            self.enlaces.escribir(x, 0, bajo);
+            self.enlaces.escribir(x, 1, alto);
+            self.enlaces.publicar(v, p);
+        }
+        Some(e.siguiente)
+    }
 }
 
 fn fallo_de_banco() -> Fallo {
@@ -173,6 +277,11 @@ impl Dp {
             errores.push((mac, Anillo::nuevo(dma, v, p, &lmac(133 + salto, Sentido::Destino, 8, 1024))?));
         }
 
+        let monitor = match chip.equipo.monitor {
+            true => Some(Monitor::nuevo(dma, v, p, msi)?),
+            false => None,
+        };
+
         preparar_reordenador(v, chip);
 
         let mut dp = Dp {
@@ -202,6 +311,7 @@ impl Dp {
             colas: Vec::new(),
             numero_orden: 0,
             cuentas: Cuentas::default(),
+            monitor,
         };
         dp.alimentar(v, p, chip.rbm_rx);
         Ok(dp)
@@ -235,6 +345,11 @@ impl Dp {
         }
         for (mac, a) in &self.errores {
             v.push(uno(a, *mac, Clase::Errores, Via::HwASw, true));
+        }
+        if let Some(m) = &self.monitor {
+            v.push(uno(&m.buferes, 0, Clase::BufMonitor, Via::SwAHw, false));
+            v.push(uno(&m.destino, 0, Clase::DestinoMonitor, Via::HwASw, true));
+            v.push(uno(&m.enlaces, 0, Clase::DescMonitor, Via::SwAHw, false));
         }
         v
     }
@@ -383,7 +498,7 @@ impl Dp {
                 self.cuentas.rx_errores += 1;
                 continue;
             }
-            match self.leer_trama(i, chip, mhz) {
+            match self.leer_trama(&self.entrada, i, &[], chip, mhz) {
                 Some(t) => {
                     self.cuentas.rx_tramas += 1;
                     self.cuentas.rx_bytes += t.datos.len() as u64;
@@ -398,10 +513,20 @@ impl Dp {
     }
 
     /// Interpreta el descriptor que precede a la trama en el búfer `i`.
-    fn leer_trama(&self, i: usize, chip: &Chip, mhz_actual: u16) -> Option<Trama> {
+    /// `resto`: los búferes de `zona` en que sigue la trama.
+    fn leer_trama(&self, zona: &Zona, i: usize, resto: &[usize], chip: &Chip, mhz_actual: u16) -> Option<Trama> {
+        self.interpretar(zona, i, resto, chip, mhz_actual, 24)
+    }
+
+    /// Como `leer_trama`, con las de control, más cortas.
+    fn leer_trama_vista(&self, zona: &Zona, i: usize, resto: &[usize], chip: &Chip, mhz_actual: u16) -> Option<Trama> {
+        self.interpretar(zona, i, resto, chip, mhz_actual, 10)
+    }
+
+    fn interpretar(&self, zona: &Zona, i: usize, resto: &[usize], chip: &Chip, mhz_actual: u16, minimo: usize) -> Option<Trama> {
         let f = &chip.descriptor;
         let mut desc = alloc::vec![0u8; f.largo];
-        self.entrada.leer(i, 0, &mut desc);
+        zona.leer(i, 0, &mut desc);
         let atencion = o32(&desc, f.atencion);
         let estado = o32(&desc, f.atencion + 4);
         // Largo del MSDU mal.
@@ -413,11 +538,10 @@ impl Dp {
         let largo = (o32(&desc, f.inicio) & 0x3fff) as usize;
         let decapsulado = (o32(&desc, f.inicio + 4) >> 8) & 0x3;
         let desde = f.largo.checked_add(relleno)?;
-        if largo < 24 || desde.checked_add(largo)? > BUFFER {
+        if largo < minimo {
             return None;
         }
-        let mut datos = alloc::vec![0u8; largo];
-        self.entrada.leer(i, desde, &mut datos);
+        let mut datos = zona.juntar(i, desde, resto, f.largo, largo)?;
         match decapsulado {
             // «raw»: viene con el FCS.
             0 => datos.truncate(largo.saturating_sub(4)),
@@ -521,7 +645,7 @@ impl Dp {
             let fragmento = info & (1 << 20) != 0 && info & 0xff == 1;
             let buferes = self.devolver_enlace(v, p, bajo, alto);
             let trama = match buferes.as_slice() {
-                &[i] if fragmento => self.leer_trama(i, chip, mhz),
+                &[i] if fragmento => self.leer_trama(&self.entrada, i, &[], chip, mhz),
                 _ => None,
             };
             match trama {
@@ -574,12 +698,59 @@ impl Dp {
         }
     }
 
+    /// Lo que el MAC copió para el monitor: una entrada por MPDU.
+    fn atender_monitor(&mut self, v: &mut Ventana, p: &Punteros, chip: &Chip, mhz: u16, a: &mut Vec<Suceso>) {
+        let Some(mut m) = self.monitor.take() else { return };
+        let mut hubo = false;
+        for _ in 0..1024 {
+            let Some(d) = m.destino.siguiente(p) else { break };
+            hubo = true;
+            dma::recoger();
+            let mut enlace = (m.destino.leer(d, 0), m.destino.leer(d, 1));
+            let (cuantos, como) = ((m.destino.leer(d, 2) & 0xff) as usize, m.destino.leer(d, 6));
+            let mut buferes = Vec::new();
+            // Seis por descriptor: con 64 hay de sobra para un MPDU.
+            let mut entero = false;
+            for _ in 0..64 {
+                let Some(siguiente) = m.recorrer(v, p, enlace.0, enlace.1, &mut buferes) else { break };
+                enlace = siguiente;
+                if enlace.0 == 0 || buferes.len() >= cuantos {
+                    entero = true;
+                    break;
+                }
+            }
+            if !entero || monitor::perdido(como) || !m.puesto {
+                self.cuentas.rx_errores += 1;
+                continue;
+            }
+            for msdu in monitor::msdus(&buferes) {
+                let Some((&i, resto)) = msdu.split_first() else { continue };
+                // Con el monitor puesto las cortas valen.
+                match self.leer_trama_vista(&m.zona, i, resto, chip, mhz) {
+                    Some(t) => {
+                        self.cuentas.rx_tramas += 1;
+                        self.cuentas.rx_bytes += t.datos.len() as u64;
+                        a.push(Suceso::Trama(t));
+                    }
+                    None => self.cuentas.rx_errores += 1,
+                }
+            }
+        }
+        if hubo {
+            m.destino.publicar(v, p);
+        }
+        // Se le vuelven a ofrecer una vez leídos.
+        m.alimentar(v, p, chip.rbm_rx);
+        self.monitor = Some(m);
+    }
+
     /// Vacía todos los anillos de llegada. `mhz` es el canal actual.
     fn vaciar_llegadas(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, a: &mut Vec<Suceso>) {
         let chip = self.chip;
         self.atender_envios(v, p, a);
         self.atender_recepcion(v, p, chip, mhz, a);
         self.atender_errores(v, p, chip, mhz, a);
+        self.atender_monitor(v, p, chip, mhz, a);
         self.alimentar(v, p, chip.rbm_rx);
     }
 
@@ -703,6 +874,14 @@ impl Dp {
 }
 
 impl Datos for Dp {
+    fn monitor(&mut self, si: bool) -> Vec<Vec<u8>> {
+        let Some(m) = &mut self.monitor else { return Vec::new() };
+        m.puesto = si;
+        // Todo lo que se oiga, con sus TLV de `mpdu_start` a `attention`; o nada.
+        let (tramas, tlv) = if si { (monitor::TODAS, 0xff) } else { ([0; 4], 0) };
+        alloc::vec![htt::filtro(0, Clase::BufMonitor, BUFFER as u16, tramas, tlv)]
+    }
+
     fn mensajes_htt(&self, p: &Punteros, msi: (u64, u32)) -> Vec<Vec<u8>> {
         self.anillos_fw(p, msi).iter().map(htt::anillo).collect()
     }
