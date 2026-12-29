@@ -13,6 +13,8 @@ use crate::tipos::*;
 
 const PLAZO_MS: u32 = 5_000;
 const PLAZO_LARGO_MS: u32 = 180_000;
+/// Lo que se espera el `OK` que sigue a un rechazo suelto.
+const PLAZO_RECHAZO_MS: u32 = 1_000;
 /// Lo más que se acumula de un módem que no termina de contestar.
 const TOPE: usize = 64 * 1024;
 
@@ -63,6 +65,12 @@ fn fin_de(l: &str) -> Option<Fin> {
         _ if l.starts_with("+CME ERROR:") || l.starts_with("+CMS ERROR:") => Fin::Mal(l.to_string()),
         _ => return None,
     })
+}
+
+/// Un rechazo con el prefijo escrito de otra forma (`+CME Error:`). El módem manda
+/// después su `OK`, así que no es el final de la respuesta.
+fn rechazo_suelto(l: &str) -> bool {
+    l.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("+CME ERROR:") || p.eq_ignore_ascii_case("+CMS ERROR:"))
 }
 
 fn error_at(orden: &str, l: &str) -> ErrorModem {
@@ -202,6 +210,7 @@ impl<C: Canal> At<C> {
     /// Lee hasta el final de la respuesta. Devuelve las líneas anteriores.
     fn esperar(&mut self, orden: &str, plazo: u32) -> R<(Vec<String>, Fin)> {
         let mut r = Vec::new();
+        let mut rechazo = None;
         let mut queda = plazo;
         loop {
             while let Some(l) = self.lineas.sacar() {
@@ -210,7 +219,12 @@ impl<C: Canal> At<C> {
                     continue;
                 }
                 if let Some(f) = fin_de(&l) {
-                    return Ok((r, f));
+                    return Ok((r, rechazo.map_or(f, Fin::Mal)));
+                }
+                if rechazo_suelto(&l) {
+                    rechazo = Some(l);
+                    queda = queda.min(PLAZO_RECHAZO_MS);
+                    continue;
                 }
                 if l.starts_with("+CMTI:") || l == "RING" {
                     self.guardar_aviso(l);
@@ -223,7 +237,10 @@ impl<C: Canal> At<C> {
                 None => {
                     queda = queda.saturating_sub(200);
                     if queda == 0 {
-                        return Err(ErrorModem::plazo(orden));
+                        return match rechazo {
+                            Some(l) => Ok((r, Fin::Mal(l))),
+                            None => Err(ErrorModem::plazo(orden)),
+                        };
                     }
                 }
             }

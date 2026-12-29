@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/modem
 depende_de: [controlador, biblioteca, buses, red]
 decisiones: [D-011, D-017, D-029, D-031, D-035]
-errores: [E-314, E-420, E-430]
+errores: [E-314, E-420, E-430, E-432]
 zonas_protegidas:
   - ruta: usuario/modem/src/fcc.rs
     huella: ""
@@ -56,6 +56,9 @@ que [buses](buses.md) aloja (`usuario/buses/src/modem`), el trait de sus control
   la cuenta de una persona (número 1000 en adelante) no los puede leer. Sí los leen el
   super sudo, los servicios del sistema con todos los permisos, la sesión de emergencia sin
   `usuarios` y quien lea el disco desde fuera del sistema.
+- Lo que cuenta el gestor (puertos descartados, reintentos) lo guarda la familia y lo enseña al
+  describirse; la consola solo lleva lo que falla ([E-432](../errores/E-432.md)).
+- Un rechazo AT escrito de otra forma (`+CME Error:`) se reconoce igual, y se espera su `OK`.
 - Se maneja desde la orden `modem`, la ventana de datos móviles, el indicador de la barra
   y las claves `modem.*` de la configuración.
 - Cambiar el PIN de la SIM (PUK, cambiarlo, exigirlo u olvidarlo) y la eSIM (instalar,
@@ -88,7 +91,7 @@ Mensajes, textos y órdenes nuevas que solo lean.
   reintenta solo.
 
 ## Lo que falta
-- Que no se ha compilado ni probado con un módem.
+- Que no se ha probado con un módem.
 - La ventana de datos móviles no pide el super sudo: con PUK contesta que hay que hacerlo
   desde el intérprete.
 - eSIM: solo por código de activación (sin búsqueda en el servidor de descubrimiento ni

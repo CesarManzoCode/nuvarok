@@ -212,6 +212,7 @@ fn codigo_causa(c: Causa) -> (u32, i32) {
         Causa::Argumento => (8, 0),
         Causa::FaltaFirmware => (9, 0),
         Causa::Sistema(e) => (10, -(e as i32)),
+        Causa::NoEsSuyo => (11, 0),
     }
 }
 
@@ -226,6 +227,7 @@ fn causa_de(codigo: u32, error: i32) -> Causa {
         8 => Causa::Argumento,
         9 => Causa::FaltaFirmware,
         10 => Causa::Sistema(Error::desde_codigo(i64::from(error)).unwrap_or(Error::Interno)),
+        11 => Causa::NoEsSuyo,
         _ => Causa::Protocolo,
     }
 }

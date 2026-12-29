@@ -298,7 +298,7 @@ impl Servicio {
                     self.soltar_gestionado(id, "se quitó");
                     self.conocidos.retain(|c| c.gid != id);
                 }
-                Cambio::Nota { id, texto } => self.nota(id, texto),
+                Cambio::Nota { id, texto, .. } => self.nota(id, texto),
             }
         }
     }

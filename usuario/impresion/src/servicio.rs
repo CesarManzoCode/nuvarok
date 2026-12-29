@@ -993,7 +993,9 @@ impl Servicio {
                     self.aplicar(nota.into_iter().collect());
                 }
                 Cambio::Quitado { id } => self.quitar(id),
-                Cambio::Nota { id: _, texto } => eprintln!("impresion: {}", texto),
+                // Lo que ya escribió el gestor no se repite.
+                Cambio::Nota { escrita: true, .. } => {}
+                Cambio::Nota { texto, .. } => eprintln!("impresion: {}", texto),
             }
         }
     }

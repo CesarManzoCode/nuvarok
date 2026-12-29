@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/impresion
 depende_de: [controlador, biblioteca, administrador, red, cripto, paquetes, archivos, buses, impresion-formatos, rasterizar]
 decisiones: [D-017, D-021, D-029, D-035, D-054, D-061]
-errores: [E-314]
+errores: [E-314, E-432]
 zonas_protegidas:
   - ruta: usuario/impresion/src/flujo.rs#TlsFlujo
     huella: ""

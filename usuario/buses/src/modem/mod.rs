@@ -359,10 +359,13 @@ impl Hilo {
                 n.cambios.extend(c);
             }
             Cambio::Quitado { id } => self.soltar(id),
-            Cambio::Nota { id, texto } => {
-                if let Some(id) = id {
-                    eprintln!("modem: función {}: {}", id, texto);
-                }
+            Cambio::Nota { id, texto, .. } => {
+                // Lo que urge ya lo escribió el gestor en la consola.
+                let texto = match id {
+                    Some(id) => format!("función {}: {}", id, texto),
+                    None => texto,
+                };
+                self.nucleo.borrow_mut().anotar(texto);
             }
         }
     }

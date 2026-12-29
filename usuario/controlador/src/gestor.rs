@@ -41,7 +41,7 @@ use nv::{Canal, Error, Manija, Puerto, eprintln};
 use crate::avisos::{Avisos, POR_APARATO};
 use crate::cargador::{Cargado, Modulos, Pedido, arrancar_aparte_con};
 use crate::catalogo::Cliente as Catalogo;
-use crate::fallo::{Con, Fallo};
+use crate::fallo::{Causa, Con, Fallo};
 use crate::familias::Comun;
 use crate::modulo::{AparatoModulo, Familia};
 use crate::reglas::Identidad;
@@ -141,8 +141,9 @@ pub enum Cambio<F: Familia> {
     /// Un aparato publicado que ya no existe: soltar su controlador, si está en
     /// marcha, y olvidarlo. El gestor ya lo olvidó; si vuelve, es otro `Nuevo`.
     Quitado { id: u32 },
-    /// Algo que anotar en el diario del aparato, o en el del servicio.
-    Nota { id: Option<u32>, texto: String },
+    /// Algo que anotar en el diario del aparato, o en el del servicio. `escrita`: el
+    /// gestor ya lo puso en la consola.
+    Nota { id: Option<u32>, texto: String, escrita: bool },
 }
 
 /// De quién es una clave del puerto.
@@ -341,7 +342,7 @@ where
             Some(i) => eprintln!("{}: {}: {}", self.ajustes.servicio, self.aparatos[i].nombre, texto),
             None => eprintln!("{}: {}", self.ajustes.servicio, texto),
         }
-        Cambio::Nota { id, texto }
+        Cambio::Nota { id, texto, escrita: true }
     }
 
     // --- Descubrir ----------------------------------------------------------------------------
@@ -350,7 +351,7 @@ where
     pub fn descubrir(&mut self) -> Vec<Cambio<F>> {
         let que = self.ajustes.que;
         let mut cambios = Vec::new();
-        let falta = |de: &str| Cambio::Nota { id: None, texto: format!("el mensaje inicial no trajo la conexión con {}: sin {} de la máquina", de, que) };
+        let falta = |de: &str| Cambio::Nota { id: None, texto: format!("el mensaje inicial no trajo la conexión con {}: sin {} de la máquina", de, que), escrita: false };
         let Some(a) = &self.administrador else {
             cambios.push(falta("el administrador de aparatos"));
             return cambios;
@@ -374,7 +375,7 @@ where
         self.revisar(&mut cambios);
         if self.proxima_revision == 0 && self.aparatos.is_empty() {
             let texto = format!("el catálogo de controladores no tiene ninguno de {} para los aparatos de la lista del administrador", que);
-            cambios.push(Cambio::Nota { id: None, texto });
+            cambios.push(Cambio::Nota { id: None, texto, escrita: false });
         }
         cambios
     }
@@ -543,7 +544,7 @@ where
                 let nota = if e != Error::NoEncontrado && primero {
                     self.mostrar(Some(id), texto)
                 } else {
-                    Cambio::Nota { id: Some(id), texto }
+                    Cambio::Nota { id: Some(id), texto, escrita: false }
                 };
                 cambios.push(nota);
                 return;
@@ -558,7 +559,7 @@ where
                 a.arrancando = true;
                 a.durmio_arrancando = durmiendo;
                 let texto = format!("arrancando con el módulo «{}» (espera si todavía no se puede leer)", modulo);
-                cambios.push(Cambio::Nota { id: Some(id), texto });
+                cambios.push(Cambio::Nota { id: Some(id), texto, escrita: false });
             }
             Err(f) => {
                 self.fallo(i);
@@ -618,11 +619,12 @@ where
             match resultado {
                 Ok(c) => self.poner(i, c, cambios),
                 Err(f) => {
-                    let primero = self.aparatos[i].intentos == 0;
+                    // Que no sea de su clase es una respuesta, no una avería.
+                    let primero = self.aparatos[i].intentos == 0 && f.causa != Causa::NoEsSuyo;
                     self.aparatos[i].vigia = None;
                     self.fallo(i);
                     let texto = format!("el controlador no arrancó:\n{}", f);
-                    cambios.push(if primero { self.mostrar(Some(id), texto) } else { Cambio::Nota { id: Some(id), texto } });
+                    cambios.push(if primero { self.mostrar(Some(id), texto) } else { Cambio::Nota { id: Some(id), texto, escrita: false } });
                 }
             }
         }
@@ -683,7 +685,7 @@ where
         a.proximo = ahora.saturating_add(espera);
         let cada = if p.fija() { format!("cada {} s", espera / (1000 * MS)) } else { String::from("con espera creciente") };
         let texto = format!("el aparato dejó de responder: se soltó el manejador; se vuelve a pedir {}", cada);
-        Some(Cambio::Nota { id: Some(id), texto })
+        Some(Cambio::Nota { id: Some(id), texto, escrita: false })
     }
 
     /// Lo que avisó el administrador: aparatos nuevos, los que volvieron y los
@@ -815,7 +817,7 @@ where
             if a.intentos > p.intentos {
                 a.reintentar = false;
                 let texto = format!("se dejó de intentar tomar el aparato ({} intentos)", p.intentos);
-                cambios.push(Cambio::Nota { id: Some(a.id), texto });
+                cambios.push(Cambio::Nota { id: Some(a.id), texto, escrita: false });
                 continue;
             }
             a.proximo = ahora.saturating_add(p.espera(a.intentos));

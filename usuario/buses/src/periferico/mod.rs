@@ -212,7 +212,7 @@ impl Familia {
                     self.retirar(id);
                     self.conocidos.retain(|c| c.id != id);
                 }
-                Cambio::Nota { id, texto } => {
+                Cambio::Nota { id, texto, .. } => {
                     let texto = match id {
                         Some(id) => format!("{}: {}", self.nombre_aparato(id), texto),
                         None => texto,

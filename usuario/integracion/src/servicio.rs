@@ -231,7 +231,9 @@ impl Servicio {
                 Cambio::Arrancado { id, controlador, notas } => self.poner(id, controlador, notas),
                 Cambio::Soltar { id } => self.retirar(id),
                 Cambio::Quitado { id } => self.quitar(id),
-                Cambio::Nota { id: _, texto } => eprintln!("integracion: {}", texto),
+                // Lo que ya escribió el gestor no se repite.
+                Cambio::Nota { escrita: true, .. } => {}
+                Cambio::Nota { texto, .. } => eprintln!("integracion: {}", texto),
             }
         }
     }

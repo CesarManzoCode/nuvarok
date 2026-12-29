@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/integracion
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, archivos, archivos-remotos, entorno]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: []
+errores: [E-432]
 zonas_protegidas: []
 ---
 

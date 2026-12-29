@@ -624,7 +624,7 @@ impl fmt::Display for FalloOrden {
 impl From<Fallo> for FalloOrden {
     fn from(f: Fallo) -> FalloOrden {
         let clase = match f.causa {
-            Causa::NoSoportado => ClaseFallo::NoSoportado,
+            Causa::NoSoportado | Causa::NoEsSuyo => ClaseFallo::NoSoportado,
             Causa::Ausente => ClaseFallo::Ausente,
             Causa::PlazoVencido => ClaseFallo::Plazo,
             Causa::Suspendido => ClaseFallo::Suspendido,

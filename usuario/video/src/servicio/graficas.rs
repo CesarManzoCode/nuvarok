@@ -307,7 +307,7 @@ impl Servicio {
                     self.graficas.retain(|x| x.id != g);
                     self.avisar_grafica(g);
                 }
-                Cambio::Nota { id, texto } => {
+                Cambio::Nota { id, texto, .. } => {
                     let aparato = id.and_then(|id| self.de_gestion(id)).map(|i| self.graficas[i].aparato.clone());
                     self.guardar(match aparato {
                         Some(a) => format!("«{}»: {}", a, texto),

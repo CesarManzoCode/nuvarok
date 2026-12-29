@@ -608,7 +608,7 @@ impl Servicio {
                         self.quitar_interfaz(idx);
                     }
                 }
-                Cambio::Nota { id, texto } => match id.and_then(|id| self.integrada(id)) {
+                Cambio::Nota { id, texto, .. } => match id.and_then(|id| self.integrada(id)) {
                     Some(idx) => self.interfaces[idx].anotar(texto),
                     None => self.anotar(texto),
                 },

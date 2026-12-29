@@ -345,7 +345,7 @@ impl Servicio {
                 }
                 Cambio::Soltar { id } => self.soltar(id),
                 Cambio::Quitado { id } => self.quitar(id),
-                Cambio::Nota { id, texto } => match id {
+                Cambio::Nota { id, texto, .. } => match id {
                     Some(id) => self.anotar(format!("camara{}: {}", id, texto)),
                     None => self.anotar(texto),
                 },

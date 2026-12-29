@@ -227,7 +227,7 @@ impl Servicio {
                     self.puestos.retain(|p| p.id != id);
                     self.avisar(Aviso { tipo: aviso::TARJETA, tarjeta: id, valor: 0 });
                 }
-                Cambio::Nota { id, texto } => {
+                Cambio::Nota { id, texto, .. } => {
                     if let Some(p) = id.and_then(|id| self.puesto(id)) {
                         p.anotar(texto);
                     }

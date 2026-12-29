@@ -101,6 +101,47 @@ fn preparar_linea(ap: &dyn AparatoUsb, interfaz: u8, acm: bool) -> Result<(), Fa
     ap.control_salida(pedido(ESTADO_DE_LINEAS, DTR_Y_RTS), &[], 1000)
 }
 
+/// Si el puerto es de un módem celular: contesta quién lo hizo o qué modelo es.
+/// Un teléfono con su puerto cerrado contesta `OK` a `AT` y rechaza lo demás.
+fn es_celular(ap: &dyn AparatoUsb, entrada: u8, salida: u8) -> bool {
+    [&b"AT+CGMM\r"[..], b"AT+CGMI\r"].iter().any(|o| preguntar(ap, entrada, salida, o).is_some_and(|r| da_un_dato(&r)))
+}
+
+/// Una línea que no es el eco, el final ni un rechazo.
+fn da_un_dato(respuesta: &[u8]) -> bool {
+    respuesta.split(|b| *b == b'\r' || *b == b'\n').map(|l| l.trim_ascii()).any(|l| {
+        let empieza = |p: &[u8]| l.get(..p.len()).is_some_and(|x| x.eq_ignore_ascii_case(p));
+        !l.is_empty() && !empieza(b"AT") && l != b"OK" && l != b"ERROR" && !empieza(b"+CME ERROR") && !empieza(b"+CMS ERROR")
+    })
+}
+
+/// Manda una orden y junta lo que contesta hasta su final; `None` si no termina.
+fn preguntar(ap: &dyn AparatoUsb, entrada: u8, salida: u8, orden: &[u8]) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; LARGO];
+    // Lo atrasado no es respuesta de esta orden.
+    for _ in 0..8 {
+        if ap.leer(entrada, &mut b, 50).is_err() {
+            break;
+        }
+    }
+    ap.escribir(salida, orden, 300).ok()?;
+    let mut visto = Vec::new();
+    for _ in 0..8 {
+        match ap.leer(entrada, &mut b, 250) {
+            Ok(n) => visto.extend_from_slice(b.get(..n).unwrap_or_default()),
+            Err(e) if e.causa == Causa::PlazoVencido => {}
+            Err(_) => return None,
+        }
+        if visto.split(|b| *b == b'\r' || *b == b'\n').any(|l| l == b"OK" || l == b"ERROR" || l.starts_with(b"+CME ERROR")) {
+            return Some(visto);
+        }
+        if visto.len() > 8192 {
+            return None;
+        }
+    }
+    None
+}
+
 /// Manda «AT» y espera «OK».
 fn contesta_at(ap: &dyn AparatoUsb, entrada: u8, salida: u8) -> bool {
     let mut visto = Vec::new();
@@ -154,7 +195,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
         diario.anotar(format!("sin ajustes de línea: {}", e.texto));
     }
     if !contesta_at(ap.as_ref(), entrada, salida) {
-        return Err(Fallo::no_soportado(&format!("la interfaz {} no contesta órdenes AT", control)));
+        return Err(Fallo::nuevo(Causa::NoEsSuyo, format!("la interfaz {} no contesta órdenes AT: no es un puerto de órdenes", control)));
+    }
+    // CDC-ACM lo lleva cualquier aparato; los de la tabla ya se sabe que son módems.
+    if acm && !es_celular(ap.as_ref(), entrada, salida) {
+        return Err(Fallo::nuevo(Causa::NoEsSuyo, format!("la interfaz {} contesta AT pero no da su fabricante ni su modelo: no es un módem celular", control)));
     }
     diario.anotar(format!("puerto AT en la interfaz {}", control));
     ap.avisar_retiro(&avisos, AVISO_RETIRO)?;

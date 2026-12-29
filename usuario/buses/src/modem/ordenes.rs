@@ -36,10 +36,15 @@ const AYUDA: &str = "modem [modemN] <orden>:
   reiniciar";
 
 pub(crate) fn describir(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>) -> String {
-    if aparatos.is_empty() {
-        return String::from("no hay módems celulares");
+    let mut t: String = match aparatos.is_empty() {
+        true => String::from("no hay módems celulares\n"),
+        false => aparatos.iter_mut().map(|a| estado(a, nucleo)).collect(),
+    };
+    for n in nucleo.borrow().notas() {
+        t += &format!("  {}\n", n);
     }
-    aparatos.iter_mut().map(|a| estado(a, nucleo)).collect()
+    t.truncate(t.trim_end().len());
+    t
 }
 
 fn estado(a: &mut Aparato, nucleo: &Rc<RefCell<Nucleo>>) -> String {

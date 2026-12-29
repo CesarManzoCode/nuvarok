@@ -418,7 +418,7 @@ impl Servicio {
                     }
                 }
                 Cambio::Quitado { id } => self.soltar_modulo(id),
-                Cambio::Nota { id, texto } => {
+                Cambio::Nota { id, texto, .. } => {
                     match id.and_then(|id| self.modulos.iter().find(|m| m.gid == id)) {
                         Some(m) => {
                             let texto = format!("{}: {}", m.nombre, texto);

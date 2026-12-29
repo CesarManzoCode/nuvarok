@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controlador
 depende_de: [comun, biblioteca, cargador-dinamico, catalogo, aparatos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-056, E-314]
+errores: [E-045, E-056, E-314, E-432]
 zonas_protegidas:
   - ruta: usuario/controlador/src/cargador.rs#cargar
     huella: ""
@@ -86,7 +86,10 @@ un número de la regla que el módulo recibe en `Contexto::dato`.
 Lo usa todo servicio que carga módulos (`red`, [buses](buses.md)). Mira la lista del
 administrador, pregunta al catálogo, toma el aparato de cualquier bus, arranca su módulo
 en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o se
-`descarta`), `Arrancado`, `Soltar` (después, `soltado`), `Quitado` y `Nota`.
+`descarta`), `Arrancado`, `Soltar` (después, `soltado`), `Quitado` y `Nota` (`escrita`: el
+gestor ya la puso en la consola, y el servicio no la repite; [E-432](../errores/E-432.md)).
+- `Causa::NoEsSuyo`: el módulo le preguntó al aparato y no es de los que maneja. No es una
+  avería: va al diario y no a la consola, y se reintenta como los demás.
 - Claves: `ANCHO` desde `Ajustes::base`; `clave()` dice de quién es cada paquete.
 - `Politica`: reintento con espera creciente (de 0.5 a 60 s, 16 veces) o fija.
 - Suspensión: `dormir`, suspender los controladores, `dormidos`; al volver, `despertar`.

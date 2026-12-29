@@ -554,7 +554,7 @@ impl Familia {
                     self.soltar(id);
                     self.aislados.retain(|(n, _)| *n != id);
                 }
-                Cambio::Nota { id, texto } => {
+                Cambio::Nota { id, texto, .. } => {
                     // Lo que urge ya lo escribió el gestor en la consola.
                     self.anotar(id, texto);
                 }

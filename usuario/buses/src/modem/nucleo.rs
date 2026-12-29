@@ -79,6 +79,8 @@ impl Enlace {
     }
 }
 
+const NOTAS: usize = 50;
+
 pub struct Nucleo {
     pub puerto: Puerto,
     pub gestor: Gestor<Modem>,
@@ -96,6 +98,8 @@ pub struct Nucleo {
     pub reiniciados: BTreeSet<String>,
     /// Enlaces que se cayeron solos: aparato y sesión.
     pub caidos: Vec<(String, u8)>,
+    /// Lo que contó el gestor: «modem estado» lo enseña.
+    notas: VecDeque<String>,
     /// El canal de `red` del programa, y la conexión propia cuando se pide.
     pub red_del_programa: Option<nv::Canal>,
     red: Option<Red>,
@@ -117,11 +121,27 @@ impl Nucleo {
             avisados: BTreeSet::new(),
             reiniciados: BTreeSet::new(),
             caidos: Vec::new(),
+            notas: VecDeque::new(),
             red_del_programa,
             red: None,
             siguiente: CLAVES_RED,
             proximo_ppp: i64::MAX,
         }
+    }
+
+    pub fn anotar(&mut self, texto: String) {
+        // Un reintento que falla igual no ocupa otra línea.
+        if self.notas.contains(&texto) {
+            return;
+        }
+        if self.notas.len() >= NOTAS {
+            self.notas.pop_front();
+        }
+        self.notas.push_back(texto);
+    }
+
+    pub fn notas(&self) -> impl Iterator<Item = &String> {
+        self.notas.iter()
     }
 
     pub fn parte(&mut self, id: u32) -> Option<&mut Parte> {

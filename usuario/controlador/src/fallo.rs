@@ -12,6 +12,8 @@ use biblioteca::Error;
 pub enum Causa {
     /// El aparato o el controlador no saben hacerlo, o no está escrito todavía.
     NoSoportado,
+    /// El módulo le preguntó y no es de los que maneja: no es una avería.
+    NoEsSuyo,
     /// El aparato ya no responde o se quitó.
     Ausente,
     /// El aparato no contestó a tiempo.
@@ -74,7 +76,7 @@ impl Fallo {
     /// El error del núcleo más parecido, para contestar por un canal.
     pub fn error(&self) -> Error {
         match self.causa {
-            Causa::NoSoportado => Error::NoSoportado,
+            Causa::NoSoportado | Causa::NoEsSuyo => Error::NoSoportado,
             Causa::Ausente | Causa::FaltaFirmware => Error::NoEncontrado,
             Causa::PlazoVencido => Error::PlazoVencido,
             Causa::Protocolo | Causa::Rechazado => Error::FormatoInvalido,
