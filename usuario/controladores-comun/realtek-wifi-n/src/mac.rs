@@ -89,11 +89,12 @@ pub(crate) fn antena(bus: &dyn Bus, v: &Variante) {
 
 /// Conmutador de antena y amplificadores, ya con la radio programada.
 pub(crate) fn tras_la_radio(bus: &dyn Bus, v: &Variante) {
-    if matches!(v.chip, Chip::R8192E | Chip::R8188E) {
-        return;
-    }
-    if v.chip != Chip::R8723B {
+    let primera = !matches!(v.chip, Chip::R8192E | Chip::R8188E | Chip::R8723B);
+    if primera {
         bus.escribir32(r::FPGA0_TX_INFO, 3);
+    }
+    // Por USB todos lo llevan; en los demás transportes, solo los que lo piden.
+    if primera || v.bus == TipoBus::Usb {
         let mut conmutador = r::FPGA0_RF_TRSW | r::FPGA0_RF_TRSWB | r::FPGA0_RF_ANTSW | r::FPGA0_RF_ANTSWB;
         conmutador |= (r::FPGA0_RF_ANTSW | r::FPGA0_RF_ANTSWB) << r::FPGA0_RF_BD_CTRL_SHIFT;
         // El 8188RU no conmuta su amplificador.
@@ -102,7 +103,9 @@ pub(crate) fn tras_la_radio(bus: &dyn Bus, v: &Variante) {
         }
         bus.escribir32(r::FPGA0_XAB_RF_SW_CTRL, conmutador);
     }
-    bus.escribir32(r::FPGA0_XA_RF_INT_OE, 0x66f6_0210);
+    if !matches!(v.chip, Chip::R8192E | Chip::R8188E) {
+        bus.escribir32(r::FPGA0_XA_RF_INT_OE, 0x66f6_0210);
+    }
 }
 
 fn llt_escribir(bus: &dyn Bus, pagina: u8, sigue: u8) -> Result<(), Fallo> {
@@ -149,10 +152,7 @@ pub(crate) fn limites(bus: &dyn Bus, v: &Variante) -> Result<(), Fallo> {
     let borde = p.total.saturating_add(1);
     bordes(bus, borde);
     bus.escribir8(r::TRXFF_BNDY, borde);
-    // El 8192E no lo usa. El 8723B por SDIO usa páginas de 128.
-    if v.chip != Chip::R8192E {
-        let de_256 = matches!(v.chip, Chip::R8188F | Chip::R8723B) && v.bus == TipoBus::Usb;
-        let t = u32::from(de_256);
+    if let Some(t) = chip::pagina(v) {
         bus.escribir8(r::PBP, ((t << r::PBP_PAGE_SIZE_RX_SHIFT) | (t << r::PBP_PAGE_SIZE_TX_SHIFT)) as u8);
     }
     if v.chip.llt_automatica() {

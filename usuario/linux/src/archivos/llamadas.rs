@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::montajes::{Montaje, Reparto};
+use super::montajes::{Montaje, Reparto, atributo};
 use super::reales;
 use super::rutas::{self, ACTUAL, Lugar, Opciones, debajo_de, hijo, padre, restringir};
 use super::{candados, memoria_temporal, virtuales};
@@ -177,9 +177,11 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         }
         465 => listar_extendidos(h, &de_ruta(h, a[0], a[1], a[2] as u32)?, a[3], a[4]),
         466 => quitar_extendido(h, &de_ruta(h, a[0], a[1], a[2] as u32)?, a[3]),
-        // La interfaz nueva de montajes, `quotactl_fd` y `cachestat`: como un
-        // núcleo que no los tiene, y los programas usan lo de siempre.
-        134 | 136 | 212 | 428..=433 | 442 | 443 | 451 | 457 | 458 | 467..=469 => Err(Errno::ENOSYS),
+        442 => cambiar_atributos_de_montaje(h, a[0] as i32, a[1], a[2] as u32, a[3], a[4]),
+        // Lo que monta por descriptores (`open_tree`, `move_mount`, `fsopen`…),
+        // `quotactl_fd` y `cachestat`: como un núcleo que no los tiene, y los
+        // programas usan lo de siempre.
+        134 | 136 | 212 | 428..=433 | 443 | 451 | 457 | 458 | 467..=469 => Err(Errno::ENOSYS),
         _ => Err(Errno::ENOSYS),
     }
 }
@@ -265,22 +267,28 @@ fn abrir(h: &Hilo, dirfd: i32, ruta: u64, banderas: u32, modo_pedido: u32) -> Re
     poner(h, a, banderas & o::CERRAR_AL_EJECUTAR != 0, 0)
 }
 
-/// `openat2`: comprueba lo que `openat` ignora.
-fn abrir_dos(h: &Hilo, dirfd: i32, ruta: u64, como: u64, largo: usize) -> Res {
-    if largo < 24 {
+/// Una estructura que crece con los núcleos: `largo` es la medida que conoce el
+/// programa. Lo de un núcleo más nuevo se admite si va en cero.
+fn leer_extensible<const N: usize>(dir: u64, largo: usize) -> Res<[u64; N]> {
+    if largo < N * 8 {
         return Err(Errno::EINVAL);
     }
     if largo > 4096 {
         return Err(Errno::E2BIG);
     }
-    let [banderas, modo_pedido, restricciones]: [u64; 3] = usuario::leer(como)?;
-    // Lo de un núcleo más nuevo se admite si va en cero.
-    for i in 24..largo {
-        let b: [u8; 1] = usuario::leer(como.checked_add(i as u64).ok_or(Errno::EFAULT)?)?;
+    let v = usuario::leer(dir)?;
+    for i in N * 8..largo {
+        let b: [u8; 1] = usuario::leer(dir.checked_add(i as u64).ok_or(Errno::EFAULT)?)?;
         if b[0] != 0 {
             return Err(Errno::E2BIG);
         }
     }
+    Ok(v)
+}
+
+/// `openat2`: comprueba lo que `openat` ignora.
+fn abrir_dos(h: &Hilo, dirfd: i32, ruta: u64, como: u64, largo: usize) -> Res {
+    let [banderas, modo_pedido, restricciones]: [u64; 3] = leer_extensible(como, largo)?;
     const CONOCIDAS: u32 = o::MODO
         | o::CREAR
         | o::EXCLUSIVO
@@ -1528,6 +1536,74 @@ fn opcion<'a>(opciones: &'a str, nombre: &str) -> Option<&'a str> {
     opciones.split(',').find_map(|o| o.strip_prefix(nombre)?.strip_prefix('='))
 }
 
+/// Las banderas de `mount` que cambian cómo se reparte un montaje.
+const PROPAGACION: u64 = 0xf << 17;
+
+/// El reparto que piden; solo puede ser uno.
+fn reparto_de(banderas: u64) -> Res<Reparto> {
+    const SIN_ENLAZAR: u64 = 1 << 17;
+    const PRIVADO: u64 = 1 << 18;
+    const ESCLAVO: u64 = 1 << 19;
+    const COMPARTIDO: u64 = 1 << 20;
+    match banderas {
+        SIN_ENLAZAR => Ok(Reparto::SinEnlazar),
+        PRIVADO => Ok(Reparto::Privado),
+        ESCLAVO => Ok(Reparto::Esclavo),
+        COMPARTIDO => Ok(Reparto::Compartido),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
+/// `mount_setattr`: cambia las opciones y el reparto del montaje que empieza en
+/// un lugar, o de él y todos los de debajo (`AT_RECURSIVE`): todos o ninguno.
+fn cambiar_atributos_de_montaje(h: &Hilo, dirfd: i32, ruta: u64, banderas: u32, como: u64, largo: u64) -> Res {
+    const RECURSIVO: u32 = 0x8000;
+    const CONOCIDOS: u64 = 0xf
+        | atributo::HORAS
+        | atributo::SIN_HORAS_EN_DIRECTORIOS
+        | atributo::CON_MAPA
+        | atributo::SIN_SEGUIR_ENLACES;
+    if banderas & !(AT_SIN_SEGUIR | AT_VACIA | AT_SIN_AUTOMONTAR | RECURSIVO) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let largo = usize::try_from(largo).map_err(|_| Errno::E2BIG)?;
+    let [poner, quitar, reparto, espacio]: [u64; 4] = leer_extensible(como, largo)?;
+    puede_montar(h)?;
+    if poner == 0 && quitar == 0 && reparto == 0 {
+        return Ok(0);
+    }
+    let reparto = if reparto == 0 { None } else { Some(reparto_de(reparto)?) };
+    if (poner | quitar) & !CONOCIDOS != 0 {
+        return Err(Errno::EINVAL);
+    }
+    // Las horas se cambian enteras: se quitan todas y se pone una.
+    let horas = (quitar & atributo::HORAS, poner & atributo::HORAS);
+    if !matches!(horas, (0, 0) | (atributo::HORAS, 0 | atributo::SIN_HORAS | atributo::HORAS_ESTRICTAS)) {
+        return Err(Errno::EINVAL);
+    }
+    if (poner | quitar) & atributo::CON_MAPA != 0 {
+        if poner & atributo::CON_MAPA != 0 {
+            obtener(h, i32::try_from(espacio).map_err(|_| Errno::EINVAL)?)?;
+        }
+        // Lo que contesta un sistema de archivos que no admite ver otros dueños.
+        return Err(Errno::EINVAL);
+    }
+    let mut lugar = lugar_en(h, dirfd, ruta, banderas)?;
+    let contexto = h.rutas();
+    let montajes = &contexto.montajes;
+    let recursivo = banderas & RECURSIVO != 0;
+    let turno = rutas::RENOMBRANDO.tomar();
+    lugar.corregir();
+    let id = lugar.montaje.as_ref().filter(|m| m.punto == lugar.ruta).map(|m| m.id).ok_or(Errno::EINVAL)?;
+    montajes.cambiar_atributos(id, recursivo, quitar, poner)?;
+    if let Some(r) = reparto {
+        montajes.fijar_reparto(id, r, recursivo)?;
+    }
+    drop(turno);
+    rutas::recortar_cambios();
+    Ok(0)
+}
+
 fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u64) -> Res {
     const SOLO_LECTURA: u64 = 1;
     const SIN_SUID: u64 = 2;
@@ -1537,14 +1613,11 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
     const ENLAZADO: u64 = 4096;
     const MOVER: u64 = 8192;
     const RECURSIVO: u64 = 16384;
-    const PROPAGACION: u64 = 0xf << 17;
+    const SIN_SEGUIR_ENLACES: u64 = 256;
     const SIN_HORAS: u64 = 1024;
     const SIN_HORAS_EN_DIRECTORIOS: u64 = 2048;
     const FIRMA: u64 = 0xc0ed_0000;
-    const SIN_ENLAZAR: u64 = 1 << 17;
-    const PRIVADO: u64 = 1 << 18;
-    const ESCLAVO: u64 = 1 << 19;
-    const COMPARTIDO: u64 = 1 << 20;
+    const HORAS_ESTRICTAS: u64 = 1 << 24;
     // La firma de los programas viejos no son banderas.
     let banderas = if banderas & 0xffff_0000 == FIRMA { banderas & 0xffff } else { banderas };
     puede_montar(h)?;
@@ -1561,13 +1634,7 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
     // El montaje del que `l` es la raíz.
     let de_raiz = |l: &Lugar| l.montaje.as_ref().filter(|m| m.punto == l.ruta).map(|m| m.id).ok_or(Errno::EINVAL);
     if banderas & PROPAGACION != 0 && banderas & (REMONTAR | ENLAZADO | MOVER) == 0 {
-        let reparto = match banderas & PROPAGACION {
-            SIN_ENLAZAR => Reparto::SinEnlazar,
-            PRIVADO => Reparto::Privado,
-            ESCLAVO => Reparto::Esclavo,
-            COMPARTIDO => Reparto::Compartido,
-            _ => return Err(Errno::EINVAL),
-        };
+        let reparto = reparto_de(banderas & PROPAGACION)?;
         let _turno = rutas::RENOMBRANDO.tomar();
         destino.corregir();
         montajes.fijar_reparto(de_raiz(&destino)?, reparto, banderas & RECURSIVO != 0)?;
@@ -1581,12 +1648,13 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         (SIN_EJECUTAR, ",noexec"),
         (SIN_HORAS, ",noatime"),
         (SIN_HORAS_EN_DIRECTORIOS, ",nodiratime"),
+        (SIN_SEGUIR_ENLACES, ",nosymfollow"),
     ] {
         if banderas & bit != 0 {
             opciones.push_str(nombre);
         }
     }
-    if banderas & SIN_HORAS == 0 {
+    if banderas & (SIN_HORAS | HORAS_ESTRICTAS) == 0 {
         opciones.push_str(",relatime");
     }
     if banderas & REMONTAR != 0 {
@@ -1742,9 +1810,9 @@ fn en_uso(id: u32) -> bool {
 // ---- Volúmenes ---------------------------------------------------------------
 
 /// `struct statfs` de x86_64.
-fn escribir_volumen(dir: u64, v: &EstadoVolumen, solo_lectura: bool) -> Res {
-    // `ST_VALID` y `ST_RDONLY`.
-    let banderas = 0x20 | v.banderas | u64::from(solo_lectura);
+fn escribir_volumen(dir: u64, v: &EstadoVolumen, del_montaje: u64) -> Res {
+    // `ST_VALID`.
+    let banderas = 0x20 | v.banderas | del_montaje;
     let crudo: [u64; 15] = [
         v.tipo,
         v.tamano_bloque,
@@ -1769,7 +1837,7 @@ fn escribir_volumen(dir: u64, v: &EstadoVolumen, solo_lectura: bool) -> Res {
 /// El de un lugar; los sistemas sin cuentas dan las de su tipo.
 fn volumen_de(h: &Hilo, lugar: &Lugar, destino: u64) -> Res {
     let tipo = lugar.montaje.as_ref().map(|m| m.tipo.as_str()).unwrap_or("");
-    let solo_lectura = lugar.montaje.as_ref().is_some_and(|m| m.solo_lectura);
+    let del_montaje = lugar.montaje.as_ref().map_or(0, |m| m.banderas_de_volumen());
     let v = match lugar.nodo.volumen(h) {
         Err(Errno::ENOSYS) => EstadoVolumen {
             tipo: match tipo {
@@ -1784,7 +1852,7 @@ fn volumen_de(h: &Hilo, lugar: &Lugar, destino: u64) -> Res {
         },
         v => v?,
     };
-    escribir_volumen(destino, &v, solo_lectura)
+    escribir_volumen(destino, &v, del_montaje)
 }
 
 fn estado_volumen(h: &Hilo, ruta: u64, destino: u64) -> Res {
@@ -1807,7 +1875,7 @@ fn estado_volumen_abierto(h: &Hilo, fd: i32, destino: u64) -> Res {
                 _ => 0x0904_1934,
             };
             let v = EstadoVolumen { tipo, tamano_bloque: 4096, nombre_maximo: 255, ..EstadoVolumen::default() };
-            escribir_volumen(destino, &v, false)
+            escribir_volumen(destino, &v, 0)
         }
     }
 }

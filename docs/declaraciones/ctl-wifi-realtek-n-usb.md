@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/wifi/realtek-n-usb
 depende_de: [controlador, biblioteca, realtek-wifi-n]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314, E-438]
+errores: [E-314, E-438, E-444]
 zonas_protegidas: []
 ---
 
@@ -31,7 +31,8 @@ No tiene zonas protegidas.
 
 ## Pruebas
 Ninguna automática. El 8188EUS `0bda:8179` ve las redes en la máquina real, pero no se
-conectó (2026-12-28, E-438); lo corregido está sin probar y los demás también. Datos según
+conectó (2026-12-28 y, con lo de E-438 instalado, 2026-12-29); lo de E-444 está sin probar y
+los demás chips también. Datos según
 [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta

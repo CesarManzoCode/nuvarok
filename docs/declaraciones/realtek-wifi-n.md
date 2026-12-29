@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores-comun/realtek-wifi-n
 depende_de: [controlador, biblioteca, realtek-wifi]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314, E-438, E-439, E-440, E-441]
+errores: [E-314, E-438, E-439, E-440, E-441, E-444]
 zonas_protegidas: []
 ---
 
@@ -41,13 +41,16 @@ desde `herramientas/`.
 - El reparto de páginas y el destino de las colas tienen que decir lo mismo para cada
   número de salidas (E-440).
 - `m8`, `m16` y `m32` quitan y luego ponen: las dos máscaras no se cruzan (E-441).
+- El tamaño de página (`chip::pagina`) es un código, no una medida, y tiene que ser el mismo con que se
+  cuentan el reparto, el borde y la tabla de páginas (E-444).
 - Largos y posiciones de lo recibido y del eFuse son datos sin confiar.
 - Lo que cambia entre chips va en la tabla de `chip.rs`, no en casos sueltos.
 
 ## Pruebas
 Ninguna automática. En la máquina real (2026-12-28) el 8188EUS por USB arranca y ve
-las redes, pero no se conectó: el punto no contestó a la autenticación. Lo corregido
-en E-438 a E-441 está sin probar, igual que los demás chips. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+las redes, pero no se conectó: el punto no contestó a la autenticación. Con lo de E-438 a
+E-441 instalado siguió igual (dicho por César el 2026-12-29). Lo de E-444 está sin probar,
+igual que los demás chips. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS

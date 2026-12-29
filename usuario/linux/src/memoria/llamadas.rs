@@ -727,7 +727,7 @@ impl EspacioLinux {
 
 /// El archivo está en un montaje `noexec`.
 fn sin_ejecutar(a: &Abierto) -> bool {
-    a.montaje().is_some_and(|m| m.opciones.split(',').any(|o| o == "noexec"))
+    a.montaje().is_some_and(|m| m.con_opcion("noexec"))
 }
 
 // ---------------------------------------------------------------------------

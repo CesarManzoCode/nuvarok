@@ -67,6 +67,18 @@ pub(crate) fn paginas(chip: Chip) -> Paginas {
     Paginas { total, alta, baja, normal }
 }
 
+/// El tamaño de página de los búferes como lo lleva `REG_PBP`: 0 = 64 bytes,
+/// 1 = 128, 2 = 256, 3 = 512, 4 = 1024. `None` = ese registro no se toca.
+pub(crate) fn pagina(v: &Variante) -> Option<u32> {
+    match v.chip {
+        Chip::R8192E => None,
+        Chip::R8192C | Chip::R8723A | Chip::R8188E => Some(1),
+        // Por SDIO el 8723B usa páginas de 128.
+        Chip::R8723B if v.bus != TipoBus::Usb => Some(1),
+        Chip::R8188F | Chip::R8723B => Some(2),
+    }
+}
+
 /// Límite del búfer de recepción (`REG_TRXFF_BNDY + 2`).
 pub(crate) fn borde_recepcion(chip: Chip) -> u16 {
     match chip {

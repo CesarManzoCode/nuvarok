@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -118,9 +118,16 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
     ni perder sus restricciones (`fijas`), y lo que se monte en ella no sale.
   - `/proc` y `/sys` solo se montan ahí si ya se ven enteros.
   - `pivot_root` vale en una copia; en el espacio de la distribución, `EINVAL`.
-  - `nodev` se cumple al abrir un aparato.
+  - `nodev` se cumple al abrir un aparato, y `nosymfollow` al seguir un enlace (`ELOOP`).
+- `mount_setattr` ([E-443](../errores/E-443.md); 2026-12-29, escrito, sin probar en la máquina real): opciones y reparto
+  de un montaje o de él y los de debajo, todos o ninguno (`Montajes::cambiar_opciones`, que también usa remontar).
+  `bwrap` no funciona sin ella. `statfs` informa las opciones del montaje.
 - Lo que falta:
-  - La interfaz nueva de montajes (`fsopen`, `move_mount`…) responde `ENOSYS`.
+  - Montar por descriptores (`open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`) responde `ENOSYS`,
+    igual que `statmount` y `listmount`.
+  - `mount_setattr` con `MOUNT_ATTR_IDMAP` da `EINVAL`: ningún sistema de archivos de aquí enseña otros dueños.
+  - Pasar un montaje a solo lectura no mira si hay archivos abiertos para escribir (`EBUSY`).
+  - Las opciones de horas (`noatime`, `nodiratime`, `relatime`) se guardan y se muestran, pero no cambian nada.
   - Al desmontar no se mira si están ocupadas las copias repartidas.
   - Borrar un directorio no quita lo que otro espacio tenga montado en él.
   - Si `/etc/mtab` es un archivo, muestra siempre los montajes de la

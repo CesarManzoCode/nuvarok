@@ -751,8 +751,12 @@ impl<'a> Paseo<'a> {
         Ok(())
     }
 
+    /// Va a seguir un enlace que está en el montaje de `actual`.
     fn contar_enlace(&mut self) -> Res<()> {
         self.enlaces += 1;
+        if self.actual.montaje.as_ref().is_some_and(|m| m.con_opcion("nosymfollow")) {
+            return Err(Errno::ELOOP);
+        }
         if self.enlaces > MAX_ENLACES || self.restricciones & restringir::SIN_ENLACES != 0 {
             return Err(Errno::ELOOP);
         }

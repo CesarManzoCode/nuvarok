@@ -79,6 +79,22 @@ pub mod fija {
     pub const SIN_EJECUTAR: u32 = 8;
 }
 
+/// Los atributos de un montaje, con los números de `mount_setattr`. Los cuatro
+/// primeros son los de [`fija`].
+pub mod atributo {
+    pub const LECTURA: u64 = 1;
+    /// El campo de las horas: vale una sola de sus opciones, y 0 es `relatime`.
+    pub const HORAS: u64 = 0x70;
+    pub const SIN_HORAS: u64 = 0x10;
+    pub const HORAS_ESTRICTAS: u64 = 0x20;
+    pub const SIN_HORAS_EN_DIRECTORIOS: u64 = 0x80;
+    pub const CON_MAPA: u64 = 0x10_0000;
+    pub const SIN_SEGUIR_ENLACES: u64 = 0x20_0000;
+    /// Cómo se llama cada uno en las opciones; las horas van aparte.
+    pub const NOMBRES: [(u64, &str); 5] =
+        [(2, "nosuid"), (4, "nodev"), (8, "noexec"), (SIN_HORAS_EN_DIRECTORIOS, "nodiratime"), (SIN_SEGUIR_ENLACES, "nosymfollow")];
+}
+
 /// `Montaje::sistema` de los archivos de Nuvarok: ahí `dentro` es una ruta suya.
 pub const DISCO: u32 = 0;
 
@@ -597,26 +613,51 @@ impl Montajes {
         self.colocar(en, copiar_arbol(&puestos, &en.ruta))
     }
 
-    /// `MS_REMOUNT` del montaje `id`: lo que ya estaba abierto ve también las
-    /// opciones nuevas.
+    /// `MS_REMOUNT` del montaje `id`.
     pub fn remontar(&self, id: u32, opciones: String, solo_lectura: bool) -> Res<()> {
+        self.cambiar_opciones(id, false, |m| (m.opciones, m.solo_lectura) = (opciones.clone(), solo_lectura))
+    }
+
+    /// `mount_setattr`: les quita y les pone atributos (`atributo::*`) al montaje
+    /// `id` y, si es `recursivo`, a todos los de debajo.
+    pub fn cambiar_atributos(&self, id: u32, recursivo: bool, quitar: u64, poner: u64) -> Res<()> {
+        self.cambiar_opciones(id, recursivo, |m| m.con_atributos(quitar, poner))
+    }
+
+    /// Cambia las opciones de todos o, si alguno no puede perder una de las suyas,
+    /// de ninguno. Lo que ya estaba abierto ve también las nuevas.
+    fn cambiar_opciones(&self, id: u32, recursivo: bool, cambiar: impl Fn(&mut Montaje)) -> Res<()> {
         let mut viejos: Vec<Arc<Montaje>> = Vec::new();
         let mut lista = self.lista.tomar();
-        let m = lista.iter().find(|m| m.id == id).ok_or(Errno::EINVAL)?;
-        let mut nuevo = (**m).clone();
-        (nuevo.opciones, nuevo.solo_lectura) = (opciones, solo_lectura);
-        if m.fijas & !nuevo.banderas() != 0 {
-            return Err(Errno::EPERM);
+        let mut suyos = arbol(&lista, id);
+        if suyos.is_empty() {
+            return Err(Errno::EINVAL);
         }
-        retocar(&mut lista, id, &mut viejos, |m| *m = nuevo);
-        let movidos = lista.iter().filter(|m| m.id == id).map(|m| Movido {
-            id,
+        if !recursivo {
+            suyos.truncate(1);
+        }
+        let mut nuevos = Vec::new();
+        for m in &suyos {
+            let mut nuevo = (**m).clone();
+            cambiar(&mut nuevo);
+            if m.fijas & !nuevo.banderas() != 0 {
+                return Err(Errno::EPERM);
+            }
+            nuevos.push(nuevo);
+        }
+        for nuevo in nuevos {
+            retocar(&mut lista, nuevo.id, &mut viejos, |m| *m = nuevo);
+        }
+        let movidos = lista.iter().filter(|m| suyos.iter().any(|x| x.id == m.id)).map(|m| Movido {
+            id: m.id,
             punto: m.punto.clone(),
             punto_nuevo: m.punto.clone(),
             pares: Vec::new(),
             montaje: Arc::downgrade(m),
         });
         self.anotar(DISCO, Vec::new(), movidos.collect());
+        // Primero la lista: soltar lo viejo puede hablarle al servicio.
+        drop(lista);
         Ok(())
     }
 
@@ -875,13 +916,48 @@ impl Montaje {
         }
     }
 
+    /// Tiene puesta la opción `nombre`.
+    pub fn con_opcion(&self, nombre: &str) -> bool {
+        self.opciones.split(',').any(|o| o == nombre)
+    }
+
+    /// Le quita y después le pone los `atributo::*` dados.
+    fn con_atributos(&mut self, quitar: u64, poner: u64) {
+        let horas = quitar & atributo::HORAS != 0;
+        let se_va = |o: &str| {
+            matches!(o, "" | "ro" | "rw")
+                || horas && matches!(o, "relatime" | "noatime")
+                || atributo::NOMBRES.iter().any(|(bit, nombre)| (quitar | poner) & bit != 0 && *nombre == o)
+        };
+        self.solo_lectura = poner & atributo::LECTURA != 0 || self.solo_lectura && quitar & atributo::LECTURA == 0;
+        let mut v: Vec<&str> = alloc::vec![if self.solo_lectura { "ro" } else { "rw" }];
+        v.extend(self.opciones.split(',').filter(|o| !se_va(o)));
+        v.extend(atributo::NOMBRES.iter().filter(|(bit, _)| poner & bit != 0).map(|x| x.1));
+        if horas {
+            match poner & atributo::HORAS {
+                0 => v.push("relatime"),
+                atributo::SIN_HORAS => v.push("noatime"),
+                // Las estrictas son no llevar ninguna.
+                _ => {}
+            }
+        }
+        self.opciones = v.join(",");
+    }
+
     /// Las `fija::*` que tiene puestas.
     pub fn banderas(&self) -> u32 {
-        let con = |nombre: &str| self.opciones.split(',').any(|o| o == nombre);
         [("nosuid", fija::SIN_SUID), ("nodev", fija::SIN_APARATOS), ("noexec", fija::SIN_EJECUTAR)]
             .iter()
-            .filter(|x| con(x.0))
+            .filter(|x| self.con_opcion(x.0))
             .fold(if self.solo_lectura { fija::LECTURA } else { 0 }, |b, x| b | x.1)
+    }
+
+    /// Las que da `statfs` (`ST_*`).
+    pub fn banderas_de_volumen(&self) -> u64 {
+        [("noatime", 1024), ("nodiratime", 2048), ("relatime", 4096), ("nosymfollow", 8192)]
+            .iter()
+            .filter(|x| self.con_opcion(x.0))
+            .fold(u64::from(self.banderas()), |b, x| b | x.1)
     }
 
     /// Pasa a un espacio de otro usuario.

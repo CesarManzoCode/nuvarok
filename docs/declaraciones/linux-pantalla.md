@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/{pantalla,sonido,camara.rs,camara}
 depende_de: [linux, escritorio, entorno, sonido, camara, teclado]
 decisiones: [D-015, D-021, D-031, D-035]
-errores: [E-252, E-318, E-442]
+errores: [E-252, E-318, E-442, E-443]
 zonas_protegidas:
   - ruta: usuario/linux/src/pantalla/superficie.rs#aplicar
     huella: ""
@@ -67,7 +67,8 @@ cada menú una ventana hija; el marco lo pone el escritorio.
     `true` al terminar bien y `LoadAFLines` lo toma por un error; visto en su código), y el de `org.freedesktop.UPower` es
     que la distribución no trae el paquete `upower`.
 - Visual Studio Code, instalado con `yay` en Arch, funcionó en la máquina real (dicho por César el 2026-12-28).
-- Brave se cerraba solo al cargar un icono: [E-442](../errores/E-442.md).
+- Brave se cerraba solo al cargar un icono, porque `bwrap` no podía arrancar: [E-442](../errores/E-442.md) y, con eso ya
+  instalado, [E-443](../errores/E-443.md) (2026-12-29, sin probar en la máquina real).
 - Componer (2026-12-23; escrito, sin probar en la máquina real): solo la zona que cambió. Sin giro ni escalado real
   (también con escala o `wp_viewport` si cada punto del búfer es uno de la superficie) se copia por filas, el daño
   que sube es el copiado, la superficie de más atrás que tapa la zona se copia sin mezclar y los tramos opacos de 16

@@ -137,7 +137,7 @@ fn puede_ejecutar(h: &Hilo, e: &Estado) -> bool {
 }
 
 fn con_opcion(l: &Lugar, cual: &str) -> bool {
-    l.montaje.as_ref().is_some_and(|m| m.opciones.split(',').any(|o| o == cual))
+    l.montaje.as_ref().is_some_and(|m| m.con_opcion(cual))
 }
 
 impl Programa {
