@@ -250,10 +250,10 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - Errores y faltantes: Ctrl+Mayús+C no copia en la terminal ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin
   `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede comprobar el chroot ([E-447](docs/errores/E-447.md)) y los
   programas de Linux no ven los aparatos de la máquina ([E-448](docs/errores/E-448.md)). Los cuatro arreglos están escritos
-  por orden suya (2026-12-29), sin compilar ni probar: pidió no compilar la imagen todavía.
+  por orden suya (2026-12-29), sin probar.
 - Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
-  de aplicaciones están escritos, sin compilar enteros ni probar. La opción de la terminal espera al menú de configuraciones, y él
-  pidió no generar la imagen sin ella.
+  de aplicaciones y la opción `escritorio.mostrar_terminal` están escritos. La imagen compila con ellos y con los arreglos de E-445 a E-448;
+  nada de eso está probado en la máquina real.
 
 ## Hecho
 

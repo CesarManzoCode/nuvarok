@@ -58,10 +58,13 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   suspender, reiniciar y apagar. Entre ellos, «Cámara y TV» de [aplicaciones](aplicaciones.md).
 - Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones y «Distribuciones de Linux…». Va por
   secciones: «Generales» y una por distribución con aplicaciones; buscar el nombre de la distribución da todas las suyas
-  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin compilar entero ni probar). No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
+  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin probar en la máquina real). No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
   que lo hace, para no esperar a quien se conecta con él.
+- `escritorio.mostrar_terminal` (de fábrica `no`): si se ve la terminal de un programa de Linux que abre su propia ventana. Sin
+  ella, sus mensajes se guardan y salen solo si termina con error sin que se haya abierto ninguna ventana desde que se lanzó
+  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin probar en la máquina real).
 - `ventanas::orden::SALIR` sale del escritorio; si hay más ventanas que la de quien lo pide, antes pregunta
-  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin compilar entero ni probar).
+  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin probar en la máquina real).
 - Esquinas redondas, borde con degradado, sombra, opacidad, desenfoque, animaciones y
   fondo en degradado, cada uno con su opción en `escritorio.*`.
 - Cada cambio de la configuración se aplica al momento; si `configuracion` no
@@ -164,8 +167,6 @@ puntero.
   se atienden antes que la principal.
 
 ### Lo que falta
-- No hay menú de configuraciones; al existir lleva la opción de mostrar la terminal al abrir un programa desde el
-  lanzador, desactivada de fábrica ([D-062](../decisiones/D-062.md)).
 - Lo del 2026-12-26: sin compilar ni probar.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.

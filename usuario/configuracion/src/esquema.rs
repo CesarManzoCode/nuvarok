@@ -498,6 +498,9 @@ claves! {
     "escritorio.al_iniciar" Lista(&[]), "terminal", "la próxima vez que se abra el escritorio", "Programas que se abren con el escritorio.",
         "Cada uno se abre en su ventana al arrancar el escritorio. Vacío = ninguno.",
         ["al_iniciar = terminal,archivos", "al_iniciar ="];
+    "escritorio.mostrar_terminal" SiNo, "no", ESCRITORIO, "Mostrar la terminal al abrir un programa de Linux desde la ventana de aplicaciones.",
+        "Con `si`, junto a un programa con ventana propia (un navegador, por ejemplo) sale una terminal con los mensajes que escribe; sirve para desarrollar. Con `no`, solo sale si el programa falla antes de abrir una ventana. Los programas que son de terminal la muestran siempre, y lo que se abre desde una terminal escribe en ella.",
+        ["mostrar_terminal = si"];
 
     "colores.fondo" Color, "#1a1b26", YA, "Fondo de las aplicaciones.",
         "El color de fondo de la terminal y de las aplicaciones de Nuvarok.",

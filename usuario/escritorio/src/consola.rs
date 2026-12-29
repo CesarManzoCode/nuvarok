@@ -16,8 +16,17 @@ pub struct Consola {
     pub canal: Canal,
     pub nombre: String,
     pub rejilla: Rejilla,
-    /// Nace con lo primero que el programa escribe.
+    /// Nace con lo primero que el programa escribe; la de uno que abre su propia
+    /// ventana, solo si se pide (`escritorio.mostrar_terminal`) o si falla.
     pub ventana: Option<u32>,
+    /// El programa abre su propia ventana: esta solo lleva sus mensajes.
+    pub aparte: bool,
+    /// Falló sin abrir nada: lo que dijo se pone a la vista.
+    pub por_mostrar: bool,
+    /// Ya escribió algo.
+    pub escrita: bool,
+    /// El programa cerró el canal.
+    pub cerrada: bool,
     /// La escala con que se dibujó, para saber en qué celda está el ratón.
     escala: i32,
     /// Lo que no cupo en el canal, en el orden en que se produjo.
@@ -25,8 +34,8 @@ pub struct Consola {
 }
 
 impl Consola {
-    pub fn nueva(canal: Canal, nombre: String) -> Consola {
-        let mut c = Consola { canal, nombre, rejilla: Rejilla::nueva(80, 25), ventana: None, escala: 1, pendientes: VecDeque::new() };
+    pub fn nueva(canal: Canal, nombre: String, aparte: bool) -> Consola {
+        let mut c = Consola { canal, nombre, rejilla: Rejilla::nueva(80, 25), ventana: None, aparte, por_mostrar: false, escrita: false, cerrada: false, escala: 1, pendientes: VecDeque::new() };
         c.mandar(Entrada::Tamano(80, 25));
         c
     }
@@ -86,8 +95,11 @@ impl Consola {
         self.mandar_todas(v);
     }
 
-    /// Lee lo que escribió: (hay algo nuevo, el programa cerró el canal).
+    /// Lee lo que escribió: (hay algo nuevo, el programa acaba de cerrar el canal).
     pub fn leer(&mut self) -> (bool, bool) {
+        if self.cerrada {
+            return (false, false);
+        }
         let mut cambio = false;
         // Con tope, para que uno que no calla no pare el escritorio.
         for _ in 0..64 {
@@ -99,10 +111,14 @@ impl Consola {
                     if self.pendientes.len() < 4096 {
                         self.mandar_todas(respuestas);
                     }
+                    self.escrita = true;
                     cambio = true;
                 }
                 Err(Error::DebeEsperar) => return (cambio, false),
-                Err(_) => return (cambio, true),
+                Err(_) => {
+                    self.cerrada = true;
+                    return (cambio, true);
+                }
             }
         }
         (cambio, false)

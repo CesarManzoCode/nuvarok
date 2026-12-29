@@ -70,6 +70,8 @@ pub struct Estilo {
     pub espacios: usize,
     pub barra_de_titulo: bool,
     pub al_iniciar: Vec<String>,
+    /// La terminal de los programas de Linux que abren su propia ventana.
+    pub mostrar_terminal: bool,
     /// Fondo, texto, tenue, acento, realce y error.
     pub colores: [u32; 6],
     pub raton_velocidad: i32,
@@ -154,6 +156,7 @@ impl Estilo {
             espacios: numero("escritorio.espacios", 9, 1, MAX_ESPACIOS as i64) as usize,
             barra_de_titulo: si("escritorio.barra_de_titulo", true),
             al_iniciar: lista("escritorio.al_iniciar", "terminal"),
+            mostrar_terminal: si("escritorio.mostrar_terminal", false),
             colores: [
                 tinte("colores.fondo", 0xff1a_1b26),
                 tinte("colores.texto", 0xffc0_caf5),

@@ -140,6 +140,8 @@ struct Programa {
     id: u32,
     nombre: String,
     proceso: Proceso,
+    /// Cuándo se lanzó.
+    desde: u64,
 }
 
 /// Lo que el ratón está haciendo con un botón apretado.
@@ -187,6 +189,9 @@ struct Escritorio {
     /// Esperas del puerto de lo ya soltado, por cancelar.
     por_cancelar: Vec<u64>,
     siguiente_programa: u32,
+    /// Cuándo creó un programa la última ventana. Las de Linux llegan todas por la
+    /// conexión de uno solo: no se sabe de cuál es cada una.
+    ultima_ventana: u64,
     cambios: Option<Cambios>,
     danos: DanosDelPlano,
     /// El puerto despierta con lo que avisa el servicio de video.
@@ -403,6 +408,7 @@ impl Escritorio {
     /// `nombre` es el de su ventana de terminal y el de sus avisos.
     fn lanzar_programa(&mut self, s: &mut Servidor, nombre: &str, archivo: &str, argumentos: &[&str], con_terminal: bool) -> R<()> {
         nv::medir::anotar(nv::medir::nota::LANZAR, 0, nombre.as_bytes());
+        let desde = ahora();
         let (nuestro, suyo) = Canal::crear()?;
         let terminal = if con_terminal { Some(Canal::crear()?) } else { None };
         let mut canales = alloc::vec![(sesion::ESCRITORIO, &suyo)];
@@ -417,16 +423,17 @@ impl Escritorio {
         // Sin esto solo se pierde el aviso de con qué código terminó.
         let _ = s.puerto.observar(&proceso, CLAVE_PROCESO + u64::from(id), senales::TERMINADO, modo_espera::UNA_VEZ);
         if let Some((nuestra, _)) = terminal {
-            let consola = Consola::nueva(nuestra, String::from(nombre));
+            let aparte = archivo == NOMBRE_APLICACIONES && argumentos.first() == Some(&"linux");
+            let consola = Consola::nueva(nuestra, String::from(nombre), aparte);
             s.observar(&consola.canal, CLAVE_CONSOLA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO)?;
             self.consolas.push((id, consola));
         }
-        self.programas.push(Programa { id, nombre: String::from(nombre), proceso });
+        self.programas.push(Programa { id, nombre: String::from(nombre), proceso, desde });
         Ok(())
     }
 
     /// Las de terminal van en la ventana de terminal; las demás abren sus
-    /// ventanas, y lo que escriban va a una terminal aparte.
+    /// ventanas, y lo que escriban va a una terminal aparte (`Consola::aparte`).
     fn abrir_de_linux(&mut self, s: &mut Servidor, nombre: &str, distribucion: &str, orden: &[String], en_terminal: bool) {
         let mut argumentos = alloc::vec![if en_terminal { "terminal" } else { "linux" }, distribucion];
         argumentos.extend(orden.iter().map(String::as_str));
@@ -501,7 +508,17 @@ impl Escritorio {
     fn termino(&mut self, id: u32) {
         let Some(i) = self.programas.iter().position(|p| p.id == id) else { return };
         let p = self.programas.remove(i);
-        match p.proceso.codigo_salida() {
+        let codigo = p.proceso.codigo_salida();
+        if let Some(i) = self.consolas.iter().position(|c| c.0 == id && c.1.ventana.is_none()) {
+            let consola = &mut self.consolas[i].1;
+            if codigo != Ok(0) && self.ultima_ventana < p.desde {
+                // Falló al abrir: lo que dijo, o lo que llegue a decir, se muestra.
+                (consola.aparte, consola.por_mostrar) = (false, true);
+            } else if consola.cerrada {
+                self.consolas.remove(i);
+            }
+        }
+        match codigo {
             Ok(0) => {}
             Ok(codigo) => self.aviso(&p.nombre, &format!("terminó con el código {}", codigo)),
             Err(e) => self.aviso(&p.nombre, &format!("terminó y no se sabe cómo: {}", e.nombre())),
@@ -519,10 +536,14 @@ impl Escritorio {
                 v.titulo = String::from(titulo);
                 self.danos.todo();
             }
-            if cambio && consola.ventana.is_none() && self.gestor.cuantas() < MAXIMO_VENTANAS {
+            let mostrar = consola.escrita
+                && (consola.por_mostrar || cambio && (!consola.aparte || self.estilo.mostrar_terminal));
+            let nueva = mostrar && consola.ventana.is_none() && self.gestor.cuantas() < MAXIMO_VENTANAS;
+            if nueva {
                 let e = self.estilo.escala;
                 let id = self.gestor.crear(&consola.nombre, (80 * 8 * e, 25 * 16 * e), false, ahora());
                 consola.ventana = Some(id);
+                consola.por_mostrar = false;
                 self.danos.todo();
             }
             if cerrada {
@@ -535,15 +556,17 @@ impl Escritorio {
                     self.quitar_ventana(id, false);
                     continue;
                 }
-                if consola.ventana.is_some() {
+                if consola.escrita {
                     consola.rejilla.escribir("\n[el programa terminó]\n");
                 }
             }
-            if (cambio || cerrada) && consola.ventana.is_some() {
+            if (cambio || cerrada || nueva) && consola.ventana.is_some() {
                 self.pintar_consola(i);
             }
-            // La que se quedó sin programa y sin ventana ya no hace nada.
-            if cerrada && self.consolas[i].1.ventana.is_none() {
+            // La que se quedó sin programa y sin ventana ya no hace nada; si falta
+            // saber cómo terminó el suyo, lo decide `termino`.
+            let c = &self.consolas[i].1;
+            if c.cerrada && c.ventana.is_none() && !(c.por_mostrar && c.escrita) && !self.programas.iter().any(|p| p.id == programa) {
                 self.consolas.remove(i);
             }
         }
@@ -1946,6 +1969,7 @@ impl Escritorio {
             self.gestor.quitar_marco(id, ahora());
         }
         nv::medir::anotar(nv::medir::nota::VENTANA, u64::from(id), titulo.as_bytes());
+        self.ultima_ventana = ahora();
         let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);
         self.enlaces.push(Enlace {
             ventana: id,
@@ -2495,6 +2519,7 @@ pub fn correr(
         consolas: Vec::new(),
         por_cancelar: Vec::new(),
         siguiente_programa: 1,
+        ultima_ventana: 0,
         cambios: None,
         danos,
         oye_pantallas: false,

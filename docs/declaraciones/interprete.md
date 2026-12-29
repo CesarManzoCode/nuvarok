@@ -20,7 +20,7 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   solo esa orden y devuelve 0 o 1 (2026-12-24, escrito, sin probar en la máquina real).
 - En una ventana del escritorio `salir` (`exit`) cierra solo esa terminal, y en la consola, la sesión. `escritorio` entra al
   escritorio y, dentro de él, le pide salir con `ventanas::orden::SALIR` ([D-062](../decisiones/D-062.md); 2026-12-29,
-  escrito, sin compilar entero ni probar).
+  escrito, sin probar en la máquina real).
 - Comillas, `\`, `;`, `&&`, `|` entre órdenes propias, `<` `>` `>>`,
   variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
   `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte
