@@ -485,7 +485,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] SPI de Intel y AMD ([controladores-spi](docs/declaraciones/controladores-spi.md))
   - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
   - [~] I3C ([controladores-i3c](docs/declaraciones/controladores-i3c.md))
-- [ ] 32. Almacenamiento
+- [~] 32. Almacenamiento
   - [~] Interfaz común y AHCI de cualquier fabricante, con FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
   - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
   - [~] IDE/PATA y SATA de otros fabricantes ([ide](docs/declaraciones/ctl-almacenamiento-ide.md), [sata-propia](docs/declaraciones/ctl-almacenamiento-sata-propia.md)), también en modo compatible
@@ -500,7 +500,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)), NVMe de RST en AHCI y RAID del firmware IMSM, DDF y Promise, también RAID 1, 5 y 10 con escritura y reconstrucción ([raid](docs/declaraciones/raid.md))
   - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)), en la consola y el escritorio, con sesión entera y CD-TEXT
   - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)), con sus órdenes de consola
-- [ ] 33. Red por cable
+- [~] 33. Red por cable
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
   - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
@@ -522,20 +522,20 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB: CDC-ECM, CDC-NCM, EEM y RNDIS ([usb-cdc](docs/declaraciones/ctl-red-usb-cdc.md)); MBIM va con los módems
   - [~] Anclaje de Android ([usb](docs/declaraciones/usb.md)) y de iPhone ([usb-iphone](docs/declaraciones/ctl-red-usb-iphone.md)); el iPhone recuerda la confianza
   - [~] Módems 4G y 5G por USB y PCIe, con APN, PIN y eSIM; falta el XMM sin firmware grabado ([modem](docs/declaraciones/modem.md))
-- [ ] 34. Wifi
+- [~] 34. Wifi
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
   - [~] Intel, de la serie 1000 al BE211, con los límites de potencia de cada equipo y despertar por la red ([intel](docs/declaraciones/ctl-wifi-intel.md), [intel-dvm](docs/declaraciones/ctl-wifi-intel-dvm.md))
   - [~] Realtek PCIe a/b/g/n, ac, ax y be: 8922A con dos enlaces y 160 MHz, y 8922D con uno y 80 MHz ([realtek-ax](docs/declaraciones/ctl-wifi-realtek-ax.md), [realtek-ac](docs/declaraciones/ctl-wifi-realtek-ac.md), [realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek USB a/b/g/n, ac, ax y be con el 8922A ([realtek-ax](docs/declaraciones/ctl-wifi-realtek-ax.md), [realtek-ac](docs/declaraciones/ctl-wifi-realtek-ac.md), [realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
-  - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
+  - [~] Realtek SDIO: 8723BS, 8852AS, 8852BS y 8851BS; faltan el 8189ES/FS, el 8852BT, el 8852C y el 8922, sin fuente o firmware públicos ([realtek-ax](docs/declaraciones/ctl-wifi-realtek-ax.md), [realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
   - [~] Qualcomm Atheros: ath5k, ath9k y sus USB, ath6kl, ath10k, ath11k y ath12k con 802.11be ([ath5k](docs/declaraciones/ctl-wifi-ath5k.md), [ath9k](docs/declaraciones/ctl-wifi-ath9k.md), [ath9k-htc](docs/declaraciones/ctl-wifi-ath9k-htc.md), [carl9170](docs/declaraciones/ctl-wifi-carl9170.md), [ath6kl](docs/declaraciones/ctl-wifi-ath6kl.md), [ath10k](docs/declaraciones/ctl-wifi-ath10k.md), [ath11k](docs/declaraciones/ctl-wifi-ath11k.md), [ath12k](docs/declaraciones/ctl-wifi-ath12k.md))
   - [~] MediaTek: MT7601U, MT76x0 a MT7650, MT7603, MT7611 a MT7663, MT7915/7916, MT7921/7922/7902/7925/7927 y MT7990/7992/7996, con ax, be, potencia por región, ahorro y radares sin probar con pulsos reales; falta el MT7928, sin firmware publicado ([mt7601u](docs/declaraciones/ctl-wifi-mt7601u.md), [mt76x](docs/declaraciones/ctl-wifi-mt76x.md), [mt7915](docs/declaraciones/ctl-wifi-mt7915.md), [mt792x](docs/declaraciones/ctl-wifi-mt792x.md))
   - [~] Ralink RT2400 a RT5592 y RT3593 por PCI y USB ([ralink](docs/declaraciones/ctl-wifi-ralink.md))
   - [~] Broadcom FullMAC (PCIe, USB y SDIO), SoftMAC de tipo G, N, LCN, LP y HT, y Marvell ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [smac](docs/declaraciones/ctl-wifi-broadcom-smac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
   - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
-- [ ] 35. Bluetooth
+- [~] 35. Bluetooth
   - [~] Transportes USB, UART, SDIO y PCIe de Intel ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
   - [~] Firmware Intel ([ctl-bluetooth-intel](docs/declaraciones/ctl-bluetooth-intel.md))
   - [~] Firmware Realtek ([ctl-bluetooth-realtek](docs/declaraciones/ctl-bluetooth-realtek.md))
@@ -550,7 +550,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] LE Audio con LC3 y Auracast; faltan los perfiles de medios y de llamada ([bluetooth](docs/declaraciones/bluetooth.md))
   - [~] Transferencia de archivos, contactos y mensajes; faltan enviar y los avisos de mensajes ([bluetooth](docs/declaraciones/bluetooth.md))
   - [~] Red por Bluetooth (PAN) ([bluetooth](docs/declaraciones/bluetooth.md))
-- [ ] 36. Video
+- [~] 36. Video
   - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] AMD GCN: pantalla, dibujo, UVD, VCE y energía, con los relojes por SMC; falta el SMC de Vega M ([radeon-gcn](docs/declaraciones/ctl-video-radeon-gcn.md))
   - [~] AMD Vega: motores, pantalla, dibujo, video y energía ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md), [motores](docs/declaraciones/video-motores.md))
@@ -567,7 +567,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Varias pantallas y equipos con dos gráficas, con la dedicada sin alimentación por ACPI; falta en las AMD Navi, que van detrás de sus propios puentes ([video](docs/declaraciones/video.md))
   - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
   - [~] virtio-gpu, QXL, Bochs, VMware, VirtualBox y Hyper-V ([virtio-gpu](docs/declaraciones/ctl-video-virtio-gpu.md), [qxl](docs/declaraciones/ctl-video-qxl.md), [bochs](docs/declaraciones/ctl-video-bochs.md), [vmware-svga](docs/declaraciones/ctl-video-vmware-svga.md), [vbox](docs/declaraciones/ctl-video-vbox.md), [hyperv](docs/declaraciones/ctl-video-hyperv.md))
-- [ ] 37. Sonido
+- [~] 37. Sonido
   - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
   - [~] Realtek ([ctl-sonido-realtek](docs/declaraciones/ctl-sonido-realtek.md))
   - [~] Conexant ([ctl-sonido-conexant](docs/declaraciones/ctl-sonido-conexant.md))
@@ -582,7 +582,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB Audio 1, 2, 3 y 4 ([ctl-sonido-usb-audio](docs/declaraciones/ctl-sonido-usb-audio.md))
   - [~] MIDI por USB y serie ([usb-midi](docs/declaraciones/ctl-sonido-usb-midi.md), [midi-serie](docs/declaraciones/ctl-sonido-midi-serie.md))
   - [~] HDMI y DisplayPort de Intel y NVIDIA, con aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
-- [ ] 38. Entrada
+- [~] 38. Entrada
   - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
   - [~] HID por I2C y Bluetooth ([hid-i2c](docs/declaraciones/ctl-entrada-hid-i2c.md), [bluetooth](docs/declaraciones/ctl-entrada-bluetooth.md))
   - [~] Touchpads de precisión con gestos ([precision](docs/declaraciones/ctl-entrada-precision.md), [entrada](docs/declaraciones/entrada.md))
@@ -598,7 +598,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Receptores Logitech, con emparejar y desemparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
   - [~] Distribuciones de teclado de todos los idiomas, también para Wayland y X11 ([teclado](docs/declaraciones/teclado.md))
   - [~] Teclas especiales de portátiles, modo avión y bloqueo de la sesión ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
-- [ ] 39. Cámaras, impresión y periféricos
+- [~] 39. Cámaras, impresión y periféricos
   - [~] UVC, con su ventana, sus permisos y los programas de Linux por V4L2 ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
   - [~] MIPI Intel IPU3, IPU6 y IPU7, con enfoque y dos sensores a la vez en IPU6 y IPU7 ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
   - [~] MIPI AMD con ISP 4.1.1 ([isp4](docs/declaraciones/ctl-camara-isp4.md))
@@ -614,7 +614,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] NFC, con emulación de etiquetas ([nfc](docs/declaraciones/ctl-periferico-nfc.md))
   - [~] FIDO2; solo reconoce las llaves de su lista ([fido](docs/declaraciones/ctl-periferico-fido.md))
   - [~] Sintonizadores de TV RTL2832U, Siano y em28xx, con satélite, ATSC, sonido y mando a distancia; faltan otras placas em28xx ([tv-usb](docs/declaraciones/ctl-camara-tv-usb.md))
-- [ ] 40. Portátiles, sensores y aceleradores
+- [~] 40. Portátiles, sensores y aceleradores
   - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura, ventiladores, luces y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
   - [~] ASUS ([asus](docs/declaraciones/ctl-plataforma-asus.md))
   - [~] Lenovo, con el cambio de gráfica y la sobremarcha de las Legion; falta el modo «solo integrada automático» ([lenovo-ideapad](docs/declaraciones/ctl-plataforma-lenovo-ideapad.md), [lenovo-thinkpad](docs/declaraciones/ctl-plataforma-lenovo-thinkpad.md), [lenovo-wmi](docs/declaraciones/ctl-plataforma-lenovo-wmi.md))
