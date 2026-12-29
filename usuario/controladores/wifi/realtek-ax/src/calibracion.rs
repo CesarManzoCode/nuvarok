@@ -293,10 +293,11 @@ pub fn en_el_canal(
     ordenes: &mut Ordenes,
     s: &Sintonia,
     rfe: u8,
-    lazo: Option<&tssi::Datos>,
+    mut lazo: Option<&mut tssi::Datos>,
     corte: u8,
     completa: bool,
 ) -> Result<Option<dpd::Seguimiento>, Fallo> {
+    let hay_lazo = lazo.is_some();
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
     let mut resultado = match chip {
@@ -316,20 +317,20 @@ pub fn en_el_canal(
         };
     }
     // El lazo de potencia se prepara en cada canal, también al recorrerlos.
-    if let Some(datos) = lazo.filter(|_| resultado.is_ok()) {
+    if let Some(datos) = lazo.take().filter(|_| resultado.is_ok()) {
         resultado = tssi::poner_canal(r, chip, datos, s, completa);
     }
     let mut predistorsion = None;
     if completa && resultado.is_ok() {
         resultado = match chip {
-            Chip::R8852a => dpd_8852a::calibrar(r, s, lazo.is_some(), rfe, corte).map(|d| predistorsion = Some(d)),
+            Chip::R8852a => dpd_8852a::calibrar(r, s, hay_lazo, rfe, corte).map(|d| predistorsion = Some(d)),
             Chip::R8852b | Chip::R8852bt => {
-                dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d))
+                dpd::calibrar(r, chip, s, hay_lazo, corte).map(|d| predistorsion = Some(d))
             }
-            Chip::R8851b => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte)
+            Chip::R8851b => dpd_juegos::calibrar(r, chip, s, hay_lazo, corte)
                 .map(|[t, _]| predistorsion = t.map(dpd::Seguimiento::Una)),
             // Solo el primer corte corre la curva con la temperatura.
-            Chip::R8852c => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte).map(|t| {
+            Chip::R8852c => dpd_juegos::calibrar(r, chip, s, hay_lazo, corte).map(|t| {
                 predistorsion = (corte == 0).then_some(dpd::Seguimiento::PrimerCorte(t));
             }),
             _ => Ok(()),
@@ -365,7 +366,7 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 /// El umbral de detección según la señal de quien está más lejos (DIG): con
 /// enlace, lo que llegue mucho más débil que eso no ocupa la radio. `senal` en
 /// dBm; `None` sin enlace.
-pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>) {
+pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>, banda_base: u8) {
     // La escala es la señal más 110; sin enlace vale 22.
     let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
     // Los 802.11ax descuentan además 7 por su filtro de banda lateral.
@@ -380,10 +381,12 @@ pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, sen
         return;
     }
     if chip.es_be() {
-        r.poner_campo32(0x2_6a74, 0x07c0, umbral as u32);
-        r.poner32(0x2_6a74, 1 << 30);
-        r.poner32(0x2_6718, 1 << 30);
-        r.poner_campo32(0x2_6708, 0xff00_0000, cck as u32 & 0xff);
+        // La segunda banda base del 8922A tiene estas páginas 0x1000 más allá.
+        let en = u32::from(banda_base & 1) * 0x1000;
+        r.poner_campo32(0x2_6a74 + en, 0x07c0, umbral as u32);
+        r.poner32(0x2_6a74 + en, 1 << 30);
+        r.poner32(0x2_6718 + en, 1 << 30);
+        r.poner_campo32(0x2_6708 + en, 0xff00_0000, cck as u32 & 0xff);
         return;
     }
     let (registro, activar) =

@@ -10,9 +10,11 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato;
 use controlador::Avisos;
+use controlador::buses::sdio::AparatoSdio;
 use controlador::buses::usb::{AparatoUsb, TipoPunto, Transferencia, Velocidad};
 use controlador::espera;
 use controlador::fallo::{Causa, Con, Fallo};
+use controlador::pci::capacidades::id;
 use controlador::pci::{Capacidades, Coherente, Dma, Registros, Vectores, dma};
 use realtek_wifi::pcie::Mmio;
 use realtek_wifi::usb::Usb;
@@ -22,13 +24,14 @@ use realtek_wifi::{Camino, Regs, Via};
 use crate::anillos::{self, Entrega, Marca, Salidas, TRAMA_MAXIMA};
 use crate::chip::Chip;
 use crate::descriptor::Descriptor;
+use crate::sdio::Sdio;
 use crate::{be, enlace, recepcion};
 
 const BAR: u32 = 2;
 /// Hasta el puerto de acceso indirecto (`0x40000`).
 const BAR_MINIMO: usize = 0x40100;
 /// Interrupción por PCIe, o lectura terminada por USB.
-const AVISO_RECEPCION: u32 = 1;
+pub const AVISO_RECEPCION: u32 = 1;
 const AVISO_ENVIO: u32 = 2;
 
 const TAMANO_RANURA: usize = 4096;
@@ -37,8 +40,9 @@ const ENTRADAS: usize = 16;
 const ENTRADAS_8922D: usize = 64;
 const ENTRADAS_RX: usize = 32;
 const TAMANO_RX: usize = 12 * 1024;
-/// Informes de entrega que el firmware distingue por USB (número de 4 bits).
-const INFORMES_USB: usize = 16;
+/// Informes de entrega que el firmware distingue por USB y SDIO (número de 4
+/// bits).
+const INFORMES: usize = 16;
 
 /// Los registros que cambian entre el PCIe del 8852C y el de los demás.
 struct Mapa {
@@ -192,20 +196,77 @@ pub struct UsbAx {
     usb: Usb,
     avisos: Avisos,
     salida: u8,
-    /// Tramas que esperan su informe de entrega, por su número.
-    esperan: [Option<EsperaUsb>; INFORMES_USB],
-    siguiente: u8,
+    informes: Informes,
+}
+
+pub struct SdioAx {
+    pub tarjeta: Sdio,
+    informes: Informes,
 }
 
 #[derive(Clone, Copy)]
-struct EsperaUsb {
+struct Espera {
     para: Marca,
     edad: u8,
+}
+
+/// Las tramas que esperan su informe de entrega, por su número.
+#[derive(Default)]
+struct Informes {
+    esperan: [Option<Espera>; INFORMES],
+    siguiente: u8,
+}
+
+impl Informes {
+    /// Pide el informe en el descriptor de una trama marcada y da su número.
+    fn pedir(&mut self, d: &mut Descriptor, para: Marca) -> Option<u8> {
+        (para.marca != 0).then(|| {
+            let numero = self.siguiente;
+            self.siguiente = (numero + 1) % INFORMES as u8;
+            d.informe = Some(numero);
+            d.intentos = Some(8);
+            numero
+        })
+    }
+
+    fn esperar(&mut self, numero: Option<u8>, para: Marca) {
+        if let Some(e) = numero.and_then(|n| self.esperan.get_mut(usize::from(n))) {
+            *e = Some(Espera { para, edad: 0 });
+        }
+    }
+
+    fn cumplir(&mut self, numero: u8, acusada: bool, entregas: &mut Vec<Entrega>) {
+        if let Some(e) = self.esperan.get_mut(usize::from(numero)).and_then(Option::take) {
+            entregas.push(Entrega { para: e.para, acusada });
+        }
+    }
+
+    /// Lo que lleva demasiado sin informe se da por perdido.
+    fn envejecer(&mut self, entregas: &mut Vec<Entrega>) {
+        for e in &mut self.esperan {
+            if let Some(v) = e {
+                v.edad = v.edad.saturating_add(1);
+                if v.edad > 2 {
+                    entregas.push(Entrega { para: v.para, acusada: false });
+                    *e = None;
+                }
+            }
+        }
+    }
+
+    fn abandonar(&mut self, entregas: &mut Vec<Entrega>) {
+        for e in &mut self.esperan {
+            if let Some(v) = e.take() {
+                entregas.push(Entrega { para: v.para, acusada: false });
+            }
+        }
+    }
 }
 
 pub enum Bus {
     Pcie(Box<Pcie>),
     Usb(Box<UsbAx>),
+    Sdio(Box<SdioAx>),
 }
 
 impl Camino for Bus {
@@ -213,6 +274,7 @@ impl Camino for Bus {
         match self {
             Bus::Pcie(_) => Via::Pcie,
             Bus::Usb(_) => Via::Usb,
+            Bus::Sdio(_) => Via::Sdio,
         }
     }
 
@@ -220,6 +282,7 @@ impl Camino for Bus {
         match self {
             Bus::Pcie(p) => p.mmio.leer(dir, ancho),
             Bus::Usb(u) => u.usb.leer(dir, ancho),
+            Bus::Sdio(s) => s.tarjeta.leer(dir, ancho),
         }
     }
 
@@ -227,6 +290,7 @@ impl Camino for Bus {
         match self {
             Bus::Pcie(p) => p.mmio.escribir(dir, ancho, valor),
             Bus::Usb(u) => u.usb.escribir(dir, ancho, valor),
+            Bus::Sdio(s) => s.tarjeta.escribir(dir, ancho, valor),
         }
     }
 }
@@ -273,7 +337,11 @@ pub fn usb(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Bus, Fallo> {
         .map(|p| p.direccion)
         .ok_or_else(|| Fallo::protocolo("el aparato USB no tiene un tercer punto de salida para las órdenes"))?;
     let usb = Usb::nuevo(aparato, avisos.duplicar()?, AVISO_RECEPCION, AVISO_ENVIO)?;
-    Ok(Bus::Usb(Box::new(UsbAx { usb, avisos, salida, esperan: [None; INFORMES_USB], siguiente: 0 })))
+    Ok(Bus::Usb(Box::new(UsbAx { usb, avisos, salida, informes: Informes::default() })))
+}
+
+pub fn sdio(aparato: Box<dyn AparatoSdio>, avisos: Avisos) -> Result<Bus, Fallo> {
+    Ok(Bus::Sdio(Box::new(SdioAx { tarjeta: Sdio::nuevo(aparato, avisos)?, informes: Informes::default() })))
 }
 
 impl Pcie {
@@ -352,7 +420,7 @@ impl Pcie {
         }
         let (m_hci, m_rx, m_modo, m_canales) = match &*r.bus {
             Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci, p.mapa.rx_modo, p.mapa.canales),
-            Bus::Usb(_) => return Ok(()),
+            Bus::Usb(_) | Bus::Sdio(_) => return Ok(()),
         };
         let (dir_total, total) = parada_total(chip);
         enlace::pcie_antes(r, chip, corte)?;
@@ -570,22 +638,27 @@ impl UsbAx {
             return Err(Fallo::no_soportado("el aparato USB no tiene un punto de salida para ese canal"));
         }
         let mut d = *d;
-        let numero = (para.marca != 0).then(|| {
-            let numero = self.siguiente;
-            self.siguiente = (numero + 1) % INFORMES_USB as u8;
-            d.informe = Some(numero);
-            d.intentos = Some(8);
-            numero
-        });
+        let numero = self.informes.pedir(&mut d, para);
         let mut v = Vec::with_capacity(56 + trama.len());
         d.armar(chip, Via::Usb, 0, &mut v);
         v.extend_from_slice(trama);
         self.usb.enviar(n, v)?;
-        if let Some(numero) = numero {
-            if let Some(e) = self.esperan.get_mut(usize::from(numero)) {
-                *e = Some(EsperaUsb { para, edad: 0 });
-            }
-        }
+        self.informes.esperar(numero, para);
+        Ok(())
+    }
+}
+
+impl SdioAx {
+    fn enviar(&mut self, chip: Chip, d: &Descriptor, trama: &[u8], para: Marca) -> Result<(), Fallo> {
+        let mut d = *d;
+        let numero = self.informes.pedir(&mut d, para);
+        let mut v = Vec::with_capacity(56 + trama.len());
+        d.armar(chip, Via::Sdio, 0, &mut v);
+        v.extend_from_slice(trama);
+        // La cabecera de cifrado que mete el chip.
+        let extra = if d.cifrado.is_some_and(|c| c.numero.is_some()) { 8 } else { 0 };
+        self.tarjeta.enviar(usize::from(d.canal), v, trama.len(), extra)?;
+        self.informes.esperar(numero, para);
         Ok(())
     }
 }
@@ -595,6 +668,15 @@ impl Bus {
     pub fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         match r.via() {
             Via::Pcie => Pcie::preparar(r, chip, corte),
+            Via::Sdio => {
+                // Relleno de datos, envío sumando tramas de ocho en ocho bytes,
+                // recepción sin máscara de lectura y aviso de errores de suma.
+                r.poner32(0x0074, 1 << 19);
+                let v = r.l32(0x1000);
+                r.e32(0x1000, (v & !(1 << 13)) | 1 << 3);
+                r.poner16(0x1084, 1 << 9);
+                r.comprobar("preparar el enlace SDIO")
+            }
             // En los 802.11be no hay nada propio del enlace USB que preparar.
             _ if chip.es_be() => Ok(()),
             _ => {
@@ -612,9 +694,37 @@ impl Bus {
     /// La velocidad del bus USB; nada por PCIe.
     pub fn velocidad(&self) -> Option<Velocidad> {
         match self {
-            Bus::Pcie(_) => None,
+            Bus::Pcie(_) | Bus::Sdio(_) => None,
             Bus::Usb(u) => Some(u.usb.aparato.velocidad()),
         }
+    }
+
+    /// Puede levantar la señal PCI que despierta al equipo (PME desde D3).
+    pub fn puede_despertar(&self) -> bool {
+        let Bus::Pcie(p) = self else { return false };
+        let caps = Capacidades::de(&p._aparato);
+        let Ok(Some(c)) = caps.buscar(id::ENERGIA) else { return false };
+        caps.leer16(c + 2).is_ok_and(|v| v & 1 << 14 != 0)
+    }
+
+    /// Con `true`, habilita la PME y pasa a D3; con `false`, la quita y vuelve a
+    /// D0. Devuelve si la PME estaba levantada.
+    pub fn velar(&self, si: bool) -> Result<bool, Fallo> {
+        let Bus::Pcie(p) = self else { return Err(Fallo::no_soportado("despertar al equipo por este bus")) };
+        let caps = Capacidades::de(&p._aparato);
+        let c = caps.buscar(id::ENERGIA)?.ok_or_else(|| Fallo::no_soportado("PME (sin capacidad de energía PCI)"))?;
+        // Estado y control: PME_En (bit 8), PME_Status (15, se borra con un uno).
+        let v = caps.leer16(c + 4)?;
+        let limpio = v & !(1 << 8 | 1 << 15);
+        if si {
+            // Primero en cero: el paso a uno es lo que se toma como el pedido.
+            caps.escribir16(c + 4, limpio)?;
+            caps.escribir16(c + 4, limpio | 1 << 15 | 1 << 8 | 3)?;
+        } else {
+            caps.escribir16(c + 4, limpio | 1 << 15)?;
+            caps.despertar()?;
+        }
+        Ok(v != u16::MAX && v & 1 << 15 != 0)
     }
 
     /// La sincronía extendida del enlace, en el espacio de configuración del
@@ -631,6 +741,7 @@ impl Bus {
         match self {
             Bus::Pcie(p) => p.mandar(&paquete),
             Bus::Usb(u) => u.mandar(paquete),
+            Bus::Sdio(s) => s.tarjeta.mandar(paquete),
         }
     }
 
@@ -645,32 +756,63 @@ impl Bus {
                 salidas.enviar(mmio, chip, d, trama, para)
             }
             Bus::Usb(u) => u.enviar(chip, d, trama, para),
+            Bus::Sdio(s) => s.enviar(chip, d, trama, para),
         }
     }
 
-    /// El informe de entrega que llegó del firmware (por USB).
+    /// Antes de encender por SDIO, y al volver de la suspensión: la función de
+    /// la tarjeta lista.
+    pub fn tomar_tarjeta(&mut self) -> Result<(), Fallo> {
+        match self {
+            Bus::Sdio(s) => s.tarjeta.tomar(),
+            _ => Ok(()),
+        }
+    }
+
+    /// El MAC se encendió o se va a apagar: cambia cómo se llega a los
+    /// registros por SDIO.
+    pub fn energia(&mut self, encendido: bool) {
+        if let Bus::Sdio(s) = self {
+            s.tarjeta.energia(encendido);
+        }
+    }
+
+    /// El reparto de páginas, que por SDIO cuenta el equipo.
+    pub fn repartir_paginas(&mut self, canales: &[(u16, u16, u8); 12], umbral: u16) {
+        if let Bus::Sdio(s) = self {
+            s.tarjeta.repartir(canales, umbral);
+        }
+    }
+
+    /// Por SDIO no hay aviso de páginas libres: se mira si ya cabe lo que no
+    /// cupo.
+    pub fn recupero_lugar(&mut self) -> bool {
+        match self {
+            Bus::Sdio(s) => s.tarjeta.recupero_lugar(),
+            _ => false,
+        }
+    }
+
+    /// El informe de entrega que llegó del firmware (por USB o SDIO).
     pub fn informe_usb(&mut self, numero: u8, acusada: bool, entregas: &mut Vec<Entrega>) {
-        let Bus::Usb(u) = self else { return };
-        if let Some(e) = u.esperan.get_mut(usize::from(numero)).and_then(Option::take) {
-            entregas.push(Entrega { para: e.para, acusada });
+        match self {
+            Bus::Pcie(_) => {}
+            Bus::Usb(u) => u.informes.cumplir(numero, acusada, entregas),
+            Bus::Sdio(s) => s.informes.cumplir(numero, acusada, entregas),
         }
     }
 
     /// Una vuelta de revisión: devuelve `true` si algún canal de PCIe se atascó.
-    /// Por USB, lo que lleva demasiado sin informe se da por perdido.
+    /// Por USB y SDIO, lo que lleva demasiado sin informe se da por perdido.
     pub fn envejecer(&mut self, entregas: &mut Vec<Entrega>) -> bool {
         match self {
             Bus::Pcie(p) => p.salidas.envejecer(4),
             Bus::Usb(u) => {
-                for e in &mut u.esperan {
-                    if let Some(v) = e {
-                        v.edad = v.edad.saturating_add(1);
-                        if v.edad > 2 {
-                            entregas.push(Entrega { para: v.para, acusada: false });
-                            *e = None;
-                        }
-                    }
-                }
+                u.informes.envejecer(entregas);
+                false
+            }
+            Bus::Sdio(s) => {
+                s.informes.envejecer(entregas);
                 false
             }
         }
@@ -680,13 +822,8 @@ impl Bus {
     pub fn abandonar(&mut self, entregas: &mut Vec<Entrega>) {
         match self {
             Bus::Pcie(p) => p.salidas.abandonar(entregas),
-            Bus::Usb(u) => {
-                for e in &mut u.esperan {
-                    if let Some(v) = e.take() {
-                        entregas.push(Entrega { para: v.para, acusada: false });
-                    }
-                }
-            }
+            Bus::Usb(u) => u.informes.abandonar(entregas),
+            Bus::Sdio(s) => s.informes.abandonar(entregas),
         }
     }
 
@@ -712,6 +849,7 @@ impl Bus {
                 });
                 Ok(())
             }
+            Bus::Sdio(s) => s.tarjeta.vaciar(),
         }
     }
 
@@ -723,6 +861,7 @@ impl Bus {
                 p.interrupciones(true)
             }
             Bus::Usb(u) => u.usb.alimentar(),
+            Bus::Sdio(s) => s.tarjeta.escuchar(),
         }
     }
 
@@ -734,6 +873,7 @@ impl Bus {
                 let _ = p.interrupciones(false);
             }
             Bus::Usb(u) => u.usb.parar(),
+            Bus::Sdio(s) => s.tarjeta.callar(),
         }
     }
 
@@ -746,6 +886,7 @@ impl Bus {
                 u.usb.recoger_lecturas(&mut |b| bloques.push(b.to_vec()));
                 Ok(())
             }
+            Bus::Sdio(s) => s.tarjeta.recibir(bloques),
         }
     }
 
@@ -774,6 +915,13 @@ impl Bus {
                 resultado.map(|()| entregas.len() > antes)
             }
             Bus::Usb(u) => Ok(u.usb.atender(numero, id, &mut |b| bloques.push(b.to_vec()))),
+            Bus::Sdio(s) => {
+                if numero != AVISO_RECEPCION || !s.tarjeta.escuchando {
+                    return Ok(false);
+                }
+                s.tarjeta.atender(bloques)?;
+                Ok(s.tarjeta.recupero_lugar())
+            }
         }
     }
 
@@ -782,6 +930,7 @@ impl Bus {
         match self {
             Bus::Pcie(p) => p.rx_malas.saturating_add(p.salidas.raros),
             Bus::Usb(u) => u.usb.errores_rx,
+            Bus::Sdio(s) => s.tarjeta.errores,
         }
     }
 
@@ -789,6 +938,7 @@ impl Bus {
         match self {
             Bus::Pcie(p) => p.mmio.leer(0x00f0, 4).map_or(true, |v| v == u32::MAX),
             Bus::Usb(u) => u.usb.aparato.ausente(),
+            Bus::Sdio(s) => s.tarjeta.ausente(),
         }
     }
 
@@ -799,6 +949,8 @@ impl Bus {
             let (registro, bits) = reinicio_usb(chip)?;
             r.poner32(registro, bits);
             espera::pausa_ms(30);
+        } else if r.via() == Via::Sdio {
+            // No hay anillos ni puntos que parar.
         } else if chip.es_be() {
             be::enlace::detener(r)?;
         } else if chip != Chip::R8852c {
@@ -806,7 +958,7 @@ impl Bus {
             // anillos.
             let (m_hci, m_rx) = match &*r.bus {
                 Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci),
-                Bus::Usb(_) => return Ok(()),
+                Bus::Usb(_) | Bus::Sdio(_) => return Ok(()),
             };
             let (dir_total, total) = parada_total(chip);
             r.poner32(dir_total, total);
@@ -827,6 +979,8 @@ impl Bus {
         if r.via() == Via::Usb {
             let (registro, bits) = reinicio_usb(chip)?;
             r.quitar32(registro, bits);
+        } else if r.via() == Via::Sdio {
+            // Las cuentas de páginas se vuelven a leer con el próximo envío.
         } else if chip.es_be() {
             let d = chip == Chip::R8922d;
             be::enlace::limpiar(r, if d { be::d::enlace::CANALES } else { 0x7fff })?;
@@ -843,7 +997,7 @@ impl Bus {
         } else {
             let (m_hci, m_rx) = match &*r.bus {
                 Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci),
-                Bus::Usb(_) => return Ok(()),
+                Bus::Usb(_) | Bus::Sdio(_) => return Ok(()),
             };
             let (dir_total, total) = parada_total(chip);
             r.quitar32(0x8380, 0x3);

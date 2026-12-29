@@ -1,7 +1,7 @@
 //! Convivencia con el Bluetooth del mismo chip: se enciende el árbitro de
 //! hardware (PTA), que da la antena a quien la pide, con las respuestas y las
-//! balizas del wifi por delante. No hay reparto de tiempos según lo que esté
-//! haciendo el Bluetooth.
+//! balizas del wifi por delante. Los turnos según lo que esté haciendo el
+//! Bluetooth los pone `reparto`.
 
 use controlador::espera;
 use controlador::fallo::{Causa, Fallo};

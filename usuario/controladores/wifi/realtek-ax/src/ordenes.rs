@@ -151,6 +151,16 @@ impl Ordenes {
         Ok(vuelta)
     }
 
+    /// Le dice al procesador del chip que se quede con lo recibido (`si`) o que
+    /// lo devuelva, para velar.
+    pub fn recepcion_en_vela(&mut self, r: &mut Regs<Bus>, chip: Chip, si: bool) -> Result<(), Fallo> {
+        let vuelta = self.por_registros(r, chip, 10, 2, [u32::from(si) << 16, 0])?;
+        if vuelta[0] & 0x7f != 0xa {
+            return Err(Fallo::protocolo(format!("el firmware no aceptó cambiar la recepción: {:#010x}", vuelta[0])));
+        }
+        Ok(())
+    }
+
     /// Recoge la confirmación de que `macid` salió del ahorro.
     pub fn confirmar_despertar(&mut self, r: &mut Regs<Bus>, chip: Chip, macid: u8) -> Result<(), Fallo> {
         let vuelta = self.contestacion(r, chip, 0xd).con("confirmar la salida del ahorro")?;

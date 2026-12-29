@@ -98,8 +98,8 @@ impl Descriptor {
             | 1 << 22
             | u32::from(self.canal & 0x0f) << 16
             | u32::from(self.cabecera / 2 & 0x1f) << 11
-            | si(via == Via::Usb, 10)
-            | 1 << 7;
+            | si(via != Via::Pcie, 10)
+            | si(via != Via::Sdio, 7);
         if !v1 && self.numera_el_chip {
             // Contador de secuencia 1, en modo 1.
             cuerpo[0] |= 1 << 2 | 1;

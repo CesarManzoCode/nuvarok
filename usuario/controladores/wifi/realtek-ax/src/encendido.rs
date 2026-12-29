@@ -169,6 +169,10 @@ fn preparar<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8) -> Resul
 /// Enciende el MAC. `calibrado` dice si la memoria de fábrica ya trae la
 /// calibración de potencia; `None` si aún no se ha leído.
 pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8, calibrado: Option<bool>) -> Result<(), Fallo> {
+    if r.via() == Via::Sdio {
+        // El apagado dejó el bus suspendido.
+        ejecutar(r, &[Mascara8(0x1086, 0x01, 0), Esperar8(0x1086, 0x02, 0x02)], "sacar al chip de la suspensión del bus")?;
+    }
     preparar(r, chip, corte)?;
     let pcie = r.via() == Via::Pcie;
     let fase = "encender el MAC";
@@ -178,7 +182,7 @@ pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8, cali
                 ejecutar(r, &[Mascara8(0x00c6, 0x40, 0x40)], fase)?;
             }
             ejecutar(r, &A_ENCENDER, fase)?;
-            if !pcie && (corte == 1 || corte == 2) {
+            if r.via() == Via::Usb && (corte == 1 || corte == 2) {
                 ejecutar(r, &[Mascara8(0x106d, 0x40, 0)], fase)?;
             }
             ejecutar(r, &A_ENCENDER_2, fase)?;
@@ -288,17 +292,22 @@ pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8, cali
     Ok(())
 }
 
-/// Los pasos con que termina el apagado de los chips AX por USB o PCIe.
+/// Los pasos con que termina el apagado de los chips AX.
 fn dormir<T: Camino + ?Sized>(r: &mut Regs<T>) -> Result<(), Fallo> {
-    if r.via() == Via::Usb {
+    if r.via() == Via::Pcie {
+        r.poner32(0x0004, 0x400);
+    } else {
         let v = r.l32(0x0004);
         r.e32(0x0004, (v & !0x1000) | 0x800);
-    } else {
-        r.poner32(0x0004, 0x400);
+    }
+    if r.via() == Via::Sdio {
+        ejecutar(r, &SUSPENDER_SDIO, "suspender el bus SDIO")?;
     }
     r.comprobar("dejar el MAC dormido")
 }
 
+/// Pide la suspensión del bus SDIO, lo último del apagado.
+const SUSPENDER_SDIO: [Paso; 2] = [Mascara8(0x1086, 0x01, 0x01), Esperar8(0x1086, 0x02, 0)];
 const APAGAR_ANALOGICO: [Paso; 3] = [Xtal(0x90, 0x10, 0x10), Xtal(0x90, 0, 0x08), Xtal(0x90, 0, 0x04)];
 const APAGAR_RADIO: [Paso; 3] = [Xtal(0x90, 0x80, 0x80), Xtal(0x90, 0, 0x02), Xtal(0x90, 0, 0x01)];
 const APAGAR_DOMINIOS: [Paso; 3] = [Poner(0x0004, 0x1_0000), Quitar(0x02f0, 0x2_0000), Quitar8(0x0002, 0x03)];
@@ -310,7 +319,7 @@ fn cerrar<T: Camino + ?Sized>(r: &mut Regs<T>, fase: &str) -> Result<(), Fallo> 
     match r.via() {
         Via::Pcie => r.e32(0x0090, 0x1_a0b2),
         Via::Usb => r.quitar32(0x0004, 0x1000_0000),
-        Via::Sdio => {}
+        Via::Sdio => r.quitar32(0x0004, 0x5000_0000),
     }
     r.comprobar(fase)
 }
@@ -325,6 +334,9 @@ pub fn apagar<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8) -> Res
             }
             if r.via() == Via::Pcie {
                 ejecutar(r, &[Mascara8(0x0091, 0x01, 0), Mascara8(0x0092, 0x10, 0x10), Mascara8(0x0005, 0x04, 0x04)], fase)?;
+            } else if r.via() == Via::Sdio {
+                ejecutar(r, &[Mascara8(0x0007, 0x50, 0), Mascara8(0x0005, 0x18, 0x08)], fase)?;
+                ejecutar(r, &SUSPENDER_SDIO, fase)?;
             } else {
                 ejecutar(r, &[Mascara8(0x0007, 0x10, 0)], fase)?;
                 if corte >= 2 {

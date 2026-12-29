@@ -23,7 +23,7 @@ use crate::haz;
 use crate::puerto::{self, Puerto};
 use crate::red::{
     Asociada, CAMBIAR, CLIENTE_DEL_PUNTO, CREAR, Direcciones, Firmware, Mld, PAPEL_ESTACION, PAPEL_PUNTO,
-    PROPIO_CLIENTE, PROPIO_PUNTO, Papel, QUITAR, RED_INFRAESTRUCTURA, RED_NINGUNA, RED_PUNTO,
+    PROPIO_CLIENTE, PROPIO_PUNTO, Papel, QUITAR, RED_INFRAESTRUCTURA, RED_NINGUNA, RED_PUNTO, RESTAURAR,
 };
 
 /// Entradas de la memoria de claves y de la de acuerdos de estos chips.
@@ -91,6 +91,8 @@ pub struct Conexion {
     pendientes: Vec<u16>,
     ahorro: Ahorro,
     dormido: bool,
+    /// El reparto con el Bluetooth pide no entrar al ahorro.
+    pub sin_dormir: bool,
     /// Tramas enviadas desde la última revisión.
     actividad: u32,
     tramas_guardadas: bool,
@@ -718,6 +720,13 @@ impl Conexion {
         Some((t, estacion, enlace, interfaz))
     }
 
+    /// Si `trama` es una baliza del punto en el segundo enlace.
+    pub fn es_baliza_del_segundo(&self, trama: &[u8]) -> bool {
+        self.segundo.as_ref().filter(|s| s.activo).is_some_and(|s| {
+            trama.first() == Some(&0x80) && trama.get(10..16).is_some_and(|de| s.enlace.bssid[..] == *de)
+        })
+    }
+
     /// Como estación, deja de estar unida.
     fn soltar_red(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         self.despertar(fw)?;
@@ -804,6 +813,33 @@ impl Conexion {
             fw.declarar_enlace(0, true).con("declarar el enlace")?;
         }
         Ok(())
+    }
+
+    /// Lo que hace falta para velar: una sola conexión como estación, con un
+    /// solo enlace. Devuelve la dirección propia y la del punto.
+    pub fn velable(&self) -> Result<(Mac, Mac), Fallo> {
+        let falta = Fallo::no_soportado("despertar al equipo sin una sola conexión como estación y en un solo enlace");
+        let Some(interfaz) = self.interfaz.filter(|i| i.modo == Modo::Estacion && !i.multienlace) else { return Err(falta) };
+        if self.segundo_activo() || !self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada) {
+            return Err(falta);
+        }
+        let Some(enlace) = &self.enlace else { return Err(falta) };
+        Ok((interfaz.mac, enlace.bssid))
+    }
+
+    /// Las claves de la entrada de direcciones propia.
+    pub fn claves_puestas(&self) -> [Option<(u8, u8)>; 7] {
+        self.claves_de(None)
+    }
+
+    /// Vuelve a contarle la conexión a un firmware recién cambiado.
+    pub fn restaurar(&mut self, fw: &mut Firmware<'_>, m: &Medio) -> Result<(), Fallo> {
+        self.velable()?;
+        let k = self.estaciones.iter().position(|o| o.estado == EstadoEstacion::Autorizada).ok_or_else(ausente)?;
+        fw.pausar(0, false)?;
+        fw.papel(&self.papel_propio(), RESTAURAR)?;
+        self.tramas_guardadas = false;
+        self.asociar(fw, m, k)
     }
 
     fn desasociar(&mut self, fw: &mut Firmware<'_>, m: &Medio, k: usize) -> Result<(), Fallo> {
@@ -1150,6 +1186,19 @@ impl Conexion {
         self.dormido
     }
 
+    /// La red propia como la necesita el reparto con el Bluetooth: si es un
+    /// punto, si ya hay alguien autorizado, si se está asociando y cuántos.
+    pub fn resumen(&self) -> Option<(bool, bool, bool, u8)> {
+        let punto = match self.modo()? {
+            Modo::Estacion => false,
+            Modo::PuntoAcceso => true,
+            Modo::Monitor => return None,
+        };
+        let autorizadas = self.estaciones.iter().filter(|o| o.estado == EstadoEstacion::Autorizada).count();
+        let asocia = !punto && autorizadas == 0 && !self.estaciones.is_empty();
+        Some((punto, autorizadas > 0, asocia, autorizadas.min(255) as u8))
+    }
+
     /// Cada segundo: si se pidió ahorro y la estación unida no envió nada, el
     /// chip pasa a dormir entre balizas.
     /// Anota la señal de una trama recibida de una estación propia.
@@ -1174,7 +1223,7 @@ impl Conexion {
     pub fn revisar(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         let quieta = core::mem::take(&mut self.actividad) == 0;
         let autorizada = self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada);
-        if quieta && !self.dormido && self.ahorro.activo && self.modo() == Some(Modo::Estacion) && autorizada {
+        if quieta && !self.dormido && !self.sin_dormir && self.ahorro.activo && self.modo() == Some(Modo::Estacion) && autorizada {
             fw.ahorro(0, true).con("entrar al ahorro")?;
             if self.segundo_activo() {
                 fw.ahorro(MACID_SEGUNDO, true).con("entrar al ahorro en el segundo enlace")?;

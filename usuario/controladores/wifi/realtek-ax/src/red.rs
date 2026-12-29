@@ -28,6 +28,8 @@ pub const RED_PUNTO: u32 = 3;
 pub const CREAR: u32 = 0;
 pub const QUITAR: u32 = 1;
 pub const CAMBIAR: u32 = 2;
+/// El firmware se cambió y hay que volver a contarle el papel.
+pub const RESTAURAR: u32 = 6;
 
 /// Lo que se sabe de un MACID para el firmware.
 #[derive(Clone, Copy)]

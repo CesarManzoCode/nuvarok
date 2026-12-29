@@ -170,6 +170,12 @@ impl Calibrador<'_> {
         self.mandar(r, CLASE_AVISAR, 0xf, &carga)
     }
 
+    /// Solo le dice al firmware en qué canal está la radio, como necesita uno
+    /// recién cambiado que no va a calibrar.
+    pub fn avisar_previo(&mut self, r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {
+        self.avisar_canal(r, s, 0)
+    }
+
     /// Las que se hacen una vez al encender: los convertidores y la continua de
     /// recepción.
     pub fn al_encender(&mut self, r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {

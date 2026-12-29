@@ -153,6 +153,21 @@ pub fn pcie_despues(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
     r.comprobar("abrir el acceso a memoria del PCIe")
 }
 
+/// La recepción por SDIO: sin ráfagas de la memoria de paquetes y juntando
+/// varias tramas en cada lectura.
+pub fn sdio_despues(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    r.quitar32(0x8908, 1 << 24);
+    let v = r.l32(0x8900);
+    r.e32(0x8900, 1 << 31 | 1 << 30 | (v & 1 << 29) | 1 << 8 | 0xff);
+    r.poner_campo32(0x8904, 0xff00, 1);
+    r.poner_campo32(0x8904, 0x00ff, 6);
+    if chip == Chip::R8852a {
+        // El 8852A por SDIO añade su información delante de lo recibido.
+        r.poner_campo32(0xce00, 0x700, 2);
+    }
+    r.comprobar("preparar la recepción por SDIO")
+}
+
 /// Los puntos de entrada y salida y la agregación de recepción por USB.
 pub fn usb_despues(r: &mut Regs<Bus>, chip: Chip, velocidad: Velocidad) -> Result<(), Fallo> {
     let c = chip == Chip::R8852c;

@@ -199,6 +199,33 @@ fn cargar_radio(
     avisar_radio(r, par, ordenes, cadena, &para_el_firmware)
 }
 
+/// Vuelve a contarle las tablas de radio a un firmware recién cambiado, sin tocar
+/// los registros.
+pub fn reavisar_radio(
+    r: &mut Regs<Bus>,
+    par: &Parametros,
+    archivo: &Archivo,
+    ordenes: &mut Ordenes,
+    rfe: u8,
+    corte: u8,
+) -> Result<(), Fallo> {
+    let a = par.chip == Chip::R8852a;
+    for cadena in 0..cadenas(par.chip) {
+        let tabla = archivo
+            .radio(cadena)
+            .ok_or_else(|| Fallo::nuevo(Causa::FaltaFirmware, format!("el firmware no trae la tabla de radio de la cadena {cadena}")))?;
+        let mut para_el_firmware = Vec::new();
+        recorrer(tabla, rfe, corte, |dir, dato| {
+            if !(a && pausa_de_tabla(dir)) && (a || (dir >= 0x100 && dir != 0xfe)) {
+                para_el_firmware.push(dir << 20 | dato);
+            }
+            Ok(())
+        })?;
+        avisar_radio(r, par, ordenes, cadena, &para_el_firmware)?;
+    }
+    Ok(())
+}
+
 /// Suelta y repone el reinicio de la banda base con sus puertos serie parados.
 pub fn pulso_con_puertos(r: &mut Regs<Bus>, puertos: &[u32]) {
     for &p in puertos {
