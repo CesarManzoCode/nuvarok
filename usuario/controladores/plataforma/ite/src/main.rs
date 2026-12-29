@@ -39,6 +39,8 @@ const GIRO_ALTO: [u8; 6] = [0x18, 0x19, 0x1a, 0x81, 0x83, 0x4d];
 const PWM: [u8; 6] = [0x15, 0x16, 0x17, 0x7f, 0xa7, 0xaf];
 /// En el IT8613E y el IT8622E.
 const PWM_8665: [u8; 6] = [0x15, 0x16, 0x17, 0x1e, 0x1f, 0x92];
+/// El banco de registros, en los bits 5 a 7.
+const BANCO: u8 = 0x06;
 const CICLO: [u8; 6] = [0x63, 0x6b, 0x73, 0x7b, 0xa3, 0xab];
 
 // El vigilante, en el dispositivo lógico 7.
@@ -51,6 +53,16 @@ const PERRO_ALTO: u8 = 0x74;
 const EN_SEGUNDOS: u8 = 0x80;
 const A_KRST: u8 = 0x40;
 const A_PWROK: u8 = 0x10;
+
+// Qué patas son de ventilador, en el dispositivo lógico 7 (GPIO).
+const LDN_GPIO: u8 = 0x07;
+const GPIO3: u8 = 0x27;
+const GPIO5: u8 = 0x29;
+const PATAS4: u8 = 0x2d;
+
+// El SMBus propio del chip, en el dispositivo lógico 4.
+const LDN_MONITOR: u8 = 0x04;
+const ESPECIAL: u8 = 0xf3;
 
 struct Modelo {
     nombre: &'static str,
@@ -68,7 +80,12 @@ struct Modelo {
     /// in7 e in9 van por un divisor interno a la mitad.
     in7_interna: bool,
     avcc3: bool,
+    /// Las seis temperaturas están siempre, sin mirar 0x77.
+    temperaturas_fijas: bool,
     pwm: [u8; 6],
+    /// Tiene bancos de registros y estos bits de 0xF3 encienden su SMBus, que
+    /// los usa por su cuenta: se apaga mientras se tocan.
+    smbus: Option<u8>,
 }
 
 fn modelo(id: u16, revision: u8) -> Option<Modelo> {
@@ -83,7 +100,9 @@ fn modelo(id: u16, revision: u8) -> Option<Modelo> {
         temperaturas: 3,
         in7_interna: true,
         avcc3: false,
+        temperaturas_fijas: false,
         pwm: PWM,
+        smbus: None,
     };
     let viejo = |nombre, giros| Modelo { ciclo_aparte: false, in7_interna: false, ..base(nombre, 160, giros, 3) };
     Some(match id {
@@ -110,6 +129,15 @@ fn modelo(id: u16, revision: u8) -> Option<Modelo> {
         0x8620 => Modelo { temperaturas: 6, ..base("IT8620E", 120, 6, 6) },
         0x8622 => Modelo { todo_o_nada: false, avcc3: true, pwm: PWM_8665, temperaturas: 4, ..base("IT8622E", 120, 5, 5) },
         0x8628 => Modelo { temperaturas: 6, ..base("IT8628E", 120, 6, 6) },
+        0x8655 => Modelo {
+            todo_o_nada: false,
+            avcc3: true,
+            pwm: PWM_8665,
+            temperaturas: 6,
+            temperaturas_fijas: true,
+            smbus: Some(0x04),
+            ..base("IT8655E", 109, 3, 3)
+        },
         0x8686 => Modelo { temperaturas: 6, avcc3: true, ..base("IT8686E", 120, 6, 6) },
         0x8689 => Modelo { temperaturas: 6, avcc3: true, ..base("IT8689E", 120, 6, 6) },
         0x8696 => Modelo { temperaturas: 6, avcc3: true, todo_o_nada: false, ..base("IT8696E", 120, 6, 6) },
@@ -134,6 +162,11 @@ struct Ite {
     /// Registro de modo y ciclo con que se encontró cada mando.
     originales: Vec<(u8, u8)>,
     maestro: u8,
+    /// Los ventiladores cuya pata de giro, o de mando, hace otra cosa.
+    sin_giro: u8,
+    sin_mando: u8,
+    /// 0x06 con el banco 0, para el rescate.
+    banco: u8,
     plazo: u16,
     reinicio_suyo: bool,
 }
@@ -149,6 +182,59 @@ impl Ite {
 
     fn escribir8(&self, registro: u8, valor: u8) -> Result<(), Fallo> {
         self.hwm()?.escribir(registro, valor)
+    }
+
+    /// Hace `f` con el banco 0 puesto y el SMBus del chip callado, y deja los dos
+    /// como estaban.
+    fn con_monitor<T>(&mut self, f: impl FnOnce(&mut Ite) -> Result<T, Fallo>) -> Result<T, Fallo> {
+        let Some(bits) = self.modelo.smbus else { return f(self) };
+        let especial = self.config.con(|c| {
+            c.dispositivo(LDN_MONITOR)?;
+            let v = c.leer(ESPECIAL)?;
+            if v & bits != 0 {
+                c.escribir(ESPECIAL, v & !bits)?;
+            }
+            Ok(v)
+        })?;
+        let r = self.con_banco(f);
+        let devuelto = if especial & bits != 0 {
+            self.config.con(|c| {
+                c.dispositivo(LDN_MONITOR)?;
+                c.escribir(ESPECIAL, especial)
+            })
+        } else {
+            Ok(())
+        };
+        let v = r?;
+        devuelto?;
+        Ok(v)
+    }
+
+    fn con_banco<T>(&mut self, f: impl FnOnce(&mut Ite) -> Result<T, Fallo>) -> Result<T, Fallo> {
+        let antes = self.leer8(BANCO)?;
+        self.banco = antes & 0x1f;
+        if antes != self.banco {
+            self.escribir8(BANCO, self.banco)?;
+        }
+        let r = f(self);
+        let devuelto = if antes != self.banco { self.escribir8(BANCO, antes) } else { Ok(()) };
+        let v = r?;
+        devuelto?;
+        Ok(v)
+    }
+
+    /// Las patas del IT8655E que la placa usa para otra cosa.
+    fn mirar_patas(&mut self) -> Result<(), Fallo> {
+        if self.id != 0x8655 {
+            return Ok(());
+        }
+        let (g3, g5, p4) = self.config.con(|c| {
+            c.dispositivo(LDN_GPIO)?;
+            Ok((c.leer(GPIO3)?, c.leer(GPIO5)?, c.leer(PATAS4)?))
+        })?;
+        self.sin_mando = (g5 & 0x02) | (g3 & 0x40) >> 4;
+        self.sin_giro = (p4 & 0x10) >> 3 | (g3 & 0x80) >> 5;
+        Ok(())
     }
 
     fn tension(&self, n: usize) -> Result<i64, Fallo> {
@@ -189,7 +275,7 @@ impl Ite {
         self.escribir8(ARRANQUE, arranque & 0x3e | 0x01)?;
         self.maestro = self.leer8(FAN_MAESTRO)?;
         let ancho = self.leer8(FAN_16BITS)?;
-        let extra = if self.modelo.temperaturas == 6 { self.leer8(TEMP456)? } else { 0 };
+        let extra = if self.modelo.temperaturas == 6 && !self.modelo.temperaturas_fijas { self.leer8(TEMP456)? } else { 0 };
         let mut fuentes = Vec::new();
         for n in 0..10 {
             fuentes.push((Canal::sensor(if n == 8 { String::from("pila") } else { format!("in{}", n) }), Fuente::Tension(n)));
@@ -201,7 +287,7 @@ impl Ite {
             }
         }
         for i in 0..self.modelo.temperaturas {
-            if i >= 3 && self.modelo.temperaturas == 6 && (extra >> (2 * (i - 3))) & 3 < 2 {
+            if i >= 3 && self.modelo.temperaturas == 6 && !self.modelo.temperaturas_fijas && (extra >> (2 * (i - 3))) & 3 < 2 {
                 continue;
             }
             fuentes.push((Canal::sensor(format!("temperatura {}", i + 1)), Fuente::Temperatura(0x29 + i as u8)));
@@ -213,8 +299,8 @@ impl Ite {
                 3 => ancho & 0x10 != 0,
                 4 => ancho & 0x20 != 0,
                 _ => ancho & 0x04 != 0,
-            };
-            if n < self.modelo.mandos && pwm_seguro {
+            } && self.sin_giro & (1 << n) == 0;
+            if n < self.modelo.mandos && self.sin_mando & (1 << n) == 0 && pwm_seguro {
                 fuentes.push((Canal::ventilador(format!("ventilador {}", n + 1)), Fuente::Mando(n)));
             } else if hay && n < self.modelo.giros {
                 fuentes.push((Canal::sensor(format!("giro {}", n + 1)), Fuente::Giro(n)));
@@ -225,6 +311,58 @@ impl Ite {
             .map(|n| Ok((self.leer8(self.modelo.pwm[n])?, self.leer8(CICLO[n])?)))
             .collect::<Result<_, Fallo>>()?;
         Ok(())
+    }
+
+    fn leer_fuente(&self, fuente: Fuente) -> Result<Lectura, Fallo> {
+        Ok(match fuente {
+            Fuente::Tension(n) => lectura(Magnitud::Tension, Some(self.tension(n)?)),
+            Fuente::Temperatura(r) => {
+                let v = self.leer8(r)? as i8;
+                // -128 y 127: sensor sin conectar.
+                lectura(Magnitud::Temperatura, (v != -128 && v != 127).then(|| i64::from(v) * 1000))
+            }
+            Fuente::Giro(n) => lectura(Magnitud::Giro, Some(i64::from(self.giro(n)?))),
+            Fuente::Mando(n) => {
+                let modo = self.leer8(self.modelo.pwm[n])?;
+                let encendido_pwm = !(self.modelo.todo_o_nada && n < 3) || self.leer8(FAN_MAESTRO)? & (1 << n) != 0;
+                let manual = modo & 0x80 == 0 && encendido_pwm;
+                let ciclo = if self.modelo.ciclo_aparte { self.leer8(CICLO[n])? } else { (modo & 0x7f) << 1 };
+                let ciclo = if encendido_pwm { ciclo } else { 255 };
+                let rpm = if self.sin_giro & (1 << n) == 0 { Some(self.giro(n)?) } else { None };
+                ventilador(rpm, ciclo, manual)
+            }
+        })
+    }
+
+    fn mandar_ventilador(&self, n: usize, mando: Mando) -> Result<(), Fallo> {
+        let (registro, (modo, antes)) = (self.modelo.pwm[n], self.originales[n]);
+        let onoff = self.modelo.todo_o_nada && n < 3;
+        match mando {
+            Mando::Fijo(p) => {
+                if self.modelo.ciclo_aparte {
+                    self.escribir8(CICLO[n], ciclo(p))?;
+                    self.escribir8(registro, modo & 0x7f)?;
+                } else {
+                    self.escribir8(registro, ciclo(p) >> 1)?;
+                }
+                if onoff {
+                    let m = self.leer8(FAN_MAESTRO)?;
+                    self.escribir8(FAN_MAESTRO, m | (1 << n))?;
+                }
+                Ok(())
+            }
+            Mando::Firmware => {
+                if self.modelo.ciclo_aparte {
+                    self.escribir8(CICLO[n], antes)?;
+                }
+                self.escribir8(registro, modo)?;
+                if onoff {
+                    let m = self.leer8(FAN_MAESTRO)?;
+                    self.escribir8(FAN_MAESTRO, m & !(1 << n) | (self.maestro & (1 << n)))?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn perro_ancho(&self) -> bool {
@@ -266,57 +404,14 @@ impl Monitor for Ite {
         let Some(&(_, fuente)) = self.fuentes.get(canal) else {
             return Err(Fallo::nuevo(Causa::Argumento, "esa parte no existe"));
         };
-        Ok(match fuente {
-            Fuente::Tension(n) => lectura(Magnitud::Tension, Some(self.tension(n)?)),
-            Fuente::Temperatura(r) => {
-                let v = self.leer8(r)? as i8;
-                // -128 y 127: sensor sin conectar.
-                lectura(Magnitud::Temperatura, (v != -128 && v != 127).then(|| i64::from(v) * 1000))
-            }
-            Fuente::Giro(n) => lectura(Magnitud::Giro, Some(i64::from(self.giro(n)?))),
-            Fuente::Mando(n) => {
-                let modo = self.leer8(self.modelo.pwm[n])?;
-                let encendido_pwm = !(self.modelo.todo_o_nada && n < 3) || self.leer8(FAN_MAESTRO)? & (1 << n) != 0;
-                let manual = modo & 0x80 == 0 && encendido_pwm;
-                let ciclo = if self.modelo.ciclo_aparte { self.leer8(CICLO[n])? } else { (modo & 0x7f) << 1 };
-                let ciclo = if encendido_pwm { ciclo } else { 255 };
-                ventilador(Some(self.giro(n)?), ciclo, manual)
-            }
-        })
+        self.con_monitor(|s| s.leer_fuente(fuente))
     }
 
     fn mandar(&mut self, canal: usize, mando: Mando) -> Result<(), Fallo> {
         let Some(&(_, Fuente::Mando(n))) = self.fuentes.get(canal) else {
             return Err(Fallo::nuevo(Causa::Argumento, "esa parte no es un ventilador"));
         };
-        let (registro, (modo, antes)) = (self.modelo.pwm[n], self.originales[n]);
-        let onoff = self.modelo.todo_o_nada && n < 3;
-        match mando {
-            Mando::Fijo(p) => {
-                if self.modelo.ciclo_aparte {
-                    self.escribir8(CICLO[n], ciclo(p))?;
-                    self.escribir8(registro, modo & 0x7f)?;
-                } else {
-                    self.escribir8(registro, ciclo(p) >> 1)?;
-                }
-                if onoff {
-                    let m = self.leer8(FAN_MAESTRO)?;
-                    self.escribir8(FAN_MAESTRO, m | (1 << n))?;
-                }
-                Ok(())
-            }
-            Mando::Firmware => {
-                if self.modelo.ciclo_aparte {
-                    self.escribir8(CICLO[n], antes)?;
-                }
-                self.escribir8(registro, modo)?;
-                if onoff {
-                    let m = self.leer8(FAN_MAESTRO)?;
-                    self.escribir8(FAN_MAESTRO, m & !(1 << n) | (self.maestro & (1 << n)))?;
-                }
-                Ok(())
-            }
-        }
+        self.con_monitor(|s| s.mandar_ventilador(n, mando))
     }
 
     fn plazos(&self) -> Option<(u32, u32)> {
@@ -373,8 +468,10 @@ impl Monitor for Ite {
 
     fn reponer(&mut self) -> Result<Vec<String>, Fallo> {
         if self.hwm.is_some() {
-            let v = self.leer8(ARRANQUE)?;
-            self.escribir8(ARRANQUE, v & 0x3e | 0x01)?;
+            self.con_monitor(|s| {
+                let v = s.leer8(ARRANQUE)?;
+                s.escribir8(ARRANQUE, v & 0x3e | 0x01)
+            })?;
         }
         Ok(Vec::new())
     }
@@ -382,6 +479,9 @@ impl Monitor for Ite {
     fn rescate(&self) -> Vec<Rescate> {
         let Some(h) = &self.hwm else { return Vec::new() };
         let mut v = Vec::new();
+        if self.modelo.smbus.is_some() {
+            v.extend(h.rescate(BANCO, self.banco));
+        }
         for (n, &(modo, _)) in self.originales.iter().enumerate() {
             v.extend(h.rescate(self.modelo.pwm[n], modo));
         }
@@ -410,11 +510,15 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         fuentes: Vec::new(),
         originales: Vec::new(),
         maestro: 0,
+        sin_giro: 0,
+        sin_mando: 0,
+        banco: 0,
         plazo: 0,
         reinicio_suyo: false,
     };
     if ite.hwm.is_some() {
-        ite.armar().map_err(|f| f.en("al mirar los sensores"))?;
+        ite.mirar_patas().map_err(|f| f.en("al mirar las patas"))?;
+        ite.con_monitor(Ite::armar).map_err(|f| f.en("al mirar los sensores"))?;
     }
     Ok(Controlador::nuevo(ite, diario))
 }

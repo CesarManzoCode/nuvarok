@@ -91,6 +91,11 @@ pub trait AparatoAcpi: Send {
 
     /// Si existe un método u objeto con ese nombre en este aparato.
     fn tiene(&self, metodo: &str) -> bool;
+    /// Cuántos argumentos toma ese método: 0 si es un objeto de datos. `None` si
+    /// no existe o quien lo entregó no lo sabe.
+    fn argumentos(&self, _metodo: &str) -> Option<usize> {
+        None
+    }
     /// Evalúa un método u objeto (`_STA`, `_DSM`…) de este aparato, con ruta
     /// relativa a él o absoluta: uno de otro aparato se rechaza.
     fn evaluar(&self, metodo: &str, argumentos: &[Valor]) -> Result<Valor, Fallo>;

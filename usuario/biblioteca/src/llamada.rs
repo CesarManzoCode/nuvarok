@@ -2026,8 +2026,9 @@ pub fn acpi_aparato_asignar(aparato: Bruta, plantilla: &[u8]) -> Result<(), Erro
     .nada()
 }
 
-/// Si el aparato tiene ese método u objeto, sin evaluarlo.
-pub fn acpi_aparato_existe(aparato: Bruta, nombre: &str) -> Result<bool, Error> {
+/// Cuántos argumentos toma ese método del aparato (0 si es un objeto de datos),
+/// sin evaluarlo. `None` si no lo tiene.
+pub fn acpi_aparato_argumentos(aparato: Bruta, nombre: &str) -> Result<Option<usize>, Error> {
     let hay = sys!(
         Llamada::AcpiAparatoOperar,
         aparato as u64,
@@ -2036,7 +2037,7 @@ pub fn acpi_aparato_existe(aparato: Bruta, nombre: &str) -> Result<bool, Error> 
         nombre.len() as u64
     )
     .valor()?;
-    Ok(hay != 0)
+    Ok((hay as usize).checked_sub(1))
 }
 
 /// Saca el siguiente cambio de pines por hacer.

@@ -238,6 +238,12 @@ pub fn existe_en(ruta: &str, nombre: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Cuántos argumentos toma `nombre` del aparato `ruta` (0 si no es un método),
+/// o `None` si no lo tiene. No lo evalúa.
+pub fn argumentos_en(ruta: &str, nombre: &str) -> Option<usize> {
+    con_interprete(|i| i.argumentos_relativo(ruta, nombre)).ok()
+}
+
 /// Corre `f` sin ninguna evaluación de AML en curso y, si se pide, con el
 /// candado global del firmware (transacciones de aparatos que también usa el AML).
 pub fn en_exclusiva<R>(con_candado_global: bool, f: impl FnOnce() -> R) -> Result<R, ErrorAml> {

@@ -181,7 +181,8 @@ pub mod orden {
     pub const GPIO_DISPARAR: u32 = 8;
     /// () Vuelve a leer `_CRS`.
     pub const RELEER_RECURSOS: u32 = 9;
-    /// (*nombre, largo) -> 1 si el aparato tiene ese método u objeto, 0 si no.
+    /// (*nombre, largo) -> 0 si el aparato no tiene ese método u objeto; si lo
+    /// tiene, 1 más los argumentos que toma (1 si no es un método).
     /// No lo evalúa.
     pub const EXISTE: u32 = 10;
 }

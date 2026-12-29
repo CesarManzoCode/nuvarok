@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/acpi/
 depende_de: [nucleo, memoria, sinc, registro, cpu, reloj]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
-errores: [E-003]
+errores: [E-003, E-437]
 zonas_protegidas:
   - ruta: nucleo/src/acpi/fadt.rs#direccion-generica
     huella: ""
@@ -137,7 +137,7 @@ sigue siendo suyo: otra evaluación que lo necesite espera hasta 5 s y después
 falla con error claro. Cada evaluación lleva un plazo que se mira en `While`,
 en las esperas y al volver de cada cesión.
 
-**Evaluar en un aparato** (`evaluar_en`, `evaluar_valor_en`, `existe_en`): el
+**Evaluar en un aparato** (`evaluar_en`, `evaluar_valor_en`, `existe_en`, `argumentos_en`): el
 nombre es relativo al aparato, no se busca hacia arriba, con plazo.
 `aparatos()`, `aparatos_con_id`, `ruta_aparato`, `resolver_desde`, `dsm`,
 `funciones_dsm`, `lpi`, `recurso_energia` y `usuarios_de_recurso` son lo que

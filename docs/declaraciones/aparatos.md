@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/aparatos/, nucleo/src/llamadas/aparatos.rs y nucleo/src/llamadas/acpi.rs
 depende_de: [nucleo, comun, acpi, cpu, ioapic, iommu, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045, D-061]
-errores: [E-003, E-009, E-023]
+errores: [E-003, E-009, E-023, E-437]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
     huella: ""
@@ -337,7 +337,7 @@ Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
   `_PSx` y recursos de energía con cuenta de usos; no se apaga uno que
   nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
   despertar por `_PRW` o, en el reposo activo, por sus interrupciones; y decir
-  si tiene un método sin evaluarlo (`EXISTE`).
+  si tiene un método y cuántos argumentos toma, sin evaluarlo (`EXISTE`).
 - Despertar por un puente (`despertar.rs`): el dueño de una función PCI lo pide pasando PME_En
   de 0 a 1 en su PMCSR; el que dejó puesto el firmware no cuenta, y por eso quien lo encuentre
   en 1 lo baja antes. Al dormir (S3, S4 y reposo activo) el núcleo sube por los puentes, y al

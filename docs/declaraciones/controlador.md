@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controlador
 depende_de: [comun, biblioteca, cargador-dinamico, catalogo, aparatos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-056, E-314, E-432]
+errores: [E-045, E-056, E-314, E-432, E-437]
 zonas_protegidas:
   - ruta: usuario/controlador/src/cargador.rs#cargar
     huella: ""

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores-comun/wmi
 depende_de: [controlador, biblioteca]
 decisiones: [D-011, D-017, D-029, D-035]
-errores: []
+errores: [E-437]
 zonas_protegidas: []
 ---
 
@@ -17,7 +17,7 @@ El mapeador ACPI-WMI (`PNP0C14`), para el módulo genérico
 
 ## Qué hace y qué promete
 - Lee `_WDG` y nombra cada bloque por su GUID.
-- `consultar` (`WQ`, activando antes los caros), `fijar` (`WS`), `llamar` (`WM`), `activar`
+- `consultar` (`WQ`, activando antes los caros y mandando la instancia solo si la toma), `fijar` (`WS`), `llamar` (`WM`), `activar`
   (`WE`) y `suceso` (`_WED`).
 - `esquema`: descomprime y lee el MOF binario: clases, datos en el orden de `WmiDataId`,
   métodos con su número y sus parámetros.

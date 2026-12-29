@@ -160,7 +160,8 @@ pub fn acpi_aparato_operar(marco: &mut MarcoInterrupcion) -> Resultado {
                 return Err(Error::ArgumentoInvalido);
             }
             let nombre = usuario::leer_texto(a, largo)?;
-            return Ok(Salida::uno(u64::from(crate::acpi::aml::existe_en(aparato.ruta(), &nombre))));
+            let argumentos = crate::acpi::aml::argumentos_en(aparato.ruta(), &nombre);
+            return Ok(Salida::uno(argumentos.map_or(0, |n| n as u64 + 1)));
         }
         _ => return Err(Error::ArgumentoInvalido),
     }

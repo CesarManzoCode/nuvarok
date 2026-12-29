@@ -309,7 +309,13 @@ impl AparatoAcpi {
 
     /// Si tiene ese método u objeto, sin evaluarlo.
     pub fn existe(&self, nombre: &str) -> Result<bool, Error> {
-        llamada::acpi_aparato_existe(self.bruta(), nombre)
+        Ok(self.argumentos(nombre)?.is_some())
+    }
+
+    /// Cuántos argumentos toma ese método (0 si es un objeto de datos), sin
+    /// evaluarlo. `None` si no lo tiene.
+    pub fn argumentos(&self, nombre: &str) -> Result<Option<usize>, Error> {
+        llamada::acpi_aparato_argumentos(self.bruta(), nombre)
     }
 
     /// Evalúa un nombre del aparato (`_BST`, `WMAA`, `HIDD.GPIO`).

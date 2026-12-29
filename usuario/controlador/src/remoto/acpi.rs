@@ -385,6 +385,10 @@ impl AparatoAcpi for Local {
         self.aparato.existe(self.relativo(metodo)).unwrap_or(false)
     }
 
+    fn argumentos(&self, metodo: &str) -> Option<usize> {
+        self.aparato.argumentos(self.relativo(metodo)).ok().flatten()
+    }
+
     fn evaluar(&self, metodo: &str, argumentos: &[Valor]) -> Result<Valor, Fallo> {
         let argumentos: Vec<ValorNucleo> = argumentos.iter().map(a_nucleo).collect();
         self.aparato.evaluar(self.relativo(metodo), &argumentos).map(de_nucleo).con(&format!("{}.{}", self.aparato.ruta(), metodo))

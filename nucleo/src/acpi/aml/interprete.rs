@@ -546,6 +546,16 @@ impl Interprete {
             .ok_or_else(|| fallo!(NoEncontrado, "{} no tiene {}", self.espacio.ruta(base), nombre))
     }
 
+    /// Cuántos argumentos toma `nombre` del aparato `ruta`: 0 si no es un método.
+    pub(super) fn argumentos_relativo(&self, ruta: &str, nombre: &str) -> Result<usize, ErrorAml> {
+        let id = self.relativo(self.buscar_texto(ruta)?, nombre)?;
+        Ok(match self.espacio.objeto(id) {
+            Some(Objeto::Metodo(m)) => usize::from(m.argumentos),
+            Some(Objeto::Nativo(n)) => usize::from(n.argumentos),
+            _ => 0,
+        })
+    }
+
     /// Evalúa `nombre` dentro del aparato `ruta`, con plazo.
     pub(super) fn evaluar_relativo(&mut self, ruta: &str, nombre: &str, argumentos: &[Valor], plazo_ns: u64) -> Result<Valor, ErrorAml> {
         let base = self.buscar_texto(ruta)?;

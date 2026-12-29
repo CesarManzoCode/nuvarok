@@ -201,12 +201,10 @@ impl Wmi {
             self.evaluar(n, &[Valor::Entero(1)])?;
         }
         let nombre = Self::nombre(b, 'Q')?;
-        let mut r = self.evaluar(&nombre, &[Valor::Entero(u64::from(instancia))]);
         // Con una sola instancia el método puede no tomar argumentos, o ser un
         // objeto de datos.
-        if r.is_err() && instancia == 0 {
-            r = self.evaluar(&nombre, &[]).or(r);
-        }
+        let toma = self.acpi.argumentos(&nombre).unwrap_or(1).min(1);
+        let r = self.evaluar(&nombre, &[Valor::Entero(u64::from(instancia))][..toma]);
         if let Some(n) = &recoleccion {
             let apagar = self.evaluar(n, &[Valor::Entero(0)]);
             if r.is_ok() {
