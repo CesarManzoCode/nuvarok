@@ -11,7 +11,7 @@ use controlador::{Contexto, Firmware};
 use realtek_wifi::{Camino, Regs, Via};
 
 use crate::archivo::{Archivo, Imagen};
-use crate::chip::{Chip, DATO_8922DS, Parametros};
+use crate::chip::{Chip, DATO_8922DS, DATO_8922VS, Parametros};
 use crate::transporte::{self, Bus};
 use crate::efuse::Fabrica;
 use crate::radio::Radio;
@@ -96,6 +96,13 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         }
         None => imagen_de(&archivo, chip, corte)?,
     };
+    // La variante VS pide al menos el firmware 0.35.54.
+    if dato == DATO_8922VS && imagen.numero < 0x0023_3600 {
+        return Err(Fallo::nuevo(
+            Causa::FaltaFirmware,
+            format!("el 8922AE-VS pide el firmware 0.35.54 o posterior y el archivo trae {}", imagen.version),
+        ));
+    }
     let m = fabrica.mac;
     diario.anotar(format!(
         "{} corte {} por {}, placa {:#04x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, firmware {}",
@@ -110,5 +117,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         radio.silicio = Some(s);
     }
     radio.preguntar_alcance();
+    if dato == DATO_8922VS {
+        radio.sin_4096();
+    }
     Ok(Box::new(radio))
 }

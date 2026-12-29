@@ -74,7 +74,7 @@ controlador::modulo! {
         Regla::pci(0x10ec, 0xc852).dato(3),
         Regla::pci(0x10ec, 0xb851).dato(4),
         Regla::pci(0x10ec, 0x8922).dato(5),
-        Regla::pci(0x10ec, 0x892b).dato(5),
+        Regla::pci(0x10ec, 0x892b).dato(8),
         Regla::pci(0x10ec, 0x892d).dato(7),
         Regla::pci(0x10ec, 0x882d).dato(7),
         Regla::pci(0x10ec, 0x895d).dato(6),

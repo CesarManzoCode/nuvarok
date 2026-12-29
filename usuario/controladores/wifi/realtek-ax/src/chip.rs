@@ -3,6 +3,8 @@
 
 /// El dato de las reglas del 8922D de una palabra (PCI 0x892d y 0x882d).
 pub const DATO_8922DS: u64 = 7;
+/// El del 8922AE-VS (PCI 0x892b): un 8922A sin 4096-QAM.
+pub const DATO_8922VS: u64 = 8;
 
 /// Los chips que se reconocen; el número es el dato de sus reglas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,7 +26,7 @@ impl Chip {
             2 => Chip::R8852bt,
             3 => Chip::R8852c,
             4 => Chip::R8851b,
-            5 => Chip::R8922a,
+            5 | DATO_8922VS => Chip::R8922a,
             // El 7 es la variante del 8922D con otro firmware.
             6 | DATO_8922DS => Chip::R8922d,
             _ => return None,

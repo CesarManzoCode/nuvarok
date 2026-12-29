@@ -208,6 +208,11 @@ impl Radio {
         }
     }
 
+    /// La variante que no llega a 4096-QAM, diga lo que diga el firmware.
+    pub fn sin_4096(&mut self) {
+        self.qam_4096 = false;
+    }
+
     pub fn anotar(&mut self, texto: String) {
         if self.diario.len() >= 64 {
             self.diario.remove(0);
