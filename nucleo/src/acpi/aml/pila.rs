@@ -1,7 +1,7 @@
 //! Pila propia del intérprete.
 //!
 //! El AML anida llamadas y expresiones, y el intérprete las sigue con
-//! recursión; la pila de un hilo del núcleo (16 KiB) no alcanza. Por eso cada
+//! recursión; la pila de un hilo del núcleo (32 KiB) no alcanza. Por eso cada
 //! evaluación corre en una pila de `TAMANO_PILA` bytes que se reserva una vez
 //! al iniciar. Como un solo hilo ejecuta AML a la vez (el cerrojo del
 //! intérprete), basta una.

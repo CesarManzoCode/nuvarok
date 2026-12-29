@@ -1,4 +1,4 @@
-//! Hilos: lo que corre. Cada hilo tiene su pila del núcleo de 16 KiB con
+//! Hilos: lo que corre. Cada hilo tiene su pila del núcleo de 32 KiB con
 //! página de guarda, su contexto del núcleo, su estado vectorial, sus bases
 //! FS y GS de usuario, sus datos de planificación, su estado de avisos y de
 //! huésped y sus tiempos.
@@ -58,8 +58,13 @@ use crate::objetos::{self, Objeto, Senales};
 use crate::reloj::temporizadores::Temporizador;
 use crate::sinc::Candado;
 
-/// Páginas de la pila del núcleo de cada hilo (16 KiB).
-pub const PAGINAS_PILA: usize = 4;
+/// Páginas de la pila del núcleo de cada hilo (32 KiB): la llamada más honda
+/// y las interrupciones que se anidan encima caben con margen (E-431).
+pub const PAGINAS_PILA: usize = 8;
+/// Páginas de la pila del hilo «arranque» (64 KiB, como la pila inicial que da
+/// el cargador): inicia las piezas una dentro de otra, y el compilador junta
+/// sus variables en un solo marco (E-431).
+pub const PAGINAS_PILA_INICIO: usize = 16;
 
 /// Estados internos de un hilo.
 pub mod estado {
@@ -199,15 +204,15 @@ unsafe impl Send for Hilo {}
 impl Hilo {
     /// Hilo nuevo (sin arrancar) del proceso `proceso`.
     pub fn nuevo(proceso: &Arc<Proceso>, nombre: &str) -> Result<Arc<Hilo>, Error> {
-        Hilo::construir(proceso, nombre, proceso.es_del_nucleo())
+        Hilo::construir(proceso, nombre, proceso.es_del_nucleo(), PAGINAS_PILA)
     }
 
-    pub(super) fn construir(proceso: &Arc<Proceso>, nombre: &str, del_nucleo: bool) -> Result<Arc<Hilo>, Error> {
+    pub(super) fn construir(proceso: &Arc<Proceso>, nombre: &str, del_nucleo: bool, paginas_pila: usize) -> Result<Arc<Hilo>, Error> {
         let nombre = proceso::copiar_nombre(nombre)?;
         if proceso.esta_terminado() {
             return Err(Error::EstadoIncorrecto);
         }
-        let pila = zona_nucleo::reservar_pila(PAGINAS_PILA)?;
+        let pila = zona_nucleo::reservar_pila(paginas_pila)?;
         let area = AreaVectorial::nueva()?;
         proceso.grupo().cargar_hilo()?;
         HILOS_VIVOS.fetch_add(1, Ordering::Relaxed);

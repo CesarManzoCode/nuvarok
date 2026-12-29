@@ -37,7 +37,7 @@ use crate::tareas::{self, Hilo, Proceso};
 /// Bytes por tramo al copiar entre memoria de usuario y un objeto.
 const TRAMO: usize = 64 * 1024;
 /// Hasta estos bytes el búfer va en la pila del núcleo, sin pasar por el
-/// montón: casi todas las copias son de unos pocos bytes. La pila mide 16 KiB
+/// montón: casi todas las copias son de unos pocos bytes. La pila mide 32 KiB
 /// y la copia puede fallar una página encima: no conviene subirlo.
 const COPIA_CHICA: usize = 256;
 

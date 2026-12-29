@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291, E-331]
+errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291, E-331, E-431]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -53,7 +53,8 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   inactivo. La primera llamada crea además los hilos del núcleo
   «recolector» (libera hilos muertos) y «rcu» (corre lo diferido de RCU).
 - `tareas::comenzar() -> !` en cada CPU: empieza a planificar.
-- `hilo_del_nucleo(nombre, fn(usize), dato) -> Result<Arc<Hilo>, Error>`:
+- `hilo_del_nucleo(nombre, fn(usize), dato) -> Result<Arc<Hilo>, Error>` (y
+  `hilo_del_nucleo_con_pila`, con las páginas de su pila):
   crea y arranca un hilo del núcleo; al volver la función, muere.
 
 ### Objetos
@@ -81,8 +82,9 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   `iniciar_usuario`, `iniciar_primero` (el primero del proceso), prioridad,
   afinidad, suspensión (`Suspension`, el hilo sigue suspendido mientras
   exista alguna), estado detenido para depuradores (`con_detenido`) y en
-  excepción (`detenido_en_excepcion`, lo usa `avisos`). Pila del núcleo de 4
-  páginas. Estados: NUEVO, LISTO, CORRIENDO, BLOQUEADO, MUERTO (la interfaz
+  excepción (`detenido_en_excepcion`, lo usa `avisos`). Pila del núcleo de 8
+  páginas (32 KiB); la del hilo «arranque», 16 (64 KiB, `PAGINAS_PILA_INICIO`,
+  [E-431](../errores/E-431.md)). Estados: NUEVO, LISTO, CORRIENDO, BLOQUEADO, MUERTO (la interfaz
   agrega SUSPENDIDO y EN_EXCEPCION). La señal `CORRIENDO` del hilo se pone
   al arrancarlo (antes de entregarlo al planificador), se cambia por
   `SUSPENDIDO` mientras está detenido y por `TERMINADO` al morir

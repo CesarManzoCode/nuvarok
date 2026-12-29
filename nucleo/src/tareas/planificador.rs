@@ -189,7 +189,7 @@ pub(super) fn iniciar_cpu() -> Result<(), Error> {
     let nucleo = topologia::registrar_esta_cpu().nucleo;
     let cc = Box::new(ColaCpu::nueva(indice, nucleo));
     let cc: &'static ColaCpu = Box::leak(cc);
-    let inactivo = Hilo::construir(super::proceso_nucleo(), "inactivo", true)?;
+    let inactivo = Hilo::construir(super::proceso_nucleo(), "inactivo", true, super::PAGINAS_PILA)?;
     inactivo.guardar_afinidad(&MascaraCpus::solo(indice).instantanea());
     inactivo.fijar_cpu(indice);
     inactivo.preparar_sin_cola(entrada_inactivo, 0);

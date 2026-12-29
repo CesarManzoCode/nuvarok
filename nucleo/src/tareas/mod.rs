@@ -42,7 +42,7 @@ pub mod topologia;
 
 pub use depuracion::{leer_dr6, validar as validar_depuracion};
 pub use grupo::{Grupo, PERIODO_CUOTA_NS, PROFUNDIDAD_MAXIMA};
-pub use hilo::{Afinidad, EstadoDetenido, Hilo, PAGINAS_PILA, Suspension, para_cada_hilo_en_fallo};
+pub use hilo::{Afinidad, EstadoDetenido, Hilo, PAGINAS_PILA, PAGINAS_PILA_INICIO, Suspension, para_cada_hilo_en_fallo};
 pub use prioridad::{Clase, Parametros, Prioridad};
 pub use proceso::{MAX_NOMBRE, MapaPuertos, Proceso, SimbolosPrograma};
 
@@ -99,7 +99,17 @@ pub fn proceso_nucleo() -> &'static Arc<Proceso> {
 /// Crea y arranca un hilo del núcleo que corre `funcion(dato)`; al volver
 /// de `funcion`, el hilo muere.
 pub fn hilo_del_nucleo(nombre: &'static str, funcion: fn(usize), dato: usize) -> Result<Arc<Hilo>, Error> {
-    let hilo = Hilo::construir(proceso_nucleo(), nombre, true)?;
+    hilo_del_nucleo_con_pila(nombre, funcion, dato, PAGINAS_PILA)
+}
+
+/// Como `hilo_del_nucleo`, con una pila de `paginas_pila` páginas.
+pub fn hilo_del_nucleo_con_pila(
+    nombre: &'static str,
+    funcion: fn(usize),
+    dato: usize,
+    paginas_pila: usize,
+) -> Result<Arc<Hilo>, Error> {
+    let hilo = Hilo::construir(proceso_nucleo(), nombre, true, paginas_pila)?;
     hilo.iniciar_nucleo(funcion, dato)?;
     Ok(hilo)
 }

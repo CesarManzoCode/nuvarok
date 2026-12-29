@@ -228,7 +228,12 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
     // hilo del núcleo.
     exigir(
         "arranque (hilo final)",
-        tareas::hilo_del_nucleo("arranque", arranque_final, info as *const InfoArranque as usize),
+        tareas::hilo_del_nucleo_con_pila(
+            "arranque",
+            arranque_final,
+            info as *const InfoArranque as usize,
+            tareas::PAGINAS_PILA_INICIO,
+        ),
     );
     tareas::comenzar()
 }
