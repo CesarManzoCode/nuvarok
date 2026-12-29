@@ -224,6 +224,10 @@ struct Buzon {
 }
 
 impl Listable for Buzon {
+    fn comun(&self) -> &Arc<Comun> {
+        &self.comun
+    }
+
     fn fila(&self) -> Option<Fila> {
         let d = self.d.tomar();
         if d.cerrado {
@@ -668,7 +672,9 @@ fn unir(oyente: &Arc<Buzon>, cliente: &Arc<Buzon>) -> Option<Res<()>> {
         (d.nombre.clone(), d.yo.clone())
     };
     let c = &oyente.comun;
-    let suyo = nuevo_buzon(Comun::nuevo(c.dominio, c.tipo, c.protocolo, c.uid, c.gid), yo.clone());
+    let comun = Comun::nuevo(c.dominio, c.tipo, c.protocolo, c.uid, c.gid);
+    *comun.red.tomar() = c.red();
+    let suyo = nuevo_buzon(comun, yo.clone());
     if c.op.tomar().pasar_cred {
         suyo.comun.op.tomar().pasar_cred = true;
     }

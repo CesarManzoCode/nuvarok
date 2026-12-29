@@ -10,10 +10,10 @@ use crate::errno::{Errno, Res};
 
 use super::super::{cliente, errno_de, interfaces};
 
-pub(super) const AF_INET: u16 = 2;
-pub(super) const AF_INET6: u16 = 10;
+pub(in crate::red) const AF_INET: u16 = 2;
+pub(in crate::red) const AF_INET6: u16 = 10;
 
-pub(super) fn familia(b: &[u8]) -> Res<u16> {
+pub(in crate::red) fn familia(b: &[u8]) -> Res<u16> {
     match b {
         [a, b, ..] => Ok(u16::from_le_bytes([*a, *b])),
         _ => Err(Errno::EINVAL),
@@ -22,7 +22,7 @@ pub(super) fn familia(b: &[u8]) -> Res<u16> {
 
 /// La dirección tal como la dio el programa (una mapeada sigue siendo v6).
 /// `v6` = el socket es `AF_INET6`.
-pub(super) fn leer(v6: bool, b: &[u8]) -> Res<DirSocket> {
+pub(in crate::red) fn leer(v6: bool, b: &[u8]) -> Res<DirSocket> {
     match familia(b)? {
         AF_INET => {
             if b.len() < 16 {
@@ -49,7 +49,7 @@ pub(super) fn leer(v6: bool, b: &[u8]) -> Res<DirSocket> {
 }
 
 /// Un destino: una mapeada pasa a IPv4 y «cualquiera» es esta máquina.
-pub(super) fn destino(v6: bool, solo_v6: bool, b: &[u8]) -> Res<DirSocket> {
+pub(in crate::red) fn destino(v6: bool, solo_v6: bool, b: &[u8]) -> Res<DirSocket> {
     let mut d = leer(v6, b)?;
     match d.ip {
         DirIp::V4(a) => {
@@ -77,7 +77,7 @@ pub(super) fn destino(v6: bool, solo_v6: bool, b: &[u8]) -> Res<DirSocket> {
     Ok(d)
 }
 
-pub(super) fn sin_especificar(d: &DirSocket) -> bool {
+pub(in crate::red) fn sin_especificar(d: &DirSocket) -> bool {
     match d.ip {
         DirIp::V4(a) => a == [0; 4],
         DirIp::V6(a) => a == [0; 16],
@@ -85,7 +85,7 @@ pub(super) fn sin_especificar(d: &DirSocket) -> bool {
 }
 
 /// La `sockaddr` de un socket de esa familia.
-pub(super) fn escribir(v6: bool, d: &DirSocket) -> Vec<u8> {
+pub(in crate::red) fn escribir(v6: bool, d: &DirSocket) -> Vec<u8> {
     let mut v = if v6 { AF_INET6 } else { AF_INET }.to_le_bytes().to_vec();
     v.extend_from_slice(&d.puerto.to_be_bytes());
     if v6 {
@@ -109,11 +109,11 @@ pub(super) fn escribir(v6: bool, d: &DirSocket) -> Vec<u8> {
 }
 
 /// «Cualquiera» de la familia del socket.
-pub(super) fn ninguna(v6: bool, puerto: u16) -> DirSocket {
+pub(in crate::red) fn ninguna(v6: bool, puerto: u16) -> DirSocket {
     if v6 { DirSocket::v6([0; 16], puerto) } else { DirSocket::v4([0; 4], puerto) }
 }
 
-pub(super) fn es_grupo(ip: DirIp) -> bool {
+pub(in crate::red) fn es_grupo(ip: DirIp) -> bool {
     match ip {
         DirIp::V4(a) => a[0] & 0xf0 == 0xe0,
         DirIp::V6(a) => a[0] == 0xff,
@@ -121,14 +121,14 @@ pub(super) fn es_grupo(ip: DirIp) -> bool {
 }
 
 /// La dirección propia con que se saldría hacia `d`, según `red`.
-pub(super) fn origen_hacia(d: DirSocket) -> Res<DirIp> {
+pub(in crate::red) fn origen_hacia(d: DirSocket) -> Res<DirIp> {
     let c = cliente().ok_or(Errno::ENETDOWN)?;
     let lista = c.ordenar_direcciones(&[d]).map_err(errno_de)?;
     lista.first().map(|x| x.origen).ok_or(Errno::ENETUNREACH)
 }
 
 /// `true` si la dirección es de esta máquina (o sirve para escuchar en ella).
-pub(super) fn es_propia(d: &DirSocket) -> bool {
+pub(in crate::red) fn es_propia(d: &DirSocket) -> bool {
     if sin_especificar(d) || es_grupo(d.ip) {
         return true;
     }
@@ -143,7 +143,7 @@ pub(super) fn es_propia(d: &DirSocket) -> bool {
 }
 
 /// `true` si es la difusión limitada o la de alguna red propia.
-pub(super) fn es_difusion(ip: DirIp) -> bool {
+pub(in crate::red) fn es_difusion(ip: DirIp) -> bool {
     match ip {
         DirIp::V4(a) => a == [255; 4] || interfaces::foto().iter().flat_map(|i| i.direcciones.iter()).any(|x| x.difusion == Some(a)),
         DirIp::V6(_) => false,

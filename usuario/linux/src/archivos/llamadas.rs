@@ -1540,10 +1540,13 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
     const PROPAGACION: u64 = 0xf << 17;
     const SIN_HORAS: u64 = 1024;
     const SIN_HORAS_EN_DIRECTORIOS: u64 = 2048;
+    const FIRMA: u64 = 0xc0ed_0000;
     const SIN_ENLAZAR: u64 = 1 << 17;
     const PRIVADO: u64 = 1 << 18;
     const ESCLAVO: u64 = 1 << 19;
     const COMPARTIDO: u64 = 1 << 20;
+    // La firma de los programas viejos no son banderas.
+    let banderas = if banderas & 0xffff_0000 == FIRMA { banderas & 0xffff } else { banderas };
     puede_montar(h)?;
     let texto = |dir: u64| -> Res<String> {
         if dir == 0 {

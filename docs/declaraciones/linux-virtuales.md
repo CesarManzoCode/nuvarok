@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: [E-313, E-314, E-317]
+errores: [E-313, E-314, E-317, E-442]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -55,7 +55,7 @@ muestran depende del hilo que pregunta.
   `sonido::informe`.
 - `/dev/kmsg` es el registro de lo que los programas escriben en él, no el del
   núcleo.
-- `/sys/class/net`: nombres y contadores de `red::proc_net("dev")`; los
+- `/sys/class/net` (la del espacio de red de quien lee, [E-442](../errores/E-442.md)): nombres y contadores de `red::proc_net("dev")`; los
   atributos (`address`, `mtu`…) de `red::proc_net("sys/<interfaz>/<nombre>")`,
   y los que `red` no dé no aparecen.
 

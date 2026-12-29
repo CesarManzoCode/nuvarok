@@ -5,6 +5,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -15,6 +16,7 @@ use super::{APARATOS, Aparato, dev, maquina};
 use crate::archivo::modo;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
+use crate::procesos::espacios::{self, EspacioRed};
 
 pub const TARJETA: &str = "devices/virtual/sound/card0";
 const REDES: &str = "devices/virtual/net";
@@ -115,8 +117,8 @@ pub fn fijos() -> Vec<Disp> {
 }
 
 /// Los nombres de las interfaces según `/proc/net/dev`.
-pub fn interfaces() -> Vec<String> {
-    crate::red::proc_net("dev")
+pub fn interfaces(red: Option<&Arc<EspacioRed>>) -> Vec<String> {
+    crate::red::proc_net(red, "dev")
         .unwrap_or_default()
         .lines()
         .skip(2)
@@ -136,8 +138,8 @@ const ESTADISTICAS: [(&str, usize); 8] = [
     ("tx_dropped", 11),
 ];
 
-fn contador(interfaz: &str, columna: usize) -> Res<Vec<u8>> {
-    let texto = crate::red::proc_net("dev").ok_or(Errno::ENOENT)?;
+fn contador(red: Option<&Arc<EspacioRed>>, interfaz: &str, columna: usize) -> Res<Vec<u8>> {
+    let texto = crate::red::proc_net(red, "dev").ok_or(Errno::ENOENT)?;
     let valor = texto
         .lines()
         .filter_map(|l| l.split_once(':'))
@@ -156,17 +158,18 @@ struct Redes {
 }
 
 impl Carpeta for Redes {
-    fn listar(&self, _h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
+    fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
         let tipo = if self.de_clase { TipoNodo::EnlaceSimbolico } else { TipoNodo::Directorio };
-        Ok(interfaces().into_iter().map(|n| (n.into_bytes(), tipo)).collect())
+        Ok(interfaces(espacios::red(h).as_ref()).into_iter().map(|n| (n.into_bytes(), tipo)).collect())
     }
 
-    fn buscar(&self, _h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
-        let interfaz = interfaces().into_iter().find(|i| i.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
+    fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
+        let red = espacios::red(h);
+        let interfaz = interfaces(red.as_ref()).into_iter().find(|i| i.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
         if self.de_clase {
             return Ok(NodoV::enlace(format!("../../{REDES}/{interfaz}")));
         }
-        let atributo = |n: &str| crate::red::proc_net(&format!("sys/{interfaz}/{n}"));
+        let atributo = |n: &str| crate::red::proc_net(red.as_ref(), &format!("sys/{interfaz}/{n}"));
         let mut a = Arbol::default();
         for n in ATRIBUTOS {
             if let Some(valor) = atributo(n) {
@@ -175,7 +178,7 @@ impl Carpeta for Redes {
         }
         for (archivo, columna) in ESTADISTICAS {
             let i = interfaz.clone();
-            a.poner(&format!("statistics/{archivo}"), NodoV::texto(0o444, move |_| contador(&i, columna)));
+            a.poner(&format!("statistics/{archivo}"), NodoV::texto(0o444, move |h| contador(espacios::red(h).as_ref(), &i, columna)));
         }
         let indice = atributo("ifindex").unwrap_or_default();
         a.poner("uevent", texto(format!("INTERFACE={interfaz}\nIFINDEX={indice}")));

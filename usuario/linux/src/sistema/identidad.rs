@@ -33,6 +33,8 @@ pub mod cap {
     pub const SETUID: u32 = 7;
     pub const SETPCAP: u32 = 8;
     pub const LINUX_IMMUTABLE: u32 = 9;
+    pub const NET_BIND_SERVICE: u32 = 10;
+    pub const NET_ADMIN: u32 = 12;
     pub const SYS_MODULE: u32 = 16;
     pub const SYS_RAWIO: u32 = 17;
     pub const SYS_PACCT: u32 = 20;

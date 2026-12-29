@@ -777,24 +777,19 @@ const REDES: [&str; 16] = [
 
 impl Carpeta for Red {
     fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
-        // En un espacio de red aparte no hay nada que contar.
-        if espacios::red(h).is_some() {
-            return Ok(Vec::new());
-        }
+        let red = espacios::red(h);
         Ok(REDES
             .iter()
-            .filter(|n| crate::red::proc_net(n).is_some())
+            .filter(|n| crate::red::proc_net(red.as_ref(), n).is_some())
             .map(|n| (n.as_bytes().to_vec(), TipoNodo::Archivo))
             .collect())
     }
 
     fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
-        if espacios::red(h).is_some() {
-            return Err(Errno::ENOENT);
-        }
+        let red = espacios::red(h);
         let n = REDES.iter().find(|n| n.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
-        crate::red::proc_net(n).ok_or(Errno::ENOENT)?;
-        Ok(NodoV::texto(0o444, move |_| crate::red::proc_net(n).map(String::into_bytes).ok_or(Errno::ENOENT)))
+        crate::red::proc_net(red.as_ref(), n).ok_or(Errno::ENOENT)?;
+        Ok(NodoV::texto(0o444, move |_| crate::red::proc_net(red.as_ref(), n).map(String::into_bytes).ok_or(Errno::ENOENT)))
     }
 }
 

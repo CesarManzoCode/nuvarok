@@ -224,6 +224,10 @@ fn se_tocan(a: &DirSocket, b: &DirSocket, a_solo6: bool, b_solo6: bool) -> bool 
 }
 
 impl Listable for Nucleo {
+    fn comun(&self) -> &Arc<Comun> {
+        &self.comun
+    }
+
     fn fila(&self) -> Option<Fila> {
         let m = self.m.tomar();
         let mut local = m.local.unwrap_or_else(|| direcciones::ninguna(self.v6, 0));

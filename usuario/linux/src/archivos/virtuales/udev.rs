@@ -53,9 +53,9 @@ fn ficha(tarjeta: bool) -> String {
 /// Los de la base: nombre y si es la tarjeta.
 fn todos() -> Vec<(String, bool)> {
     let mut v: Vec<(String, bool)> = aparatos::fijos().iter().map(|d| (identificador(d), es_tarjeta(d))).collect();
-    for i in aparatos::interfaces() {
+    for i in aparatos::interfaces(None) {
         // Las interfaces de red van por su número.
-        if let Some(n) = crate::red::proc_net(&format!("sys/{i}/ifindex")) {
+        if let Some(n) = crate::red::proc_net(None, &format!("sys/{i}/ifindex")) {
             v.push((format!("n{}", n.trim_end()), false));
         }
     }

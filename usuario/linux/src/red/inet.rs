@@ -3,7 +3,7 @@
 //! cola propia, así que `poll`, `MSG_PEEK` y los plazos son exactos.
 
 mod datagramas;
-mod direcciones;
+pub(super) mod direcciones;
 mod flujo;
 
 use alloc::boxed::Box;
@@ -14,6 +14,8 @@ use biblioteca::sinc::Mutex;
 
 use crate::errno::{Errno, Res};
 use crate::reactor::{Observacion, Observador};
+
+pub(super) use datagramas::controles;
 
 use super::{Comun, Protocolo, cliente, errno_de, tipo};
 

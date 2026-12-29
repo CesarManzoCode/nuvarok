@@ -2,12 +2,15 @@
 //! sus `ioctl`. Sin `red` queda solo el bucle.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use ::red::protocolo::{estado_direccion6, flags6, tipo_interfaz};
 
 use crate::errno::{Errno, Res};
+use crate::hilo::Hilo;
+use crate::procesos::espacios::EspacioRed;
 use crate::usuario;
 
 use super::cliente;
@@ -127,7 +130,12 @@ fn completar_bucle(i: &mut Interfaz) {
     }
 }
 
-/// Las interfaces con sus direcciones, por número.
+/// Las interfaces del espacio de red `red`.
+pub(crate) fn foto_en(red: Option<&Arc<EspacioRed>>) -> Vec<Interfaz> {
+    red.map_or_else(foto, |e| alloc::vec![e.lazo.tomar().interfaz()])
+}
+
+/// Las interfaces de la distribución con sus direcciones, por número.
 pub(crate) fn foto() -> Vec<Interfaz> {
     let mut salida = Vec::new();
     let c = cliente();
@@ -212,6 +220,12 @@ pub(crate) struct Ruta {
     pub metrica: u32,
 }
 
+/// Las rutas del espacio de red `red`. Uno aparte no tiene más que sus propias
+/// direcciones, que no van en la tabla principal.
+pub(crate) fn rutas_en(red: Option<&Arc<EspacioRed>>) -> Vec<Ruta> {
+    if red.is_some() { Vec::new() } else { rutas() }
+}
+
 pub(crate) fn rutas() -> Vec<Ruta> {
     let mut salida = Vec::new();
     let Some(c) = cliente() else { return salida };
@@ -248,8 +262,54 @@ fn sockaddr4(ip: [u8; 4]) -> [u8; 16] {
     v
 }
 
-/// Los `ioctl` de interfaces, sobre cualquier socket.
-pub(crate) fn control(orden: u32, argumento: u64) -> Res {
+/// Los `ioctl` que cambian una interfaz: solo la de un espacio de red aparte.
+fn cambiar(h: &Hilo, red: Option<&Arc<EspacioRed>>, orden: u32, argumento: u64) -> Res {
+    let e = super::aislado::manda(h, red)?;
+    let mut r = [0u8; IFREQ];
+    usuario::leer_bytes(argumento, &mut r)?;
+    let n = r[..16].iter().position(|b| *b == 0).unwrap_or(15);
+    if &r[..n] != b"lo" {
+        return Err(Errno::ENODEV);
+    }
+    let mut lazo = e.lazo.tomar();
+    let vieja = lazo.interfaz().primera4().cloned();
+    let pedida = [r[20], r[21], r[22], r[23]];
+    match orden {
+        0x8914 => lazo.encender(u32::from(u16::from_le_bytes([r[16], r[17]])) & IFF_UP != 0),
+        // SIOCSIFADDR: la dirección de `lo` y su red de clase A.
+        0x8916 | 0x891c => {
+            if orden == 0x8916 && r[16..18] != [2, 0] {
+                return Err(Errno::EINVAL);
+            }
+            let nueva = if orden == 0x8916 {
+                Direccion { v6: false, ip: en4(pedida), prefijo: 8, ambito: MAQUINA, banderas: PERMANENTE, difusion: None }
+            } else {
+                let m = u32::from_be_bytes(pedida);
+                if m.leading_ones() + m.trailing_zeros() < 32 {
+                    return Err(Errno::EINVAL);
+                }
+                Direccion { prefijo: m.leading_ones() as u8, ..vieja.clone().ok_or(Errno::EADDRNOTAVAIL)? }
+            };
+            if let Some(v) = vieja {
+                lazo.quitar(false, v.ip, v.prefijo)?;
+            }
+            lazo.agregar(nueva)?;
+        }
+        0x8922 => lazo.fijar_mtu(u32::from_le_bytes(pedida_en(&r))),
+        _ => return Err(Errno::EOPNOTSUPP),
+    }
+    drop(lazo);
+    super::netlink::cambio(e);
+    Ok(0)
+}
+
+/// Los primeros 4 bytes de lo que lleva un `ifreq` tras el nombre.
+fn pedida_en(r: &[u8; IFREQ]) -> [u8; 4] {
+    [r[16], r[17], r[18], r[19]]
+}
+
+/// Los `ioctl` de interfaces, sobre un socket del espacio `red`.
+pub(crate) fn control(h: &Hilo, red: Option<&Arc<EspacioRed>>, orden: u32, argumento: u64) -> Res {
     const SIOCGIFNAME: u32 = 0x8910;
     const SIOCGIFCONF: u32 = 0x8912;
     const SIOCGIFFLAGS: u32 = 0x8913;
@@ -269,7 +329,7 @@ pub(crate) fn control(orden: u32, argumento: u64) -> Res {
             let destino: u64 = usuario::leer(argumento.checked_add(8).ok_or(Errno::EFAULT)?)?;
             let cabe = usize::try_from(largo).unwrap_or(0) / IFREQ;
             let mut usado = 0;
-            for i in foto() {
+            for i in foto_en(red) {
                 let Some(d) = i.primera4() else { continue };
                 if destino != 0 {
                     if usado == cabe {
@@ -288,7 +348,7 @@ pub(crate) fn control(orden: u32, argumento: u64) -> Res {
         }
         SIOCGIFNAME => {
             let indice: i32 = usuario::leer(argumento.checked_add(16).ok_or(Errno::EFAULT)?)?;
-            let i = foto().into_iter().find(|i| i.indice as i64 == i64::from(indice)).ok_or(Errno::ENODEV)?;
+            let i = foto_en(red).into_iter().find(|i| i.indice as i64 == i64::from(indice)).ok_or(Errno::ENODEV)?;
             let mut nombre = [0u8; 16];
             let n = i.nombre.len().min(15);
             nombre[..n].copy_from_slice(&i.nombre.as_bytes()[..n]);
@@ -300,7 +360,7 @@ pub(crate) fn control(orden: u32, argumento: u64) -> Res {
             let mut r = [0u8; IFREQ];
             usuario::leer_bytes(argumento, &mut r)?;
             let n = r[..16].iter().position(|b| *b == 0).unwrap_or(15);
-            let lista = foto();
+            let lista = foto_en(red);
             let i = lista.iter().find(|i| i.nombre.as_bytes() == &r[..n]).ok_or(Errno::ENODEV)?;
             let ip = |d: &Direccion| [d.ip[0], d.ip[1], d.ip[2], d.ip[3]];
             r[16..].fill(0);
@@ -328,8 +388,8 @@ pub(crate) fn control(orden: u32, argumento: u64) -> Res {
             usuario::escribir_bytes(argumento, &r)?;
             Ok(0)
         }
-        // Cambiar una interfaz es del sistema, no de un programa de Linux.
-        0x8914 | 0x8916 | 0x8918 | 0x891a | 0x891c | 0x8922 | 0x8923 | 0x8924 => Err(Errno::EPERM),
+        // Cambiar una interfaz de la distribución es del sistema, no de un programa.
+        0x8914 | 0x8916 | 0x8918 | 0x891a | 0x891c | 0x8922 | 0x8923 | 0x8924 => cambiar(h, red, orden, argumento),
         0x8946 => Err(Errno::EOPNOTSUPP),
         _ => Err(Errno::ENOTTY),
     }

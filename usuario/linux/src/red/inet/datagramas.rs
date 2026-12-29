@@ -41,6 +41,53 @@ struct Datagrama {
     sello: i64,
 }
 
+/// Los datos de control que `c` pidió con cada datagrama: `local` es a qué
+/// dirección llegó, `indice` el número de Linux de la interfaz y `sello` cuándo.
+pub(in crate::red) fn controles(c: &Comun, v6: bool, local: DirIp, indice: u32, vida: u8, sello: i64) -> Vec<Control> {
+    let mut salida = Vec::new();
+    let mut control = |nivel, clase, datos| salida.push(Control::Otro { nivel, clase, datos });
+    let fino = c.entero(sol::SOCKET, so::TIMESTAMPNS, 0) != 0;
+    if fino || c.entero(sol::SOCKET, so::TIMESTAMP, 0) != 0 {
+        let resto = sello % 1_000_000_000;
+        let mut v = (sello / 1_000_000_000).to_le_bytes().to_vec();
+        v.extend_from_slice(&if fino { resto } else { resto / 1000 }.to_le_bytes());
+        control(sol::SOCKET, if fino { so::TIMESTAMPNS } else { so::TIMESTAMP }, v);
+    }
+    let vida = i32::from(vida).to_le_bytes().to_vec();
+    if let DirIp::V4(a) = local {
+        if c.entero(sol::IP, 8, 0) != 0 {
+            let mut v = indice.to_le_bytes().to_vec();
+            v.extend_from_slice(&a);
+            v.extend_from_slice(&a);
+            control(sol::IP, 8, v);
+        }
+        if c.entero(sol::IP, 12, 0) != 0 {
+            control(sol::IP, 2, vida.clone());
+        }
+        if c.entero(sol::IP, 13, 0) != 0 {
+            control(sol::IP, 1, alloc::vec![0]);
+        }
+    }
+    if v6 {
+        if c.entero(sol::IPV6, 49, 0) != 0 {
+            let a = match local {
+                DirIp::V4(a) => ::red::trama6::mapear_v4(&a),
+                DirIp::V6(a) => a,
+            };
+            let mut v = a.to_vec();
+            v.extend_from_slice(&indice.to_le_bytes());
+            control(sol::IPV6, 50, v);
+        }
+        if c.entero(sol::IPV6, 51, 0) != 0 {
+            control(sol::IPV6, 52, vida);
+        }
+        if c.entero(sol::IPV6, 66, 0) != 0 {
+            control(sol::IPV6, 67, 0i32.to_le_bytes().to_vec());
+        }
+    }
+    salida
+}
+
 struct Puerto {
     s: SocketIp,
     dueno: Weak<Nucleo>,
@@ -83,6 +130,10 @@ pub(super) struct Nucleo {
 }
 
 impl Listable for Nucleo {
+    fn comun(&self) -> &Arc<Comun> {
+        &self.comun
+    }
+
     fn fila(&self) -> Option<Fila> {
         let m = self.m.tomar();
         let puerto = m.puerto.as_ref().map(|p| p.s.puerto()).or_else(|| m.local.map(|l| l.puerto))?;
@@ -593,52 +644,8 @@ impl Protocolo for Udp {
         let Some(u) = uno else { return Ok(Recibido::de(0)) };
         let n = d.poner(&u.datos)?;
         let mut r = Recibido::mensaje(n, u.datos.len());
-        let v6 = self.n.v6;
-        r.nombre = Some(direcciones::escribir(v6, &u.remoto));
-        let c = &self.n.comun;
-        let sello = c.entero(sol::SOCKET, so::TIMESTAMP, 0) != 0;
-        let fino = c.entero(sol::SOCKET, so::TIMESTAMPNS, 0) != 0;
-        if sello || fino {
-            let s = u.sello / 1_000_000_000;
-            let resto = u.sello % 1_000_000_000;
-            let mut v = s.to_le_bytes().to_vec();
-            v.extend_from_slice(&if fino { resto } else { resto / 1000 }.to_le_bytes());
-            r.control.push(Control::Otro { nivel: sol::SOCKET, clase: if fino { so::TIMESTAMPNS } else { so::TIMESTAMP }, datos: v });
-        }
-        let mut control = |nivel, clase, datos| r.control.push(Control::Otro { nivel, clase, datos });
-        let vida = i32::from(u.vida).to_le_bytes().to_vec();
-        if let DirIp::V4(a) = u.local.ip {
-            let indice = interfaces::indice_de(u.interfaz);
-            if c.entero(sol::IP, 8, 0) != 0 {
-                let mut v = indice.to_le_bytes().to_vec();
-                v.extend_from_slice(&a);
-                v.extend_from_slice(&a);
-                control(sol::IP, 8, v);
-            }
-            if c.entero(sol::IP, 12, 0) != 0 {
-                control(sol::IP, 2, vida.clone());
-            }
-            if c.entero(sol::IP, 13, 0) != 0 {
-                control(sol::IP, 1, alloc::vec![0]);
-            }
-        }
-        if v6 {
-            if c.entero(sol::IPV6, 49, 0) != 0 {
-                let a = match u.local.ip {
-                    DirIp::V4(a) => ::red::trama6::mapear_v4(&a),
-                    DirIp::V6(a) => a,
-                };
-                let mut v = a.to_vec();
-                v.extend_from_slice(&interfaces::indice_de(u.interfaz).to_le_bytes());
-                control(sol::IPV6, 50, v);
-            }
-            if c.entero(sol::IPV6, 51, 0) != 0 {
-                control(sol::IPV6, 52, vida);
-            }
-            if c.entero(sol::IPV6, 66, 0) != 0 {
-                control(sol::IPV6, 67, 0i32.to_le_bytes().to_vec());
-            }
-        }
+        r.nombre = Some(direcciones::escribir(self.n.v6, &u.remoto));
+        r.control = controles(&self.n.comun, self.n.v6, u.local.ip, interfaces::indice_de(u.interfaz), u.vida, u.sello);
         Ok(r)
     }
 

@@ -2,11 +2,14 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use core::fmt::Write;
 
 use ::red::protocolo::estado_vecino_red;
 use ::red::trama::DirIp;
 use ::red::trama6::texto_ip6;
+
+use crate::procesos::espacios::EspacioRed;
 
 use super::interfaces::{self, IFF_LOWER_UP, IFF_UP, mascara};
 use super::{Fila, cliente, filas};
@@ -30,7 +33,7 @@ fn hex_ip(v6: bool, d: &::red::DirSocket) -> String {
     format!("{}:{:04X}", t, d.puerto)
 }
 
-fn sockets(v6: bool, tcp: bool) -> String {
+fn sockets(red: Option<&Arc<EspacioRed>>, v6: bool, tcp: bool) -> String {
     let mut t = String::from(if tcp {
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
     } else {
@@ -38,7 +41,7 @@ fn sockets(v6: bool, tcp: bool) -> String {
     });
     let nada = ::red::DirSocket::cualquiera();
     let mut n = 0;
-    for f in filas() {
+    for f in filas(red) {
         let (local, remoto, estado, tx, rx, uid, inodo) = match f {
             Fila::Tcp { v6: f6, local, remoto, estado, tx, rx, uid, inodo } if tcp && f6 == v6 => {
                 (local, remoto, estado, tx, rx, uid, inodo)
@@ -67,11 +70,11 @@ fn sockets(v6: bool, tcp: bool) -> String {
     t
 }
 
-fn dev() -> String {
+fn dev(red: Option<&Arc<EspacioRed>>) -> String {
     let mut t = String::from(
         "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
     );
-    for i in interfaces::foto() {
+    for i in interfaces::foto_en(red) {
         let _ = writeln!(
             t,
             "{:>6}: {:7} {:7} {:4} {:4}    0     0          0         0 {:8} {:7} {:4} {:4}    0     0       0          0",
@@ -85,11 +88,11 @@ fn nombre_de(lista: &[interfaces::Interfaz], indice: u32) -> &str {
     lista.iter().find(|i| i.indice == indice).map_or("*", |i| i.nombre.as_str())
 }
 
-fn ruta4() -> String {
-    let lista = interfaces::foto();
+fn ruta4(red: Option<&Arc<EspacioRed>>) -> String {
+    let lista = interfaces::foto_en(red);
     let mut t = String::from("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
     let palabra = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    for r in interfaces::rutas().iter().filter(|r| !r.v6) {
+    for r in interfaces::rutas_en(red).iter().filter(|r| !r.v6) {
         // RTF_UP | RTF_GATEWAY.
         let banderas = 1 | if r.puerta.is_some() { 2 } else { 0 };
         let _ = writeln!(
@@ -114,10 +117,10 @@ fn hexadecimal(b: &[u8]) -> String {
     t
 }
 
-fn ruta6() -> String {
-    let lista = interfaces::foto();
+fn ruta6(red: Option<&Arc<EspacioRed>>) -> String {
+    let lista = interfaces::foto_en(red);
     let mut t = String::new();
-    for r in interfaces::rutas().iter().filter(|r| r.v6) {
+    for r in interfaces::rutas_en(red).iter().filter(|r| r.v6) {
         let banderas = 1 | if r.puerta.is_some() { 2 } else { 0 };
         let _ = writeln!(
             t,
@@ -134,9 +137,9 @@ fn ruta6() -> String {
     t
 }
 
-fn if_inet6() -> String {
+fn if_inet6(red: Option<&Arc<EspacioRed>>) -> String {
     let mut t = String::new();
-    for i in interfaces::foto() {
+    for i in interfaces::foto_en(red) {
         for d in i.direcciones.iter().filter(|d| d.v6) {
             // El ámbito con los números de `ipv6_addr_type`.
             let ambito = match d.ambito {
@@ -159,10 +162,10 @@ fn if_inet6() -> String {
     t
 }
 
-fn arp() -> String {
-    let lista = interfaces::foto();
+fn arp(red: Option<&Arc<EspacioRed>>) -> String {
+    let lista = interfaces::foto_en(red);
     let mut t = String::from("IP address       HW type     Flags       HW address            Mask     Device\n");
-    let vecinos = cliente().and_then(|c| c.vecinos().ok()).unwrap_or_default();
+    let vecinos = cliente().filter(|_| red.is_none()).and_then(|c| c.vecinos().ok()).unwrap_or_default();
     for v in vecinos.iter().filter(|v| v.familia == ::red::protocolo::familia::IPV4) {
         let ip = format!("{}.{}.{}.{}", v.direccion[0], v.direccion[1], v.direccion[2], v.direccion[3]);
         let banderas = if v.estado == estado_vecino_red::INCOMPLETO { 0 } else { 2 };
@@ -178,9 +181,9 @@ fn arp() -> String {
     t
 }
 
-fn unix() -> String {
+fn unix(red: Option<&Arc<EspacioRed>>) -> String {
     let mut t = String::from("Num       RefCount Protocol Flags    Type St Inode Path\n");
-    for f in filas() {
+    for f in filas(red) {
         let Fila::Unix { tipo, escuchando, conectado, ruta, inodo } = f else { continue };
         let ruta = match ruta.split_first() {
             // Los abstractos se muestran con `@`.
@@ -201,9 +204,9 @@ fn unix() -> String {
     t
 }
 
-fn netlink() -> String {
+fn netlink(red: Option<&Arc<EspacioRed>>) -> String {
     let mut t = String::from("sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n");
-    for f in filas() {
+    for f in filas(red) {
         let Fila::Netlink { protocolo, puerto, grupos, rx, inodo } = f else { continue };
         let _ = writeln!(
             t,
@@ -214,9 +217,9 @@ fn netlink() -> String {
     t
 }
 
-fn sockstat() -> String {
+fn sockstat(red: Option<&Arc<EspacioRed>>) -> String {
     let (mut todos, mut tcp, mut udp) = (0, 0, 0);
-    for f in filas() {
+    for f in filas(red) {
         todos += 1;
         match f {
             Fila::Tcp { .. } => tcp += 1,
@@ -270,33 +273,34 @@ fn snmp() -> String {
     t
 }
 
-/// Texto de `/proc/net/<nombre>` (`dev`, `route`, `tcp`, `unix`…).
-pub fn proc_net(nombre: &str) -> Option<String> {
+/// Texto de `/proc/net/<nombre>` (`dev`, `route`, `tcp`, `unix`…) en el espacio
+/// de red `red`.
+pub fn proc_net(red: Option<&Arc<EspacioRed>>, nombre: &str) -> Option<String> {
     Some(match nombre {
-        "dev" => dev(),
-        "route" => ruta4(),
-        "ipv6_route" => ruta6(),
-        "if_inet6" => if_inet6(),
-        "tcp" => sockets(false, true),
-        "tcp6" => sockets(true, true),
-        "udp" => sockets(false, false),
-        "udp6" => sockets(true, false),
-        "unix" => unix(),
-        "arp" => arp(),
+        "dev" => dev(red),
+        "route" => ruta4(red),
+        "ipv6_route" => ruta6(red),
+        "if_inet6" => if_inet6(red),
+        "tcp" => sockets(red, false, true),
+        "tcp6" => sockets(red, true, true),
+        "udp" => sockets(red, false, false),
+        "udp6" => sockets(red, true, false),
+        "unix" => unix(red),
+        "arp" => arp(red),
         "protocols" => protocols(),
         "snmp" => snmp(),
-        "sockstat" => sockstat(),
-        "netlink" => netlink(),
+        "sockstat" => sockstat(red),
+        "netlink" => netlink(red),
         "packet" => String::from("sk       RefCnt Type Proto  Iface R Rmem   User   Inode\n"),
-        _ => return atributo_de(nombre.strip_prefix("sys/")?),
+        _ => return atributo_de(red, nombre.strip_prefix("sys/")?),
     })
 }
 
 /// `<interfaz>/<atributo>`: el texto de `/sys/class/net/<interfaz>/<atributo>`.
 /// La velocidad del enlace no se sabe y no se da.
-fn atributo_de(ruta: &str) -> Option<String> {
+fn atributo_de(red: Option<&Arc<EspacioRed>>, ruta: &str) -> Option<String> {
     let (interfaz, atributo) = ruta.split_once('/')?;
-    let i = interfaces::foto().into_iter().find(|i| i.nombre == interfaz)?;
+    let i = interfaces::foto_en(red).into_iter().find(|i| i.nombre == interfaz)?;
     let enlace = i.banderas & IFF_LOWER_UP != 0;
     let mac = |m: [u8; 6]| format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\n", m[0], m[1], m[2], m[3], m[4], m[5]);
     Some(match atributo {

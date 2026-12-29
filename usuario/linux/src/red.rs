@@ -14,6 +14,7 @@ mod textos;
 pub mod unix;
 
 pub use textos::{proc_net, resolv_conf};
+pub(crate) use aislado::Lazo;
 pub use unix::{ConexionInterna, Escucha, crear_nodos_internos, escuchar_interno};
 
 use alloc::boxed::Box;
@@ -34,7 +35,8 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, esperar};
 use crate::hilo::Hilo;
-use crate::procesos::{espacios, landlock};
+use crate::procesos::espacios::{self, EspacioRed};
+use crate::procesos::landlock;
 use crate::senales::{Info, num};
 use crate::usuario::{self, Destino, Origen};
 
@@ -169,6 +171,8 @@ pub(crate) struct Comun {
     pub dominio_creador: Mutex<Option<Arc<landlock::Dominio>>>,
     /// `SO_ATTACH_FILTER`, y si `SO_LOCK_FILTER` ya no deja cambiarlo.
     pub filtro: Mutex<(Option<Arc<filtro::Filtro>>, bool)>,
+    /// El espacio de red en que se creó; `None` = el de la distribución.
+    pub red: Mutex<Option<Arc<EspacioRed>>>,
 }
 
 static INODOS: AtomicU64 = AtomicU64::new(1000);
@@ -201,7 +205,12 @@ impl Comun {
             }),
             dominio_creador: Mutex::new(None),
             filtro: Mutex::new((None, false)),
+            red: Mutex::new(None),
         })
+    }
+
+    pub fn red(&self) -> Option<Arc<EspacioRed>> {
+        self.red.tomar().clone()
     }
 
     /// Otro igual (para una conexión aceptada), con las opciones heredadas.
@@ -220,6 +229,7 @@ impl Comun {
             n.pasar_cred = pasar_cred;
             n.otras = otras;
         }
+        *nuevo.red.tomar() = self.red();
         nuevo
     }
 
@@ -318,6 +328,7 @@ pub(crate) enum Fila {
 }
 
 pub(crate) trait Listable: Send + Sync {
+    fn comun(&self) -> &Arc<Comun>;
     fn fila(&self) -> Option<Fila>;
 }
 
@@ -331,9 +342,19 @@ pub(crate) fn anotar(s: Weak<dyn Listable>) {
     t.push(s);
 }
 
-pub(crate) fn filas() -> Vec<Fila> {
+/// El mismo espacio de red.
+pub(crate) fn misma_red(a: Option<&Arc<EspacioRed>>, b: Option<&Arc<EspacioRed>>) -> bool {
+    a.map(|e| e.numero) == b.map(|e| e.numero)
+}
+
+/// Los sockets del espacio de red `red`.
+pub(crate) fn filas(red: Option<&Arc<EspacioRed>>) -> Vec<Fila> {
     let vivos: Vec<Arc<dyn Listable>> = TODOS.tomar().iter().filter_map(Weak::upgrade).collect();
-    vivos.iter().filter_map(|s| s.fila()).collect()
+    let mut salida: Vec<Fila> = vivos.iter().filter(|s| misma_red(s.comun().red().as_ref(), red)).filter_map(|s| s.fila()).collect();
+    if let Some(e) = red {
+        salida.extend(e.lazo.tomar().filas());
+    }
+    salida
 }
 
 /// La conexión propia con `red`; `None` = esa pieza no corre.
@@ -481,8 +502,7 @@ impl Archivo for Socket {
                 usuario::escribir(argumento, &(n.min(i32::MAX as usize) as i32))?;
                 Ok(0)
             }
-            _ if espacios::red(h).is_some() => Err(Errno::ENODEV),
-            _ => interfaces::control(orden, argumento),
+            _ => interfaces::control(h, self.p.comun().red().as_ref(), orden, argumento),
         }
     }
 
@@ -649,8 +669,14 @@ fn partir_tipo(tipo: u32) -> Res<(i32, u32)> {
 }
 
 fn crear(h: &Hilo, dominio: i32, clase: i32, protocolo: i32) -> Res<Box<dyn Protocolo>> {
+    let aparte = espacios::red(h);
+    let p = crear_en(h, aparte.clone(), dominio, clase, protocolo)?;
+    *p.comun().red.tomar() = aparte;
+    Ok(p)
+}
+
+fn crear_en(h: &Hilo, aparte: Option<Arc<EspacioRed>>, dominio: i32, clase: i32, protocolo: i32) -> Res<Box<dyn Protocolo>> {
     let c = h.credenciales();
-    let aparte = espacios::red(h).is_some();
     match dominio {
         af::UNIX => {
             if protocolo != 0 && protocolo != af::UNIX {
@@ -662,10 +688,10 @@ fn crear(h: &Hilo, dominio: i32, clase: i32, protocolo: i32) -> Res<Box<dyn Prot
             }
             Ok(Box::new(unix::SocketUnix::nuevo(h, Comun::nuevo(dominio, clase, 0, c.fsuid, c.fsgid))))
         }
-        af::INET | af::INET6 if aparte => aislado::crear(dominio, clase, protocolo, c.fsuid, c.fsgid),
-        // Sin interfaces ni rutas que preguntar.
-        af::NETLINK if aparte => Err(Errno::EPROTONOSUPPORT),
-        af::INET | af::INET6 => inet::crear(dominio, clase, protocolo, c.fsuid, c.fsgid),
+        af::INET | af::INET6 => match aparte {
+            Some(e) => aislado::crear(e, dominio, clase, protocolo, c.fsuid, c.fsgid),
+            None => inet::crear(dominio, clase, protocolo, c.fsuid, c.fsgid),
+        },
         af::NETLINK => {
             if !matches!(clase, tipo::CRUDO | tipo::DATAGRAMA) {
                 return Err(Errno::ESOCKTNOSUPPORT);
@@ -697,7 +723,12 @@ fn par(h: &Hilo, dominio: i32, tipo: u32, protocolo: i32, salida: u64) -> Res {
         return Err(Errno::ESOCKTNOSUPPORT);
     }
     let c = h.credenciales();
-    let (a, b) = unix::par(h, Comun::nuevo(dominio, clase, 0, c.fsuid, c.fsgid), Comun::nuevo(dominio, clase, 0, c.fsuid, c.fsgid));
+    let comun = || {
+        let nuevo = Comun::nuevo(dominio, clase, 0, c.fsuid, c.fsgid);
+        *nuevo.red.tomar() = espacios::red(h);
+        nuevo
+    };
+    let (a, b) = unix::par(h, comun(), comun());
     let uno = instalar(h, Box::new(a), banderas)?;
     let dos = match instalar(h, Box::new(b), banderas) {
         Ok(d) => d,

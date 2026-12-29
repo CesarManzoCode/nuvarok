@@ -11,12 +11,14 @@ use biblioteca::sinc::Mutex;
 use crate::errno::{Errno, Res};
 use crate::espera::ev;
 use crate::hilo::Hilo;
+use crate::procesos::espacios::EspacioRed;
 use crate::reactor::{Observacion, Observador};
 use crate::usuario::{Destino, Origen};
 
+use super::aislado::{self, manda};
 use super::interfaces::{self, Interfaz, Ruta};
 use super::mensajes::{Control, Credencial, Envio, Recibido};
-use super::{Comun, Fila, Listable, Protocolo, anotar, bloquear, cliente, msg, sol};
+use super::{Comun, Fila, Listable, Protocolo, anotar, bloquear, cliente, misma_red, msg, sol};
 
 const RUTA: i32 = 0;
 const UEVENT: i32 = 15;
@@ -26,6 +28,7 @@ const NLMSG_DONE: u16 = 3;
 const RTM_NEWLINK: u16 = 16;
 const RTM_DELLINK: u16 = 17;
 const RTM_GETLINK: u16 = 18;
+const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
 const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
@@ -65,6 +68,10 @@ struct Nucleo {
 }
 
 impl Listable for Nucleo {
+    fn comun(&self) -> &Arc<Comun> {
+        &self.comun
+    }
+
     fn fila(&self) -> Option<Fila> {
         let m = self.m.tomar();
         Some(Fila::Netlink { protocolo: self.comun.protocolo, puerto: m.puerto, grupos: m.grupos, rx: m.bytes, inodo: self.comun.inodo })
@@ -121,15 +128,21 @@ impl Nucleo {
         if ya != 0 {
             return if pedido == 0 || pedido == ya { Ok(ya) } else { Err(Errno::EINVAL) };
         }
+        // Cada espacio de red tiene sus puertos.
+        let red = self.comun.red();
         let usados: Vec<u32> =
-            vivos().iter().filter(|n| n.comun.protocolo == self.comun.protocolo).map(|n| n.m.tomar().puerto).collect();
+            vivos()
+                .iter()
+                .filter(|n| n.comun.protocolo == self.comun.protocolo && misma_red(n.comun.red().as_ref(), red.as_ref()))
+                .map(|n| n.m.tomar().puerto)
+                .collect();
         let p = if pedido != 0 {
             if usados.contains(&pedido) {
                 return Err(Errno::EADDRINUSE);
             }
             pedido
         } else {
-            let mut p = h.proceso.pid as u32;
+            let mut p = h.visto(h.proceso.pid) as u32;
             let mut otro = -4097i32 as u32;
             while usados.contains(&p) {
                 p = otro;
@@ -293,14 +306,14 @@ fn pedida(familia: u8, v6: bool) -> bool {
 }
 
 /// Los mensajes de un volcado o de una consulta. `Err` = el error que se contesta.
-fn responder(tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> Res<Vec<Vec<u8>>> {
+fn responder(h: &Hilo, red: Option<&Arc<EspacioRed>>, tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> Res<Vec<Vec<u8>>> {
     let volcado = banderas & VOLCADO == VOLCADO;
     let parte = if volcado { PARTE } else { 0 };
     let familia = cuerpo.first().copied().unwrap_or(0);
     let mut salida = Vec::new();
     match tipo {
         RTM_GETLINK => {
-            let lista = interfaces::foto();
+            let lista = interfaces::foto_en(red);
             if volcado {
                 salida.extend(lista.iter().map(|i| enlace(i, RTM_NEWLINK, parte, sec, puerto)));
             } else {
@@ -315,12 +328,12 @@ fn responder(tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> 
             }
         }
         RTM_GETADDR if volcado => {
-            for i in interfaces::foto() {
+            for i in interfaces::foto_en(red) {
                 salida.extend(i.direcciones.iter().filter(|d| pedida(familia, d.v6)).map(|d| direccion_de(&i, d, RTM_NEWADDR, parte, sec, puerto)));
             }
         }
         RTM_GETROUTE => {
-            let rutas = interfaces::rutas();
+            let rutas = interfaces::rutas_en(red);
             if volcado {
                 salida.extend(rutas.iter().filter(|r| pedida(familia, r.v6)).map(|r| ruta_de(r, None, RTM_NEWROUTE, parte, sec, puerto)));
             } else {
@@ -339,7 +352,7 @@ fn responder(tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> 
                 r.destino = [0; 16];
                 r.destino[..destino.len()].copy_from_slice(destino);
                 r.prefijo = destino.len() as u8 * 8;
-                let lista = interfaces::foto();
+                let lista = interfaces::foto_en(red);
                 let origen = lista
                     .iter()
                     .find(|i| i.indice == r.indice)
@@ -349,7 +362,7 @@ fn responder(tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> 
             }
         }
         RTM_GETNEIGH if volcado => {
-            let vecinos = cliente().and_then(|c| c.vecinos().ok()).unwrap_or_default();
+            let vecinos = cliente().filter(|_| red.is_none()).and_then(|c| c.vecinos().ok()).unwrap_or_default();
             for v in vecinos {
                 let v6 = v.familia == ::red::protocolo::familia::IPV6;
                 if !pedida(familia, v6) {
@@ -368,11 +381,86 @@ fn responder(tipo: u16, banderas: u16, sec: u32, puerto: u32, cuerpo: &[u8]) -> 
                 salida.push(m.terminar());
             }
         }
-        // Lo que cambia la red es del sistema.
-        16 | 17 | 19 | 20 | 21 | 24 | 25 | 28 | 29 => return Err(Errno::EPERM),
+        // Lo que cambia la red de la distribución es del sistema; en un espacio
+        // aparte, de quien manda en él.
+        RTM_NEWLINK | RTM_DELLINK | RTM_SETLINK | RTM_NEWADDR | RTM_DELADDR | RTM_NEWROUTE | RTM_DELROUTE | RTM_NEWNEIGH | 29 => {
+            let e = manda(h, red)?;
+            match tipo {
+                RTM_NEWLINK | RTM_SETLINK => cambiar_enlace(e, cuerpo)?,
+                RTM_NEWADDR | RTM_DELADDR => cambiar_direccion(e, tipo == RTM_NEWADDR, cuerpo)?,
+                _ => return Err(Errno::EOPNOTSUPP),
+            }
+            cambio(e);
+        }
         _ => return Err(Errno::EOPNOTSUPP),
     }
     Ok(salida)
+}
+
+/// `RTM_NEWLINK` y `RTM_SETLINK` sobre `lo`: encenderla, apagarla y su MTU.
+fn cambiar_enlace(e: &Arc<EspacioRed>, cuerpo: &[u8]) -> Res<()> {
+    if cuerpo.len() < 16 {
+        return Err(Errno::EINVAL);
+    }
+    let resto = &cuerpo[16..];
+    let indice = palabra(cuerpo, 4);
+    let nombre = atributos(resto).find(|a| a.0 == 3).map(|a| a.1.split(|b| *b == 0).next().unwrap_or(&[]));
+    match (indice, nombre) {
+        (aislado::INDICE, None) | (0 | aislado::INDICE, Some(b"lo")) => {}
+        // Cambiarle el nombre, o crear otra interfaz (`IFLA_LINKINFO`).
+        (aislado::INDICE, Some(_)) => return Err(Errno::EOPNOTSUPP),
+        _ if atributos(resto).any(|a| a.0 & 0x3fff == 18) => return Err(Errno::EOPNOTSUPP),
+        _ => return Err(Errno::ENODEV),
+    }
+    let (banderas, cuales) = (palabra(cuerpo, 8), palabra(cuerpo, 12));
+    let mut lazo = e.lazo.tomar();
+    if let Some((_, mtu)) = atributos(resto).find(|a| a.0 == 4) {
+        lazo.fijar_mtu(palabra(mtu, 0));
+    }
+    // Sin máscara, las banderas van enteras.
+    if banderas | cuales != 0 && (cuales == 0 || cuales & interfaces::IFF_UP != 0) {
+        lazo.encender(banderas & interfaces::IFF_UP != 0);
+    }
+    Ok(())
+}
+
+/// `RTM_NEWADDR` y `RTM_DELADDR` sobre `lo`.
+fn cambiar_direccion(e: &Arc<EspacioRed>, poner: bool, cuerpo: &[u8]) -> Res<()> {
+    if cuerpo.len() < 8 {
+        return Err(Errno::EINVAL);
+    }
+    let (v6, prefijo, ambito) = (cuerpo[0] == 10, cuerpo[1], cuerpo[3]);
+    if !v6 && cuerpo[0] != 2 {
+        return Err(Errno::EOPNOTSUPP);
+    }
+    let largo = if v6 { 16 } else { 4 };
+    if usize::from(prefijo) > largo * 8 {
+        return Err(Errno::EINVAL);
+    }
+    if palabra(cuerpo, 4) != aislado::INDICE {
+        return Err(Errno::ENODEV);
+    }
+    // `IFA_LOCAL`, y si no viene, `IFA_ADDRESS`.
+    let de = |clase: u16| atributos(&cuerpo[8..]).find(|a| a.0 == clase).map(|a| a.1);
+    let dada = de(2).or_else(|| de(1)).filter(|d| d.len() == largo).ok_or(Errno::EINVAL)?;
+    let mut ip = [0; 16];
+    ip[..largo].copy_from_slice(dada);
+    let mut lazo = e.lazo.tomar();
+    if !poner {
+        return lazo.quitar(v6, ip, prefijo).map(|_| ());
+    }
+    let difusion = de(4).filter(|_| !v6).and_then(|d| d.try_into().ok());
+    let ambito = if v6 && ip[..15] == [0; 15] && ip[15] == 1 { interfaces::MAQUINA } else { ambito };
+    lazo.agregar(interfaces::Direccion { v6, ip, prefijo, ambito, banderas: interfaces::PERMANENTE, difusion })
+}
+
+/// Avisa a quien escucha en `e` de cómo quedó `lo`.
+pub(super) fn cambio(e: &Arc<EspacioRed>) {
+    let i = e.lazo.tomar().interfaz();
+    avisar(Some(e), G_ENLACE, enlace(&i, RTM_NEWLINK, 0, 0, 0));
+    for d in &i.direcciones {
+        avisar(Some(e), if d.v6 { G_DIRECCION6 } else { G_DIRECCION4 }, direccion_de(&i, d, RTM_NEWADDR, 0, 0, 0));
+    }
 }
 
 fn atributos(mut v: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
@@ -386,7 +474,8 @@ fn atributos(mut v: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 }
 
 impl Netlink {
-    fn atender(&self, puerto: u32, pedido: &[u8]) {
+    fn atender(&self, h: &Hilo, puerto: u32, pedido: &[u8]) {
+        let red = self.n.comun.red();
         let mut desde = 0;
         while pedido.len() - desde >= 16 {
             let m = &pedido[desde..];
@@ -407,7 +496,7 @@ impl Netlink {
                 c.extend_from_slice(&m[..if codigo == 0 { 16 } else { largo }]);
                 Mensaje::nuevo(NLMSG_ERROR, if codigo == 0 { 0x100 } else { 0 }, sec, puerto, &c).terminar()
             };
-            match responder(tipo, banderas, sec, puerto, &m[16..largo]) {
+            match responder(h, red.as_ref(), tipo, banderas, sec, puerto, &m[16..largo]) {
                 Ok(mensajes) if banderas & VOLCADO == VOLCADO => {
                     let mut datagrama: Vec<u8> = Vec::new();
                     for msj in mensajes {
@@ -450,7 +539,7 @@ impl Protocolo for Netlink {
         self.n.puerto(h, palabra(dir, 4))?;
         let grupos = u64::from(palabra(dir, 8));
         self.n.m.tomar().grupos = grupos;
-        if grupos != 0 && self.n.comun.protocolo == RUTA {
+        if grupos != 0 && self.n.comun.protocolo == RUTA && self.n.comun.red().is_none() {
             vigilar();
         }
         Ok(())
@@ -484,7 +573,7 @@ impl Protocolo for Netlink {
         o.sacar(&mut pedido)?;
         let puerto = self.n.puerto(h, 0)?;
         if self.n.comun.protocolo == RUTA {
-            self.atender(puerto, &pedido);
+            self.atender(h, puerto, &pedido);
         }
         Ok(n)
     }
@@ -544,7 +633,7 @@ impl Protocolo for Netlink {
                     let mut m = self.n.m.tomar();
                     m.grupos = if nombre == 1 { m.grupos | bit } else { m.grupos & !bit };
                     drop(m);
-                    if nombre == 1 && self.n.comun.protocolo == RUTA {
+                    if nombre == 1 && self.n.comun.protocolo == RUTA && self.n.comun.red().is_none() {
                         vigilar();
                     }
                     Ok(())
@@ -620,10 +709,10 @@ fn vigilar() {
     }
 }
 
-fn avisar(grupo: u64, mensaje: Vec<u8>) {
+fn avisar(red: Option<&Arc<EspacioRed>>, grupo: u64, mensaje: Vec<u8>) {
     let numero = grupo.trailing_zeros() + 1;
     for n in vivos() {
-        if n.comun.protocolo == RUTA && n.m.tomar().grupos & grupo != 0 {
+        if n.comun.protocolo == RUTA && misma_red(n.comun.red().as_ref(), red) && n.m.tomar().grupos & grupo != 0 {
             n.poner(mensaje.clone(), 1u32.checked_shl(numero - 1).unwrap_or(0));
         }
     }
@@ -643,11 +732,11 @@ impl Observador for Vigia {
         for i in &ahora.0 {
             let viejo = antes.0.iter().find(|v| v.indice == i.indice);
             if viejo.is_none_or(|v| v.banderas != i.banderas || v.mtu != i.mtu || v.nombre != i.nombre) {
-                avisar(G_ENLACE, enlace(i, RTM_NEWLINK, 0, 0, 0));
+                avisar(None, G_ENLACE, enlace(i, RTM_NEWLINK, 0, 0, 0));
             }
             for d in &i.direcciones {
                 if viejo.is_none_or(|v| !v.direcciones.contains(d)) {
-                    avisar(if d.v6 { G_DIRECCION6 } else { G_DIRECCION4 }, direccion_de(i, d, RTM_NEWADDR, 0, 0, 0));
+                    avisar(None, if d.v6 { G_DIRECCION6 } else { G_DIRECCION4 }, direccion_de(i, d, RTM_NEWADDR, 0, 0, 0));
                 }
             }
         }
@@ -655,18 +744,18 @@ impl Observador for Vigia {
             let nuevo = ahora.0.iter().find(|i| i.indice == v.indice);
             for d in &v.direcciones {
                 if nuevo.is_none_or(|i| !i.direcciones.iter().any(|x| x.ip == d.ip && x.v6 == d.v6)) {
-                    avisar(if d.v6 { G_DIRECCION6 } else { G_DIRECCION4 }, direccion_de(v, d, RTM_DELADDR, 0, 0, 0));
+                    avisar(None, if d.v6 { G_DIRECCION6 } else { G_DIRECCION4 }, direccion_de(v, d, RTM_DELADDR, 0, 0, 0));
                 }
             }
             if nuevo.is_none() {
-                avisar(G_ENLACE, enlace(v, RTM_DELLINK, 0, 0, 0));
+                avisar(None, G_ENLACE, enlace(v, RTM_DELLINK, 0, 0, 0));
             }
         }
         for r in antes.1.iter().filter(|r| !ahora.1.contains(r)) {
-            avisar(if r.v6 { G_RUTA6 } else { G_RUTA4 }, ruta_de(r, None, RTM_DELROUTE, 0, 0, 0));
+            avisar(None, if r.v6 { G_RUTA6 } else { G_RUTA4 }, ruta_de(r, None, RTM_DELROUTE, 0, 0, 0));
         }
         for r in ahora.1.iter().filter(|r| !antes.1.contains(r)) {
-            avisar(if r.v6 { G_RUTA6 } else { G_RUTA4 }, ruta_de(r, None, RTM_NEWROUTE, 0, 0, 0));
+            avisar(None, if r.v6 { G_RUTA6 } else { G_RUTA4 }, ruta_de(r, None, RTM_NEWROUTE, 0, 0, 0));
         }
     }
 }

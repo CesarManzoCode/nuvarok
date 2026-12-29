@@ -166,10 +166,12 @@ pub fn puede_sobre(c: &Credenciales, dueno: Option<&Arc<EspacioUsuario>>, n: u32
     }
 }
 
-/// Un espacio de red aparte: sin interfaces, con sus propios nombres abstractos.
+/// Un espacio de red aparte: solo con `lo` y con sus propios nombres abstractos.
 pub struct EspacioRed {
     pub numero: u64,
     pub dueno: Dueno,
+    /// Su `lo` y los sockets de Internet que hay en él.
+    pub(crate) lazo: Mutex<crate::red::Lazo>,
 }
 
 /// Un nombre de máquina aparte (`CLONE_NEWUTS`).
@@ -430,7 +432,7 @@ pub fn pedir(h: &Hilo, banderas: u64) -> Res<(Arc<Credenciales>, Espacios)> {
     }
     let dueno = || c.espacio.clone();
     if pedidos & clon::RED != 0 {
-        e.red = Some(Arc::new(EspacioRed { numero: numero_nuevo(), dueno: dueno() }));
+        e.red = Some(Arc::new(EspacioRed { numero: numero_nuevo(), dueno: dueno(), lazo: Mutex::new(crate::red::Lazo::nuevo()) }));
     }
     if pedidos & clon::COMUNICACION != 0 {
         e.ipc = Some(EspacioIpc::aislado(numero_nuevo(), dueno()));

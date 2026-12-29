@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
 depende_de: [linux, linux-procesos, red, biblioteca]
 decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
-errores: [E-308, E-314, E-316]
+errores: [E-308, E-314, E-316, E-442]
 zonas_protegidas:
   - ruta: usuario/linux/src/red/unix.rs#recolectar
     huella: ""
@@ -31,13 +31,19 @@ y `resolv.conf`. Los errores son los que da Linux.
   de todas) o sin nombre; `SCM_RIGHTS`, credenciales, `SO_PEERCRED`,
   `SO_PEERPIDFD`. Funcionan sin el servicio de red.
 - **Netlink** (`netlink.rs`): `NETLINK_ROUTE` de consulta (enlaces, direcciones,
-  rutas y vecinos, con sus volcados y avisos de cambios); cambiar la red por
-  aquí da `EPERM`. `KOBJECT_UEVENT` no avisa nada. Las demás familias,
+  rutas y vecinos, con sus volcados y avisos de cambios); cambiar la red de
+  la distribución por aquí da `EPERM`. `KOBJECT_UEVENT` no avisa nada. Las demás familias,
   `EPROTONOSUPPORT`.
-- **Espacio de red aparte** (`CLONE_NEWNET`, `aislado.rs`): sin interfaces. Los
-  sockets de Internet se crean y conectar da `ENETUNREACH`; netlink da
-  `EPROTONOSUPPORT`; `/proc/net` va vacío; los nombres abstractos son propios.
-  Un socket sigue siendo del espacio donde se creó. Tiene dueño y se entra en él
+- **Espacio de red aparte** (`CLONE_NEWNET`, `aislado.rs`;
+  [E-442](../errores/E-442.md); 2026-12-28, escrito, sin construir ni probar):
+  solo `lo`, que empieza apagada y sin direcciones. Encenderla le pone
+  127.0.0.1/8 (si no tiene otra IPv4) y ::1. Con `CAP_NET_ADMIN` sobre su dueño
+  se cambia por netlink (`RTM_NEWLINK`, `RTM_SETLINK`, `RTM_NEWADDR`,
+  `RTM_DELADDR`) y por ioctl (`SIOCSIFFLAGS`, `ADDR`, `NETMASK`, `MTU`). Hay TCP
+  y UDP dentro del espacio, sin pasar por el servicio; lo que no es de `lo` da
+  `ENETUNREACH`. `/proc/net` y `/sys/class/net` muestran el espacio de quien
+  lee, y los nombres abstractos y los puertos de netlink son propios. Un socket
+  sigue siendo del espacio donde se creó (`Comun::red`). Tiene dueño y se entra en él
   con `setns` ([linux-procesos](linux-procesos.md), [E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
 - **Landlock** ([linux-procesos](linux-procesos.md)): se comprueba el puerto al
   ligar, conectar y mandar datagramas con destino, y de los locales, quién creó
@@ -57,6 +63,10 @@ y `resolv.conf`. Los errores son los que da Linux.
 Lo que falta de los filtros: en TCP dan `ENOPROTOOPT` (los segmentos los ve el servicio); leerlo con `getsockopt`,
 `ENOPROTOOPT`; los que miran cabeceras de red o de enlace o atributos de netlink, `EINVAL`; `SO_ATTACH_BPF`, `ENOPROTOOPT`.
 
+Lo que falta de un espacio de red aparte: crear otras interfaces (`veth`, `dummy`), cambiarle el nombre a `lo`, y rutas y
+vecinos por netlink, `EOPNOTSUPP`; grupos de difusión, `ENODEV`; sockets de ping, `EACCES`, y crudos, `EPERM`.
+`/proc/net/snmp` no es por espacio.
+
 No hay: datos urgentes (`MSG_OOB`), cola de errores (`MSG_ERRQUEUE`, `IP_RECVERR`),
 segmentación UDP, TLS en el transporte ni otro control de congestión que el del
 servicio.
@@ -72,6 +82,8 @@ servicio.
 ## Dónde tener más cuidado
 - **Nunca dos candados de `Buzon` a la vez** y nunca soltar un descriptor con un
   candado tomado: cerrar un socket toma los de su par.
+- **El candado de `EspacioRed::lazo` va antes que el de `Comun::op`**, nunca al
+  revés, y no se avisa por netlink (`netlink::cambio`) con él tomado.
 - **El reactor entrega las respuestas y los datos**: un observador no puede
   esperar al servicio.
 - **Puertos y nombres son de la sesión**: el choque de puertos TCP se mira aquí
