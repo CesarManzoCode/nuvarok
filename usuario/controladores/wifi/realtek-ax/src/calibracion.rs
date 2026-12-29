@@ -366,7 +366,7 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 /// El umbral de detección según la señal de quien está más lejos (DIG): con
 /// enlace, lo que llegue mucho más débil que eso no ocupa la radio. `senal` en
 /// dBm; `None` sin enlace.
-pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>) {
+pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>, banda_base: u8) {
     // La escala es la señal más 110; sin enlace vale 22.
     let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
     // Los 802.11ax descuentan además 7 por su filtro de banda lateral.
@@ -381,10 +381,12 @@ pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, sen
         return;
     }
     if chip.es_be() {
-        r.poner_campo32(0x2_6a74, 0x07c0, umbral as u32);
-        r.poner32(0x2_6a74, 1 << 30);
-        r.poner32(0x2_6718, 1 << 30);
-        r.poner_campo32(0x2_6708, 0xff00_0000, cck as u32 & 0xff);
+        // La segunda banda base del 8922A tiene estas páginas 0x1000 más allá.
+        let en = u32::from(banda_base & 1) * 0x1000;
+        r.poner_campo32(0x2_6a74 + en, 0x07c0, umbral as u32);
+        r.poner32(0x2_6a74 + en, 1 << 30);
+        r.poner32(0x2_6718 + en, 1 << 30);
+        r.poner_campo32(0x2_6708 + en, 0xff00_0000, cck as u32 & 0xff);
         return;
     }
     let (registro, activar) =

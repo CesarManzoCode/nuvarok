@@ -12,6 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::monotonico;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::wifi::{
     AccionBa, Acceso, Ahorro, Ancho, Baliza, Banda, Canal, CanalPermitido, Capacidades, Clave, Contadores, ControladorWifi,
@@ -60,6 +61,10 @@ fn ancho_de(ancho: Ancho) -> u8 {
 /// registros de su MAC.
 const CONTEXTO_SEGUNDO: u8 = 1;
 const SEGUNDO_MAC: u32 = 0x4000;
+
+/// Sin una baliza en este tiempo, el segundo enlace se da por perdido (unas
+/// treinta balizas de las corrientes).
+const SILENCIO_DE_UN_ENLACE: i64 = 3_000_000_000;
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -137,6 +142,9 @@ pub struct Radio {
     en_vela: bool,
     /// El chip, su bus y su firmware permiten quedar velando.
     sabe_velar: bool,
+    /// Cuándo se oyó la última baliza del segundo enlace y con qué señal (dBm
+    /// suavizados, en octavos).
+    segundo_oido: Option<(i64, i16)>,
     /// Qué silicio es un 8922D; los demás no lo necesitan.
     pub silicio: Option<be::d::Silicio>,
 }
@@ -195,6 +203,7 @@ impl Radio {
             por_contar: Vec::new(),
             sin_lugar: 0,
             apartados: Apartados::default(),
+            segundo_oido: None,
             silicio: None,
         }
     }
@@ -427,6 +436,7 @@ impl Radio {
         self.apartados = Apartados::default();
         self.recorriendo = false;
         self.partido = None;
+        self.segundo_oido = None;
         self.conexion.olvidar();
         self.regs.bus.abandonar(&mut self.por_contar);
         self.regs.bus.callar();
@@ -593,9 +603,28 @@ impl Radio {
         self.filtro_del_chip()
     }
 
+    /// Si el segundo enlace deja de oírse, se suelta solo él y la conexión sigue
+    /// por el primero.
+    fn vigilar_segundo(&mut self) {
+        let Some((visto, senal)) = self.segundo_oido else { return };
+        if !self.conexion.segundo_activo() {
+            self.segundo_oido = None;
+        } else if self.recorriendo || self.conexion.dormido() {
+            // Sin escuchar no se le puede echar en falta.
+            self.segundo_oido = Some((monotonico(), senal));
+        } else if monotonico().saturating_sub(visto) > SILENCIO_DE_UN_ENLACE {
+            self.segundo_oido = None;
+            self.anotar("se dejó de oír el segundo enlace: se sigue con el primero".to_string());
+            if let Err(f) = self.un_solo_enlace() {
+                self.anotar(format!("soltar el segundo enlace: {}", f.texto));
+            }
+        }
+    }
+
     /// Vuelve a un solo enlace: el segundo sale del firmware y la primera banda
     /// base recupera las dos cadenas.
     fn un_solo_enlace(&mut self) -> Result<(), Fallo> {
+        self.segundo_oido = None;
         if self.encendido.is_none() {
             return Ok(());
         }
@@ -884,6 +913,12 @@ impl Radio {
                                 t.senal = senal;
                                 t.senal_antena = antenas;
                                 self.conexion.oido(&t.datos, senal);
+                                if senal != 0 && self.conexion.es_baliza_del_segundo(&t.datos) {
+                                    let nueva = i16::from(senal) * 8;
+                                    let antes = self.segundo_oido.map_or(nueva, |(_, v)| v);
+                                    let suave = antes.saturating_add((nueva - antes) / 8);
+                                    self.segundo_oido = Some((monotonico(), suave));
+                                }
                             }
                             n.tramas.push(t);
                         }
@@ -1151,7 +1186,11 @@ impl ControladorWifi for Radio {
         }
         if self.encendido.is_some() && !self.recorriendo {
             let ancho = self.medio().ancho;
-            calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil());
+            calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil(), 0);
+            if let (Some((_, senal)), Some((_, ancho))) = (self.segundo_oido, self.medio().segundo) {
+                let senal = Some((senal / 8) as i8);
+                calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, senal, 1);
+            }
             if let Some(curva) = &self.predistorsion
                 && let Err(f) = dpd::seguir(&mut self.regs, self.par.chip, curva)
             {
@@ -1166,6 +1205,7 @@ impl ControladorWifi for Radio {
         {
             self.anotar(f.texto);
         }
+        self.vigilar_segundo();
         if atascado {
             self.rearrancar("una cola de envío se atascó".to_string(), &mut n);
         }

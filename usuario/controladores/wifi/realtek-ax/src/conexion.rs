@@ -720,6 +720,13 @@ impl Conexion {
         Some((t, estacion, enlace, interfaz))
     }
 
+    /// Si `trama` es una baliza del punto en el segundo enlace.
+    pub fn es_baliza_del_segundo(&self, trama: &[u8]) -> bool {
+        self.segundo.as_ref().filter(|s| s.activo).is_some_and(|s| {
+            trama.first() == Some(&0x80) && trama.get(10..16).is_some_and(|de| s.enlace.bssid[..] == *de)
+        })
+    }
+
     /// Como estación, deja de estar unida.
     fn soltar_red(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         self.despertar(fw)?;
