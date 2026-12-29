@@ -275,7 +275,7 @@ impl Sensor {
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Sensor, Error> {
         let (aparato, nombre, magnitud) = (l.texto()?, l.texto()?, l.u32()?);
-        let mut medida = || Ok(leer_quiza(l)?.map(|v| v as i64));
+        let mut medida = || leer_quiza(l).map(|v| v.map(|v| v as i64));
         Ok(Sensor { aparato, nombre, magnitud, valor: medida()?, minimo: medida()?, maximo: medida()?, critico: medida()? })
     }
 }

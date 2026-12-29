@@ -61,6 +61,9 @@ pub mod orden {
     /// `u32` ventana, `u32` lados (1 izquierda, 2 derecha, 4 arriba, 8 abajo;
     /// 0 = moverla): el botón que está apretado sobre ella pasa a arrastrarla.
     pub const ARRASTRAR: u32 = 16;
+    /// Sale del escritorio; si hay más ventanas que la de quien lo pide, antes
+    /// le pregunta a la persona. Contesta sin esperar a que decida.
+    pub const SALIR: u32 = 17;
 }
 
 pub mod opcion {
@@ -375,6 +378,10 @@ impl Escritorio {
 
     pub fn pegar(&self) -> R<String> {
         Ok(self.0.orden(orden::PEGAR)?.lector().texto()?)
+    }
+
+    pub fn salir(&self) -> R<()> {
+        self.0.orden(orden::SALIR).map(drop)
     }
 
     pub fn avisar(&self, titulo: &str, cuerpo: &str) -> R<()> {

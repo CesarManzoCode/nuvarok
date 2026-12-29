@@ -292,12 +292,21 @@ impl Shell {
             "suspender" => return self.energia(energia::SUSPENDER),
             "salir" => {
                 self.salir = true;
-                if self.desde_linux {
+                // En una ventana del escritorio solo se cierra esta terminal.
+                if self.desde_linux || self.escritorio.is_some() {
                     return Ok(());
                 }
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
-            "escritorio" => return self.sistema.escritorio().map_err(|f| f.to_string()),
+            "escritorio" => {
+                // Dentro del escritorio, la misma orden sale de él.
+                match self.escritorio.as_ref().map(|e| e.salir()) {
+                    Some(Err(f)) if f.error == nv::Error::ParCerrado => {}
+                    Some(r) => return r.map_err(|f| f.to_string()),
+                    None => {}
+                }
+                return self.sistema.escritorio().map_err(|f| f.to_string());
+            }
             "bloquear" => return self.sistema.bloquear().map_err(|f| f.to_string()),
             "limpiar" => self.consola.escribir("\x1b[2J"),
             otra => return Err(format!("«{}» está en la ayuda y no se atiende", otra)),

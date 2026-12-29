@@ -329,6 +329,7 @@ impl Controlador {
     }
 }
 
+impl Controlador {
     /// Los descriptores de un aparato suyo, la configuración puesta y su número de
     /// serie.
     pub fn descriptores_de(&self, aparato: u32) -> Option<(Vec<u8>, u8, String)> {
@@ -340,7 +341,6 @@ impl Controlador {
         Some((bytes, d.config.as_ref().map_or(0, |c| c.valor), d.serie.clone().unwrap_or_default()))
     }
 
-impl Controlador {
     /// Lo que cada manejador sabe de su aparato, con un encabezado por aparato.
     pub fn detalles(&self) -> String {
         let mut texto = String::new();

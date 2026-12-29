@@ -251,6 +251,9 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
   `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede comprobar el chroot ([E-447](docs/errores/E-447.md)) y los
   programas de Linux no ven los aparatos de la máquina ([E-448](docs/errores/E-448.md)). Los cuatro arreglos están escritos
   por orden suya (2026-12-29), sin compilar ni probar: pidió no compilar la imagen todavía.
+- Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
+  de aplicaciones están escritos, sin compilar enteros ni probar. La opción de la terminal espera al menú de configuraciones, y él
+  pidió no generar la imagen sin ella.
 
 ## Hecho
 

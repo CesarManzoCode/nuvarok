@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado, bluetooth, bluetooth-pila, buses, fido2, nfc, tarjetas]
-decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
+decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060, D-062]
 errores: [E-288, E-389, E-420]
 zonas_protegidas: []
 ---
@@ -18,6 +18,9 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   se cierra la sesión o la ventana. Si no se puede abrir, o acaba mal antes de 2 s, dice por qué y queda la de Nuvarok.
 - `nuvarok` desde Linux abre este intérprete en la misma terminal y directorio, y `salir` vuelve; `nuvarok <orden…>` corre
   solo esa orden y devuelve 0 o 1 (2026-12-24, escrito, sin probar en la máquina real).
+- En una ventana del escritorio `salir` (`exit`) cierra solo esa terminal, y en la consola, la sesión. `escritorio` entra al
+  escritorio y, dentro de él, le pide salir con `ventanas::orden::SALIR` ([D-062](../decisiones/D-062.md); 2026-12-29,
+  escrito, sin compilar entero ni probar).
 - Comillas, `\`, `;`, `&&`, `|` entre órdenes propias, `<` `>` `>>`,
   variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
   `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte

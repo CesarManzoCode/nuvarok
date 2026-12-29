@@ -253,6 +253,23 @@ fn texto_centrado(l: &mut Lienzo<'_>, r: Rect, texto: &str, escala: i32, color: 
 pub struct Entrada {
     pub texto: String,
     pub accion: Accion,
+    /// La distribución de Linux de donde viene: su sección del lanzador.
+    pub distribucion: Option<String>,
+}
+
+/// Lo que ocupa una fila del menú.
+enum Fila<'a> {
+    Seccion(String),
+    /// Con su posición dentro de las filtradas.
+    Entrada(usize, &'a Entrada),
+}
+
+const GENERALES: &str = "Generales";
+
+/// El título de una sección: el nombre con mayúscula inicial.
+fn seccion(distribucion: Option<&str>) -> String {
+    let mut letras = distribucion.unwrap_or(GENERALES).chars();
+    letras.next().map(|c| c.to_uppercase().chain(letras).collect()).unwrap_or_default()
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +281,7 @@ pub struct Menu {
     pub filtro: String,
     /// Posición dentro de las filtradas.
     pub elegida: usize,
+    /// La primera fila a la vista, contando los títulos de sección.
     primera: usize,
     pub rect: Rect,
     filas: usize,
@@ -284,7 +302,9 @@ impl Menu {
         let alto_fila = alto_texto(e) + 12;
         let cabecera = if filtrable { 2 * alto_fila } else { alto_fila } + 8;
         let cabe = ((pantalla.alto * 3 / 4 - cabecera) / alto_fila).max(1) as usize;
-        let filas = entradas.len().min(cabe.min(14));
+        // Las entradas van juntas por sección, así que hay un título por cambio.
+        let secciones = if filtrable { entradas.chunk_by(|a, b| a.distribucion == b.distribucion).count() } else { 0 };
+        let filas = (entradas.len() + secciones).min(cabe.min(14));
         let largo = entradas.iter().map(|x| ancho_texto(&x.texto, e)).max().unwrap_or(0);
         let ancho = (largo + 80).max(360 * e).min(pantalla.ancho);
         let alto = cabecera + filas as i32 * alto_fila + 12;
@@ -292,16 +312,16 @@ impl Menu {
         Menu { titulo, filtrable, entradas, filtro: String::new(), elegida: 0, primera: 0, rect, filas, alto_fila, cabecera }
     }
 
-    /// Agrega entradas delante de la primera que cumpla `antes_de` (o al final), sin
-    /// perder lo escrito ni lo elegido.
-    pub fn agregar(&mut self, estilo: &Estilo, pantalla: Rect, nuevas: Vec<Entrada>, antes_de: impl Fn(&Entrada) -> bool) {
-        let elegida = self.filtradas().get(self.elegida).map(|x| x.texto.clone());
+    /// Agrega entradas, cada una en su sección (las generales primero), sin perder
+    /// lo escrito ni lo elegido.
+    pub fn agregar(&mut self, estilo: &Estilo, pantalla: Rect, nuevas: Vec<Entrada>) {
+        let elegida = self.accion(self.elegida);
         let mut entradas = core::mem::take(&mut self.entradas);
-        let lugar = entradas.iter().position(antes_de).unwrap_or(entradas.len());
-        entradas.splice(lugar..lugar, nuevas);
+        entradas.extend(nuevas);
+        entradas.sort_by(|a, b| a.distribucion.cmp(&b.distribucion));
         let filtro = core::mem::take(&mut self.filtro);
         *self = Menu { filtro, ..Menu::nuevo(estilo, pantalla, self.titulo, entradas, self.filtrable) };
-        if let Some(i) = elegida.and_then(|t| self.filtradas().iter().position(|x| x.texto == t)) {
+        if let Some(i) = elegida.and_then(|t| self.filtradas().iter().position(|x| x.accion == t)) {
             self.elegida = i;
             self.mover(0);
         }
@@ -309,7 +329,22 @@ impl Menu {
 
     pub fn filtradas(&self) -> Vec<&Entrada> {
         let f = self.filtro.to_lowercase();
-        self.entradas.iter().filter(|x| x.texto.to_lowercase().contains(&f)).collect()
+        let coincide = |t: &str| t.to_lowercase().contains(&f);
+        self.entradas.iter().filter(|x| coincide(&x.texto) || x.distribucion.as_deref().is_some_and(coincide)).collect()
+    }
+
+    /// Las filtradas con el título de cada sección que tenga alguna.
+    fn renglones(&self) -> Vec<Fila<'_>> {
+        let mut filas = Vec::new();
+        let mut anterior = None;
+        for (i, x) in self.filtradas().into_iter().enumerate() {
+            if self.filtrable && anterior != Some(&x.distribucion) {
+                filas.push(Fila::Seccion(seccion(x.distribucion.as_deref())));
+                anterior = Some(&x.distribucion);
+            }
+            filas.push(Fila::Entrada(i, x));
+        }
+        filas
     }
 
     pub fn accion(&self, i: usize) -> Option<Accion> {
@@ -322,7 +357,11 @@ impl Menu {
             return;
         }
         self.elegida = (self.elegida as i32 + pasos).rem_euclid(n) as usize;
-        self.primera = self.primera.min(self.elegida).max((self.elegida + 1).saturating_sub(self.filas));
+        let filas = self.renglones();
+        let fila = filas.iter().position(|f| matches!(f, Fila::Entrada(i, _) if *i == self.elegida)).unwrap_or(0);
+        // Al subir a la primera de una sección se ve también su título.
+        let desde = if fila > 0 && matches!(filas[fila - 1], Fila::Seccion(_)) { fila - 1 } else { fila };
+        self.primera = self.primera.min(desde).max((fila + 1).saturating_sub(self.filas));
     }
 
     pub fn escribir(&mut self, c: char) {
@@ -345,8 +384,12 @@ impl Menu {
         if !self.rect.contiene(x, y) {
             return GolpeMenu::Fuera;
         }
-        let cuantas = self.filtradas().len().saturating_sub(self.primera).min(self.filas);
-        (0..cuantas).find(|i| self.fila(*i).contiene(x, y)).map_or(GolpeMenu::Dentro, |i| GolpeMenu::Entrada(self.primera + i))
+        let filas = self.renglones();
+        let golpeada = filas.iter().skip(self.primera).take(self.filas).enumerate().find(|(i, _)| self.fila(*i).contiene(x, y));
+        match golpeada {
+            Some((_, Fila::Entrada(i, _))) => GolpeMenu::Entrada(*i),
+            _ => GolpeMenu::Dentro,
+        }
     }
 
     pub fn pintar(&self, l: &mut Lienzo<'_>, estilo: &Estilo) {
@@ -369,17 +412,25 @@ impl Menu {
                 l.renglon_de_texto(texto, &self.filtro, e, estilo.texto());
             }
         }
-        let filtradas = self.filtradas();
-        for (i, entrada) in filtradas.iter().enumerate().skip(self.primera).take(self.filas) {
-            let f = self.fila(i - self.primera);
-            let elegida = i == self.elegida;
+        let filas = self.renglones();
+        for (lugar, fila) in filas.iter().skip(self.primera).take(self.filas).enumerate() {
+            let f = self.fila(lugar);
             let texto = Rect::nuevo(f.x + 10, f.y, f.ancho - 20, f.alto);
+            let (i, entrada) = match fila {
+                Fila::Entrada(i, entrada) => (*i, *entrada),
+                Fila::Seccion(nombre) => {
+                    l.renglon_de_texto(texto, nombre, e, estilo.tenue());
+                    l.poner(Rect::nuevo(f.x + 4, f.y + f.alto - 2, f.ancho - 8, 1), estilo.tenue());
+                    continue;
+                }
+            };
+            let elegida = i == self.elegida;
             if elegida {
                 l.redondo(f, radio / 2, estilo.realce());
             }
             l.renglon_de_texto(texto, &entrada.texto, e, if elegida { estilo.acento() } else { estilo.texto() });
         }
-        if filtradas.is_empty() {
+        if filas.is_empty() {
             let f = self.fila(0);
             l.renglon_de_texto(Rect::nuevo(f.x + 10, f.y, f.ancho - 20, f.alto), "nada coincide", e, estilo.tenue());
         }

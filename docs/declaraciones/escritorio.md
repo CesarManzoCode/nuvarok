@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
-decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
+decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
@@ -56,9 +56,12 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - Lanzador que filtra al escribir (los programas con ventana y los del
   sistema; estos últimos en una terminal propia del escritorio, y «Huellas») y menú de salir,
   suspender, reiniciar y apagar. Entre ellos, «Cámara y TV» de [aplicaciones](aplicaciones.md).
-- Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
-  «Distribuciones de Linux…». No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
+- Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones y «Distribuciones de Linux…». Va por
+  secciones: «Generales» y una por distribución con aplicaciones; buscar el nombre de la distribución da todas las suyas
+  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin compilar entero ni probar). No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
   que lo hace, para no esperar a quien se conecta con él.
+- `ventanas::orden::SALIR` sale del escritorio; si hay más ventanas que la de quien lo pide, antes pregunta
+  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin compilar entero ni probar).
 - Esquinas redondas, borde con degradado, sombra, opacidad, desenfoque, animaciones y
   fondo en degradado, cada uno con su opción en `escritorio.*`.
 - Cada cambio de la configuración se aplica al momento; si `configuracion` no
@@ -161,6 +164,8 @@ puntero.
   se atienden antes que la principal.
 
 ### Lo que falta
+- No hay menú de configuraciones; al existir lleva la opción de mostrar la terminal al abrir un programa desde el
+  lanzador, desactivada de fábrica ([D-062](../decisiones/D-062.md)).
 - Lo del 2026-12-26: sin compilar ni probar.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.

@@ -84,7 +84,8 @@ const SIN_APLICACIONES: &str = "No se pudieron ver las aplicaciones de Linux";
 
 fn entrada_de_linux(a: Aplicacion) -> Entrada {
     Entrada {
-        texto: format!("{} ({})", a.nombre, a.distribucion),
+        texto: a.nombre.clone(),
+        distribucion: Some(a.distribucion.clone()),
         accion: Accion::Linux { nombre: a.nombre, distribucion: a.distribucion, argumentos: a.argumentos, en_terminal: a.en_terminal },
     }
 }
@@ -155,6 +156,8 @@ enum Gesto {
 enum CualMenu {
     Lanzador,
     Salida,
+    /// Salir con otras ventanas abiertas: cuántas.
+    Confirmar(usize),
 }
 
 struct Escritorio {
@@ -479,8 +482,7 @@ impl Escritorio {
                 if let Some((CualMenu::Lanzador, m)) = &mut self.menu
                     && !nuevas.is_empty()
                 {
-                    let distribuciones = |e: &Entrada| e.accion == Accion::Abrir(String::from("distribuciones"));
-                    m.agregar(&self.estilo, pantalla, nuevas, distribuciones);
+                    m.agregar(&self.estilo, pantalla, nuevas);
                     self.danos.todo();
                 }
             }
@@ -526,6 +528,13 @@ impl Escritorio {
             if cerrada {
                 let _ = s.puerto.cancelar_espera(CLAVE_CONSOLA + u64::from(programa));
                 let _ = s.puerto.cancelar_espera(CLAVE_ESCRIBIR + u64::from(programa));
+                // La del intérprete se cierra con él, como toda terminal.
+                if consola.nombre == "interprete"
+                    && let Some(id) = consola.ventana
+                {
+                    self.quitar_ventana(id, false);
+                    continue;
+                }
                 if consola.ventana.is_some() {
                     consola.rejilla.escribir("\n[el programa terminó]\n");
                 }
@@ -813,7 +822,7 @@ impl Escritorio {
     }
 
     fn abrir_menu(&mut self, cual: CualMenu) {
-        let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
+        let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion, distribucion: None };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
                 let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi"), ("Datos móviles", "modem"), ("Cámara y TV", "camara"), ("Pantallas", "pantallas"), ("Impresoras y escáneres", "impresoras"), ("Bluetooth", "bluetooth"), ("Huellas", "huellas"), ("Discos en RAID", "raid")]
@@ -855,6 +864,14 @@ impl Escritorio {
                     entrada("Cancelar", Accion::Nada),
                 ];
                 ("Salir", lista, false)
+            }
+            CualMenu::Confirmar(otras) => {
+                let cuantas = if otras == 1 { String::from("otra ventana") } else { format!("otras {} ventanas", otras) };
+                let lista = alloc::vec![
+                    entrada("Cancelar", Accion::Nada),
+                    entrada(&format!("Salir y cerrar {}", cuantas), Accion::SalirDelEscritorio),
+                ];
+                ("¿Salir del escritorio?", lista, false)
             }
         };
         let menu = Menu::nuevo(&self.estilo, self.pantalla_del_menu(), titulo, entradas, filtrable);
@@ -2187,6 +2204,20 @@ impl Atender for Escritorio {
                 let (titulo, texto) = (cuerpo.texto()?, cuerpo.texto()?);
                 self.avisos.poner(&titulo, &texto, ahora());
                 self.danos.todo();
+                Ok(Contestacion::default())
+            }
+            orden::SALIR => {
+                if self.cerrojo.is_some() {
+                    return Err(Fallo::nuevo(Error::SinDerechos, "la sesión está bloqueada"));
+                }
+                // De las suyas solo se descuenta una: lo abierto desde una terminal
+                // de Linux cuenta como del mismo programa.
+                let tiene = self.enlaces.iter().any(|e| e.programa == programa && !self.hijas.iter().any(|h| h.id == e.ventana))
+                    || self.consolas.iter().any(|c| c.0 == programa && c.1.ventana.is_some());
+                match self.gestor.cuantas().saturating_sub(usize::from(tiene)) {
+                    0 => self.fin = Some(None),
+                    otras => self.abrir_menu(CualMenu::Confirmar(otras)),
+                }
                 Ok(Contestacion::default())
             }
             orden::CREAR_HIJA => self.crear_hija(programa, conexion, cuerpo, manijas),
