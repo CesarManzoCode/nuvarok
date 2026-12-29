@@ -285,7 +285,7 @@ impl Radio {
             corte: self.corte,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
-        self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
+        self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_mut(), self.corte, true)
             .con("calibrar el canal")?;
         aplicar_filtro(r, false, &self.filtro, None, false, 0)?;
         r.bus.escuchar().con("empezar a recibir")?;
@@ -544,7 +544,7 @@ impl Radio {
         let Some(e) = &mut self.encendido else {
             return Ok(());
         };
-        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, !self.sin_calibrar)
+        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, s, self.fabrica.rfe, self.lazo.as_mut(), self.corte, !self.sin_calibrar)
             .con("calibrar el canal")?;
         Ok(())
     }

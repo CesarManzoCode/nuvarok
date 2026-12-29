@@ -1,8 +1,9 @@
 //! TSSI: el lazo con el que el chip mide la potencia que emite y la corrige.
 //! Se prepara en cada canal con las tablas del fabricante, la deriva térmica de
 //! la placa y las correcciones de fábrica de cada unidad. El 8852A, que es
-//! anterior, tiene sus propios pasos. El alineamiento queda con los valores de
-//! tabla: no se mide emitiendo tramas de prueba.
+//! anterior, tiene sus propios pasos. El 8852B y el 8852BT además
+//! miden el alineamiento emitiendo tramas de prueba (`tssi_alineado`); los demás
+//! se quedan con los valores de tabla.
 
 use controlador::fallo::Fallo;
 use realtek_wifi::Regs;
@@ -13,6 +14,7 @@ use crate::chip::Chip;
 use crate::efuse::Fabrica;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
+use crate::tssi_alineado::Alineado;
 use crate::tssi_tablas::{
     DERIVA_8852A, DERIVA_8852B, Pasos, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, Tablas,
 };
@@ -40,6 +42,7 @@ pub struct Datos {
     termica: [u8; 2],
     /// Las filas de la deriva térmica, por tipo y tramo.
     deriva: [[[i8; PUNTOS]; 4]; 16],
+    pub alineado: Alineado,
 }
 
 /// El byte de la memoria física en `direccion`, que está en la zona de
@@ -134,6 +137,7 @@ impl Datos {
         }
         let de = |cadena: usize| fabrica.tssi.get(cadena).map_or(&[][..], |f| &f[..]);
         Some(Datos {
+            alineado: Alineado::default(),
             cck: [0, 1].map(|c| con_signo(de(c))),
             ofdm: [0, 1].map(|c| con_signo(de(c).get(6..).unwrap_or(&[]))),
             ofdm_6: [0, 1].map(|c| con_signo(fabrica.tssi_6.get(c).map_or(&[][..], |f| &f[..]))),
@@ -433,7 +437,7 @@ fn poner_canal_8852a(r: &mut Regs<Bus>, datos: &Datos, s: &Sintonia, completa: b
 /// Prepara el lazo de las cadenas para el canal puesto. No puede haber envíos
 /// en curso. Con `completa` en falso (mientras se recorren canales) no se
 /// vuelven a cargar las tablas que no dependen del canal.
-pub fn poner_canal(r: &mut Regs<Bus>, chip: Chip, datos: &Datos, s: &Sintonia, completa: bool) -> Result<(), Fallo> {
+pub fn poner_canal(r: &mut Regs<Bus>, chip: Chip, datos: &mut Datos, s: &Sintonia, completa: bool) -> Result<(), Fallo> {
     let t: &Tablas = match chip {
         Chip::R8852a => return poner_canal_8852a(r, datos, s, completa),
         Chip::R8852bt => &RTL8852BT,
@@ -504,6 +508,7 @@ pub fn poner_canal(r: &mut Regs<Bus>, chip: Chip, datos: &Datos, s: &Sintonia, c
             cargar(r, chip, de(&t.marcha))?;
         }
     }
+    datos.alineado.en_el_canal(r, chip, s, completa);
     encender(r, chip, t, cadenas)?;
     correcciones(r, chip, datos, s, cadenas);
     if chip == Chip::R8852bt {
