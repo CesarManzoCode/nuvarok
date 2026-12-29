@@ -33,6 +33,8 @@ pub struct Opciones {
 }
 
 const ANTENAS: [u8; 4] = [0, 1, 3, 7];
+/// Conexiones seguidas sin una sola respuesta tras las que ya no se reinicia el chip.
+const REINTENTOS_MUDO: u8 = 3;
 /// Fallos seguidos de órdenes al firmware tras los que se lo da por colgado.
 const COLGADO: u8 = 4;
 
@@ -64,6 +66,8 @@ struct Peer {
     gestion_rx: u32,
     /// Todo lo que se le oyó, balizas incluidas.
     oidas: u32,
+    /// Lo que dijo el chip de las que se le mandaron: acusadas, sin acuse y reintentos.
+    acuses: [u32; 3],
 }
 
 struct Puesta {
@@ -100,6 +104,14 @@ pub struct Realtek<B: Bus> {
     apagado: bool,
     /// Otro sistema lo había dejado andando.
     venia_encendido: bool,
+    /// La última calibración IQ dio una medida que aplicar.
+    iq_medida: bool,
+    /// Tramas de gestión para esta dirección desde que se encendió, de cualquiera.
+    para_mi: u32,
+    /// Conexiones seguidas en que se oyó al punto y no contestó nada.
+    mudos: u8,
+    /// Hay que reiniciar el chip en la próxima revisión.
+    revivir: bool,
     interfaz: Option<Interfaz>,
     monitor: Option<u8>,
     canal: Option<(u8, Canal)>,
@@ -241,6 +253,10 @@ impl<B: Bus> Realtek<B> {
             encendida: false,
             apagado: false,
             venia_encendido: false,
+            iq_medida: false,
+            para_mi: 0,
+            mudos: 0,
+            revivir: false,
             interfaz: None,
             monitor: None,
             canal: None,
@@ -324,7 +340,8 @@ impl<B: Bus> Realtek<B> {
         self.poner_potencia(1, false);
         mac::finales(&self.bus, &self.v);
         calibracion::calibrar_lc(&self.bus, &self.v);
-        if !calibracion::calibrar_iq(&self.bus, &self.v, &mut self.h2c)? {
+        self.iq_medida = calibracion::calibrar_iq(&self.bus, &self.v, &mut self.h2c)?;
+        if !self.iq_medida {
             self.diario.anotar("la calibración IQ no dio una medida estable: quedan los valores de las tablas");
         }
         self.medidor_de_temperatura();
@@ -352,6 +369,25 @@ impl<B: Bus> Realtek<B> {
 
     fn poner_potencia(&self, canal: u8, ancho40: bool) {
         self.potencias.poner(&self.bus, self.v.chip, canal, ancho40, self.v.tx, self.v.alta_potencia);
+    }
+
+    /// Lo que decide si lo enviado sale bien al aire, para el diario.
+    fn estado_de_la_radio(&self) -> String {
+        let b = &self.bus;
+        format!(
+            "radio {:#07x}, IQ {} {:#010x}, potencia {:#010x} y {:#010x}, banda base {:#010x}, {:#010x}, {:#010x}, {:#010x} y {:#010x}, cristal {:#010x}",
+            rf::leer(b, rf::Camino::A, r::RF6052_REG_MODE_AG as u8),
+            if self.iq_medida { "medida" } else { "sin medida" },
+            b.leer32(r::OFDM0_XA_TX_IQ_IMBALANCE),
+            b.leer32(r::TX_AGC_A_CCK1_MCS32),
+            b.leer32(r::TX_AGC_B_CCK11_A_CCK2_11),
+            b.leer32(r::FPGA0_RF_MODE),
+            b.leer32(r::FPGA0_XA_RF_INT_OE),
+            b.leer32(r::FPGA0_XAB_RF_SW_CTRL),
+            b.leer32(r::OFDM0_TRX_PATH_ENABLE),
+            b.leer32(r::OFDM0_XA_AGC_CORE1),
+            b.leer32(r::AFE_XTAL_CTRL)
+        )
     }
 
     fn detener(&mut self) {
@@ -384,6 +420,8 @@ impl<B: Bus> Realtek<B> {
         self.bluetooth = Bluetooth::default();
         self.fallos_h2c = 0;
         self.lleno = false;
+        self.para_mi = 0;
+        self.revivir = false;
     }
 
     fn exigir_encendida(&self) -> Result<(), Fallo> {
@@ -698,11 +736,13 @@ impl<B: Bus> Realtek<B> {
         for bloque in &recibidos {
             let mut mandatos: Vec<Vec<u8>> = Vec::new();
             let mut informes: Vec<(Vec<u8>, u64)> = Vec::new();
+            let mut acuses: Vec<rx::Acuse> = Vec::new();
             let mut errores = 0u64;
             let mut ampdu = self.ampdu;
             let tramas = &mut n.tramas;
             let entero = rx::partir(&v, bloque, |parte| match parte {
                 rx::Parte::Mandato(d) => mandatos.push(d.to_vec()),
+                rx::Parte::Acuse(a) => acuses.push(a),
                 rx::Parte::Informe(d, validos) => informes.push((d.to_vec(), validos)),
                 rx::Parte::Trama { c, fisica, datos } => {
                     if c.crc || c.icv {
@@ -742,6 +782,12 @@ impl<B: Bus> Realtek<B> {
             for m in mandatos {
                 self.mandato(&m);
             }
+            for a in acuses {
+                if let Some(p) = self.peers.iter_mut().find(|p| p.macid == a.macid) {
+                    p.acuses[usize::from(!a.acusada)] += 1;
+                    p.acuses[2] += u32::from(a.reintentos);
+                }
+            }
             for (d, validos) in informes {
                 self.informe(&d, validos, n);
             }
@@ -754,10 +800,14 @@ impl<B: Bus> Realtek<B> {
             self.contadores.rx_tramas = self.contadores.rx_tramas.wrapping_add(1);
             self.contadores.rx_bytes = self.contadores.rx_bytes.wrapping_add(t.datos.len() as u64);
             let Some(origen) = t.datos.get(10..16) else { continue };
+            let para_mi = t.datos[0] >> 2 & 3 == 0 && propia.is_some_and(|m| t.datos[4..10] == m);
+            if para_mi {
+                self.para_mi = self.para_mi.saturating_add(1);
+            }
             if let Some(p) = self.peers.iter_mut().find(|p| p.mac == origen) {
                 p.visto = reloj;
                 p.oidas = p.oidas.saturating_add(1);
-                if t.datos[0] >> 2 & 3 == 0 && propia.is_some_and(|m| t.datos[4..10] == m) {
+                if para_mi {
                     p.gestion_rx = p.gestion_rx.saturating_add(1);
                 }
                 p.tasa_rx = t.tasa.or(p.tasa_rx);
@@ -995,8 +1045,10 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             }
             self.convivir();
         }
-        if self.fallos_h2c >= COLGADO && !self.bus.ausente() {
-            let motivo = String::from("el firmware dejó de recibir órdenes");
+        let colgado = self.fallos_h2c >= COLGADO;
+        if (colgado || self.revivir) && !self.bus.ausente() {
+            self.revivir = false;
+            let motivo = String::from(if colgado { "el firmware dejó de recibir órdenes" } else { "se oye al punto y no contesta nada" });
             self.diario.avisar(format!("{}: se reinicia el chip", motivo));
             self.detener();
             match self.encender() {
@@ -1102,7 +1154,8 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             preambulo_corto: self.enlace.as_ref().is_some_and(|e| e.preambulo_corto),
             gi_corto,
             ancho40,
-            informe: false,
+            // El 8188E dice de cada una si el otro lado la acusó.
+            informe: self.v.chip == Chip::R8188E && gestion && !envio.sin_acuse && peer.is_some(),
         };
         if let Some(i) = intento {
             if let Some(k) = envio.estacion.and_then(|id| self.peers.iter().position(|p| p.id == id)) {
@@ -1314,6 +1367,7 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
                     gestion_tx: 0,
                     gestion_rx: 0,
                     oidas: 0,
+                    acuses: [0; 3],
                 });
                 self.peers.len() - 1
             }
@@ -1340,6 +1394,7 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
         }
         let (macid, factor, densidad, ht) = (p.macid, p.factor, p.densidad, p.ht);
         if estado >= EstadoEstacion::Asociada {
+            self.mudos = 0;
             if ht {
                 self.limites_de_agregacion(factor, densidad);
             }
@@ -1360,15 +1415,26 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             let sin_terminar = if self.bus.en_vuelo() { ", con envíos sin terminar en el USB o el bus" } else { "" };
             let (_, fallos) = self.bus.errores();
             self.diario.avisar(format!(
-                "no se completó la conexión: {} tramas de gestión mandadas al punto y {} recibidas de él{}; {} tramas oídas del punto; el chip {} encendido; {} fallos del transporte al enviar; {}",
+                "no se completó la conexión: {} tramas de gestión mandadas al punto y {} recibidas de él{}; {} tramas oídas del punto; acuses: {} sí, {} no, {} reintentos; {} respuestas de cualquiera desde que se encendió; el chip {} encendido; {}; {} fallos del transporte al enviar; {}",
                 p.gestion_tx,
                 p.gestion_rx,
                 sin_terminar,
                 p.oidas,
+                p.acuses[0],
+                p.acuses[1],
+                p.acuses[2],
+                self.para_mi,
                 if self.venia_encendido { "venía" } else { "no venía" },
+                self.estado_de_la_radio(),
                 fallos,
                 mac::estado_del_envio(&self.bus)
             ));
+            // Tres envíos son una autenticación entera. Si el punto se oye y no contestó
+            // ninguno, se empieza de cero con el chip.
+            if p.gestion_tx >= 3 && p.gestion_rx == 0 && p.oidas != 0 && self.mudos < REINTENTOS_MUDO {
+                self.mudos += 1;
+                self.revivir = true;
+            }
         }
         self.puestas.retain(|c| c.estacion != Some(id));
         self.claves.quitar_todas(&self.bus, |_, e| e == Some(id));

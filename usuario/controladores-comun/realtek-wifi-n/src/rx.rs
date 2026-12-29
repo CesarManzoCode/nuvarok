@@ -32,8 +32,27 @@ pub(crate) enum Parte<'a> {
     Trama { c: Cabecera, fisica: &'a [u8], datos: &'a [u8] },
     /// Un mensaje del microcontrolador (C2H).
     Mandato(&'a [u8]),
+    /// Cómo le fue a una trama del 8188E que pidió su acuse.
+    Acuse(Acuse),
     /// El informe de reintentos del 8188E y qué estaciones trae.
     Informe(&'a [u8], u64),
+}
+
+/// Bytes del informe de una trama; el descriptor no dice su largo.
+const LARGO_ACUSE: usize = 8;
+
+pub(crate) struct Acuse {
+    pub macid: u8,
+    pub acusada: bool,
+    pub reintentos: u8,
+}
+
+impl Acuse {
+    fn leer(d: &[u8]) -> Option<Acuse> {
+        let (&marcas, &quien, &veces) = (d.first()?, d.get(1)?, d.get(2)?);
+        // El bit 7 dice que es de una trama que lo pidió.
+        (marcas & 0x80 != 0).then_some(Acuse { macid: quien & 0x3f, acusada: quien & 0x40 != 0, reintentos: veces & 0x3f })
+    }
 }
 
 struct Desc {
@@ -58,8 +77,9 @@ fn descriptor(chip: Chip, w: &[u32; 6]) -> Desc {
     } else {
         (bits(w[3], 14, 2), bits(w[3], 0, 6), bits(w[3], 9, 1) == 1, bits(w[1], 0, 5), bits(w[1], 15, 1), bits(w[2], 16, 8))
     };
+    let de_una = chip == Chip::R8188E && informe == 1;
     Desc {
-        largo: bits(w[0], 0, 14) as usize,
+        largo: if de_una { LARGO_ACUSE } else { bits(w[0], 0, 14) as usize },
         info: bits(w[0], 16, 4) as usize * 8,
         corrimiento: bits(w[0], 24, 2) as usize,
         fisica: bits(w[0], 26, 1) != 0,
@@ -91,13 +111,17 @@ fn palabras(b: &[u8]) -> Option<[u32; 6]> {
 }
 
 /// El contenido que sigue al descriptor.
-fn entregar<'a>(d: Desc, cuerpo: &'a [u8], f: &mut impl FnMut(Parte<'a>)) -> bool {
+fn entregar<'a>(chip: Chip, d: Desc, cuerpo: &'a [u8], f: &mut impl FnMut(Parte<'a>)) -> bool {
     if d.c.informe != 0 {
         // En los cortos, 2 es el informe de reintentos; los demás no traen nada
         // que sirva. En los largos es un mensaje del microcontrolador.
         let Some(datos) = cuerpo.get(..d.largo) else { return false };
         if d.validas != 0 && d.c.informe == 2 {
             f(Parte::Informe(datos, d.validas));
+        } else if d.c.informe == 1 && chip == Chip::R8188E {
+            if let Some(a) = Acuse::leer(datos) {
+                f(Parte::Acuse(a));
+            }
         } else if d.c.informe == 1 {
             f(Parte::Mandato(datos));
         }
@@ -115,7 +139,7 @@ fn entregar<'a>(d: Desc, cuerpo: &'a [u8], f: &mut impl FnMut(Parte<'a>)) -> boo
 /// Recorre lo recibido. Devuelve `false` si algo venía mal formado.
 pub(crate) fn partir<'a>(v: &Variante, r: &'a Recibido, mut f: impl FnMut(Parte<'a>)) -> bool {
     match r {
-        Recibido::Trama { desc, datos } => entregar(descriptor(v.chip, desc), datos, &mut f),
+        Recibido::Trama { desc, datos } => entregar(v.chip, descriptor(v.chip, desc), datos, &mut f),
         Recibido::Bloque(bloque) => {
             let corto = !v.chip.desc_nuevo();
             // Los cortos se alinean a 128 y dicen cuántos vienen juntos.
@@ -130,7 +154,7 @@ pub(crate) fn partir<'a>(v: &Variante, r: &'a Recibido, mut f: impl FnMut(Parte<
                 let faltan = faltan.get_or_insert(if corto { d.paquetes.max(1) } else { u32::MAX });
                 let total = DESC.saturating_add(d.info).saturating_add(d.corrimiento).saturating_add(d.largo);
                 let Some(cuerpo) = bloque.get(desde + DESC..) else { return false };
-                if !entregar(d, cuerpo, &mut f) {
+                if !entregar(v.chip, d, cuerpo, &mut f) {
                     return false;
                 }
                 *faltan = faltan.saturating_sub(1);

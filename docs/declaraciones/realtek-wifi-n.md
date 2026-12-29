@@ -19,7 +19,7 @@ potencia por canal desde el eFuse, mandatos H2C, claves WEP/TKIP/CCMP en el
 chip, descriptores, y el controlador de la familia `wifi`: estación o punto de
 acceso, monitor e inyección, 20 y 40 MHz, A-MPDU de envío, reparto con
 Bluetooth del 8723B de una antena y reinicio si el firmware deja de recibir
-órdenes. Cada módulo pone su transporte (`Bus`): [ctl-wifi-realtek-n-usb](ctl-wifi-realtek-n-usb.md),
+órdenes o si el punto se oye y no contesta nada (tres veces seguidas como mucho). Cada módulo pone su transporte (`Bus`): [ctl-wifi-realtek-n-usb](ctl-wifi-realtek-n-usb.md),
 [ctl-wifi-realtek-n-pcie](ctl-wifi-realtek-n-pcie.md) y
 [ctl-wifi-realtek-n-sdio](ctl-wifi-realtek-n-sdio.md).
 
@@ -51,7 +51,7 @@ desde `herramientas/`.
 ## Pruebas
 Ninguna automática. En la máquina real el 8188EUS por USB funciona bien (dicho por César el
 2026-12-29, con lo de E-444). Antes veía las redes sin conectarse, también con lo de E-438 a
-E-441 instalado. En otra prueba de ese día no completó la conexión; lo de E-449 está sin probar. Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+E-441 instalado. En dos pruebas posteriores de ese día no completó la conexión, sin causa conocida (E-449). Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS
@@ -69,8 +69,8 @@ E-441 instalado. En otra prueba de ese día no completó la conexión; lo de E-4
 - Reparto con Bluetooth del 8723A y de placas de dos antenas.
 - Una sola interfaz, además de la de monitor.
 - Cifrado GCMP y CCMP-256, y gestión de grupo, los hace el servicio o no los hay.
-- Una conexión que no se completa deja en el diario las tramas de gestión mandadas y
-  recibidas, las oídas del punto, si el chip venía encendido y el estado del envío; no dice si el punto acusó cada una.
+- Una conexión que no se completa deja en el diario lo mandado, lo recibido, lo oído y el estado del envío y de la
+  radio. Solo en el 8188E dice además si el punto acusó las tramas de gestión (E-449).
 - No hay resultado de envío por trama: `Enviada` solo llega con el recuento
   periódico del 8188E (sin marca). En los demás chips el servicio no sabe si el
   punto acusó, y `Medidas` no cuenta reintentos ni fallidas.
