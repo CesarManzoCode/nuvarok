@@ -32,7 +32,5 @@ Ninguna: sin compilar ni probar en hardware (2026-12-26).
 ## Lo que falta
 - El desacople no se ha probado en un equipo. Los aparatos PCI de la base (la gráfica dedicada) no se sueltan uno a uno antes de separarla: solo se impide separar si tiene un monitor encendido. Se desmonta todo lo que esté en discos USB, porque no se distingue lo de la base.
 - El portalápiz, los sensores y la línea de despertar no se han probado en un equipo. No se vacía la cola de sucesos retenidos del SAM al despertar (la orden de «devolver» de la línea).
-- La línea de despertar del SAM no se arma.
 - Si el SAM pierde el hilo, no hay reinicio del puerto más allá de vaciarlo al reanudar.
-- El portalápiz, los sensores y los demás aparatos HID del SAM que no son teclado ni panel no se publican.
 - No se puede bloquear el desacople.
