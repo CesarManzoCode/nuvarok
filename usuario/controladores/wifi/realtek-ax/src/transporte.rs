@@ -14,6 +14,7 @@ use controlador::buses::sdio::AparatoSdio;
 use controlador::buses::usb::{AparatoUsb, TipoPunto, Transferencia, Velocidad};
 use controlador::espera;
 use controlador::fallo::{Causa, Con, Fallo};
+use controlador::pci::capacidades::id;
 use controlador::pci::{Capacidades, Coherente, Dma, Registros, Vectores, dma};
 use realtek_wifi::pcie::Mmio;
 use realtek_wifi::usb::Usb;
@@ -696,6 +697,34 @@ impl Bus {
             Bus::Pcie(_) | Bus::Sdio(_) => None,
             Bus::Usb(u) => Some(u.usb.aparato.velocidad()),
         }
+    }
+
+    /// Puede levantar la señal PCI que despierta al equipo (PME desde D3).
+    pub fn puede_despertar(&self) -> bool {
+        let Bus::Pcie(p) = self else { return false };
+        let caps = Capacidades::de(&p._aparato);
+        let Ok(Some(c)) = caps.buscar(id::ENERGIA) else { return false };
+        caps.leer16(c + 2).is_ok_and(|v| v & 1 << 14 != 0)
+    }
+
+    /// Con `true`, habilita la PME y pasa a D3; con `false`, la quita y vuelve a
+    /// D0. Devuelve si la PME estaba levantada.
+    pub fn velar(&self, si: bool) -> Result<bool, Fallo> {
+        let Bus::Pcie(p) = self else { return Err(Fallo::no_soportado("despertar al equipo por este bus")) };
+        let caps = Capacidades::de(&p._aparato);
+        let c = caps.buscar(id::ENERGIA)?.ok_or_else(|| Fallo::no_soportado("PME (sin capacidad de energía PCI)"))?;
+        // Estado y control: PME_En (bit 8), PME_Status (15, se borra con un uno).
+        let v = caps.leer16(c + 4)?;
+        let limpio = v & !(1 << 8 | 1 << 15);
+        if si {
+            // Primero en cero: el paso a uno es lo que se toma como el pedido.
+            caps.escribir16(c + 4, limpio)?;
+            caps.escribir16(c + 4, limpio | 1 << 15 | 1 << 8 | 3)?;
+        } else {
+            caps.escribir16(c + 4, limpio | 1 << 15)?;
+            caps.despertar()?;
+        }
+        Ok(v != u16::MAX && v & 1 << 15 != 0)
     }
 
     /// La sincronía extendida del enlace, en el espacio de configuración del

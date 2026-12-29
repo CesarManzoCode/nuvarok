@@ -15,8 +15,8 @@ use biblioteca::interfaz::Paquete;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::wifi::{
     AccionBa, Acceso, Ahorro, Ancho, Baliza, Banda, Canal, CanalPermitido, Capacidades, Clave, Contadores, ControladorWifi,
-    Enlace, Envio, Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, Modo, Novedades,
-    Region, Trama, UsoClave, recibida,
+    Despertar, Enlace, Envio, Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, Modo, Novedades,
+    Region, Trama, UsoClave, recibida, descarga as descarga_wifi, sabe,
 };
 use controlador::familias::{Comun, Reanudacion};
 use realtek_wifi::{Regs, Via};
@@ -40,7 +40,7 @@ use crate::red::Firmware;
 use crate::reparto::{Actividad, Bluetooth, Red};
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
-use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac, puerto};
+use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac, puerto, vela};
 
 /// 0: 2,4 GHz, 1: 5 y 2: 6.
 fn banda_de(s: &Sintonia) -> u8 {
@@ -131,6 +131,12 @@ pub struct Radio {
     bluetooth: Bluetooth,
     /// Bytes recibidos y enviados en la revisión anterior.
     trafico: (u64, u64),
+    /// Con qué despertar la próxima vez que se duerma.
+    despertar: Option<Despertar>,
+    /// Quedó velando y falta saber por qué se volvió.
+    en_vela: bool,
+    /// El chip, su bus y su firmware permiten quedar velando.
+    sabe_velar: bool,
     /// Qué silicio es un 8922D; los demás no lo necesitan.
     pub silicio: Option<be::d::Silicio>,
 }
@@ -151,7 +157,12 @@ impl Radio {
         let bluetooth = Bluetooth::nuevo(par.chip, imagen.numero, fabrica.rfe, corte, fabrica.bt);
         let mut diario = diario;
         diario.extend(bluetooth.aviso(&imagen.version));
+        let sabe_velar =
+            !par.chip.es_be() && regs.bus.puede_despertar() && archivo.elegir_clases(corte, &vela::CLASES).is_ok();
         Radio {
+            despertar: None,
+            en_vela: false,
+            sabe_velar,
             bluetooth,
             trafico: (0, 0),
             lazo,
@@ -426,6 +437,60 @@ impl Radio {
         // Los fallos de registro que quedaran son de antes de apagar.
         let _ = self.regs.comprobar("apagar la radio");
         apagado
+    }
+
+    /// Cambia al firmware de vela, le repite la conexión y deja el chip dormido
+    /// con la PME armada.
+    fn velar(&mut self, que: &Despertar) -> Result<(), Fallo> {
+        if self.partido.is_some() || self.recorriendo {
+            return Err(Fallo::no_soportado("despertar al equipo a mitad de un recorrido o con dos enlaces"));
+        }
+        let (propia, punto) = self.conexion.velable()?;
+        vela::validar(que, propia)?;
+        let (chip, corte, rfe) = (self.par.chip, self.corte, self.fabrica.rfe);
+        let imagen = self.archivo.elegir_clases(corte, &vela::CLASES)?;
+        self.en_red(|c, fw, _| c.despertar(fw))?;
+        self.regs.bus.vaciar(&mut self.por_contar).con("vaciar las colas antes de dormir")?;
+        vela::cerrar_recepcion(&mut self.regs)?;
+        self.regs.bus.callar();
+        descarga::cambiar(&mut self.regs, self.par, &imagen).con("cargar el firmware de vela")?;
+        let medio = self.medio();
+        let Some(e) = &mut self.encendido else {
+            return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
+        };
+        e.ordenes = Ordenes::default();
+        banda_base::reavisar_radio(&mut self.regs, self.par, &self.archivo, &mut e.ordenes, rfe, corte)?;
+        let mut fw = Firmware { r: &mut self.regs, par: self.par, ordenes: &mut e.ordenes };
+        self.conexion.restaurar(&mut fw, &medio).con("repetirle la conexión al firmware de vela")?;
+        vela::descifrar_gestion(fw.r, chip);
+        let puestas = self.conexion.claves_puestas();
+        vela::mandar(&mut fw, que, propia, punto, &puestas)?;
+        fw.ahorro(0, true)?;
+        vela::parar_entrega(fw.r, chip)?;
+        let guarda = vela::guarda_recepcion(chip, self.imagen.numero);
+        if guarda {
+            fw.ordenes.recepcion_en_vela(fw.r, chip, true)?;
+        }
+        vela::preparar_mac(fw.r, chip, guarda)?;
+        vela::abrir_recepcion(fw.r)?;
+        Bus::parar(fw.r, chip);
+        vela::conservar(fw.r, chip, true)?;
+        self.regs.bus.velar(true).map(drop)
+    }
+
+    /// Saca al chip de D3 y dice por qué se volvió. Queda por arrancarlo.
+    fn dejar_vela(&mut self) -> Result<String, Fallo> {
+        let la_levanto = self.regs.bus.velar(false)?;
+        vela::conservar(&mut self.regs, self.par.chip, false)?;
+        let causa = vela::causa(&mut self.regs, self.par.chip, self.imagen.numero);
+        let causa = match causa {
+            Ok(c) => c.to_string(),
+            Err(f) => f.texto,
+        };
+        Ok(match la_levanto {
+            true => format!("el wifi despertó al equipo: {}", causa),
+            false => format!("velaba y no despertó al equipo (causa anotada: {})", causa),
+        })
     }
 
     fn sintonia_de(&self, canal: &Canal) -> Result<Sintonia, Fallo> {
@@ -884,7 +949,19 @@ impl Comun for Radio {
     fn suspender(&mut self) -> Vec<String> {
         let mut hecho = Vec::new();
         self.estaba_encendida = self.encendido.is_some();
+        let vela = self.despertar.take();
         if self.estaba_encendida && !self.ausente {
+            if let Some(que) = vela {
+                match self.velar(&que) {
+                    Ok(()) => {
+                        self.en_vela = true;
+                        self.suspendida = true;
+                        hecho.push("sigue unida a la red para despertar al equipo".to_string());
+                        return hecho;
+                    }
+                    Err(f) => hecho.push(format!("no quedó esperando para despertar al equipo: {}", f.texto)),
+                }
+            }
             match self.detener() {
                 Ok(()) => hecho.push("radio apagada".to_string()),
                 Err(f) => hecho.push(format!("apagar la radio: {}", f.texto)),
@@ -900,12 +977,22 @@ impl Comun for Radio {
             self.ausente = true;
             return Err(f);
         }
+        let mut notas = Vec::new();
+        if core::mem::take(&mut self.en_vela) {
+            // En D3 no se llega a los registros: primero se sale.
+            match self.dejar_vela() {
+                Ok(n) => notas.push(n),
+                Err(f) => notas.push(format!("al dejar de velar: {}", f.texto)),
+            }
+            if let Err(f) = self.detener() {
+                notas.push(format!("apagar el firmware de vela: {}", f.texto));
+            }
+        }
         if self.regs.l32(0x00f0) == u32::MAX {
             self.ausente = true;
             return Err(Fallo::nuevo(Causa::Ausente, "el chip no responde al reanudar"));
         }
         let _ = self.regs.comprobar("leer al reanudar");
-        let mut notas = Vec::new();
         let estaba = core::mem::take(&mut self.estaba_encendida);
         if estaba {
             self.arrancar()?;
@@ -916,6 +1003,20 @@ impl Comun for Radio {
 }
 
 impl ControladorWifi for Radio {
+    fn despertar_con(&mut self, que: &Despertar) -> Result<(), Fallo> {
+        self.despertar = None;
+        if *que == Despertar::default() {
+            return Ok(());
+        }
+        if !self.sabe_velar {
+            return Err(Fallo::no_soportado("despertar al equipo con este chip, bus o firmware"));
+        }
+        let (propia, _) = self.conexion.velable()?;
+        vela::validar(que, propia)?;
+        self.despertar = Some(que.clone());
+        Ok(())
+    }
+
     fn chip(&self) -> String {
         format!("{} (corte {}, firmware {})", self.par.nombre, self.corte, self.imagen.version)
     }
@@ -926,7 +1027,7 @@ impl ControladorWifi for Radio {
 
     fn capacidades(&self) -> Capacidades {
         let pais = self.fabrica.pais;
-        Capacidades {
+        let mut c = Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
             ..capacidades::de_radio(
                 self.cadenas,
@@ -939,7 +1040,12 @@ impl ControladorWifi for Radio {
                     dos_enlaces: self.dos_posibles(),
                 },
             )
+        };
+        if self.sabe_velar {
+            c.sabe |= sabe::DESPERTAR;
+            c.descarga |= descarga_wifi::GRUPO_DORMIDO;
         }
+        c
     }
 
     fn encender(&mut self) -> Result<(), Fallo> {
@@ -1003,6 +1109,9 @@ impl ControladorWifi for Radio {
             n.hay_lugar = core::mem::take(&mut self.sin_lugar);
         }
         self.repartir(Vec::new(), &mut n);
+        if let Some(aviso) = self.lazo.as_mut().and_then(|l| l.alineado.aviso.take()) {
+            self.anotar(aviso);
+        }
         // Con turnos que protegen al wifi con tramas nulas no se duerme.
         let red = self.red_para_bluetooth();
         self.conexion.sin_dormir = self.bluetooth.mirar(&mut self.regs, red.as_ref());

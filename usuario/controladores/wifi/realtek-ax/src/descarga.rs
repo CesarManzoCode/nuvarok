@@ -197,6 +197,20 @@ fn intento(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), F
     ))
 }
 
+/// Cambia el firmware de un chip que ya está en marcha, sin tocar la memoria de
+/// paquetes ni el enlace.
+pub fn cambiar(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), Fallo> {
+    let mut ultimo = Fallo::protocolo("sin intentos");
+    for _ in 0..5 {
+        match intento(r, par, imagen) {
+            Ok(()) => return Ok(()),
+            Err(f) if f.causa == Causa::Ausente => return Err(f),
+            Err(f) => ultimo = f,
+        }
+    }
+    Err(ultimo)
+}
+
 /// Carga la imagen en el chip recién encendido. Como el fabricante, se intenta
 /// hasta cinco veces.
 pub fn cargar(r: &mut Regs<Bus>, par: &Parametros, corte: u8, imagen: &Imagen) -> Result<(), Fallo> {

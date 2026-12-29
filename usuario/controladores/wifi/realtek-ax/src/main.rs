@@ -55,6 +55,7 @@ mod transporte;
 mod tssi;
 mod tssi_alineado;
 mod tssi_trama;
+mod vela;
 mod tssi_tablas;
 
 use controlador::Regla;

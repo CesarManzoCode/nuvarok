@@ -23,7 +23,7 @@ use crate::haz;
 use crate::puerto::{self, Puerto};
 use crate::red::{
     Asociada, CAMBIAR, CLIENTE_DEL_PUNTO, CREAR, Direcciones, Firmware, Mld, PAPEL_ESTACION, PAPEL_PUNTO,
-    PROPIO_CLIENTE, PROPIO_PUNTO, Papel, QUITAR, RED_INFRAESTRUCTURA, RED_NINGUNA, RED_PUNTO,
+    PROPIO_CLIENTE, PROPIO_PUNTO, Papel, QUITAR, RED_INFRAESTRUCTURA, RED_NINGUNA, RED_PUNTO, RESTAURAR,
 };
 
 /// Entradas de la memoria de claves y de la de acuerdos de estos chips.
@@ -806,6 +806,33 @@ impl Conexion {
             fw.declarar_enlace(0, true).con("declarar el enlace")?;
         }
         Ok(())
+    }
+
+    /// Lo que hace falta para velar: una sola conexión como estación, con un
+    /// solo enlace. Devuelve la dirección propia y la del punto.
+    pub fn velable(&self) -> Result<(Mac, Mac), Fallo> {
+        let falta = Fallo::no_soportado("despertar al equipo sin una sola conexión como estación y en un solo enlace");
+        let Some(interfaz) = self.interfaz.filter(|i| i.modo == Modo::Estacion) else { return Err(falta) };
+        if self.segundo_activo() || !self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada) {
+            return Err(falta);
+        }
+        let Some(enlace) = &self.enlace else { return Err(falta) };
+        Ok((interfaz.mac, enlace.bssid))
+    }
+
+    /// Las claves de la entrada de direcciones propia.
+    pub fn claves_puestas(&self) -> [Option<(u8, u8)>; 7] {
+        self.claves_de(None)
+    }
+
+    /// Vuelve a contarle la conexión a un firmware recién cambiado.
+    pub fn restaurar(&mut self, fw: &mut Firmware<'_>, m: &Medio) -> Result<(), Fallo> {
+        self.velable()?;
+        let k = self.estaciones.iter().position(|o| o.estado == EstadoEstacion::Autorizada).ok_or_else(ausente)?;
+        fw.pausar(0, false)?;
+        fw.papel(&self.papel_propio(), RESTAURAR)?;
+        self.tramas_guardadas = false;
+        self.asociar(fw, m, k)
     }
 
     fn desasociar(&mut self, fw: &mut Firmware<'_>, m: &Medio, k: usize) -> Result<(), Fallo> {
