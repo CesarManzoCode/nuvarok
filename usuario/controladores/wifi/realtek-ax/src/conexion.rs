@@ -812,7 +812,7 @@ impl Conexion {
     /// solo enlace. Devuelve la dirección propia y la del punto.
     pub fn velable(&self) -> Result<(Mac, Mac), Fallo> {
         let falta = Fallo::no_soportado("despertar al equipo sin una sola conexión como estación y en un solo enlace");
-        let Some(interfaz) = self.interfaz.filter(|i| i.modo == Modo::Estacion) else { return Err(falta) };
+        let Some(interfaz) = self.interfaz.filter(|i| i.modo == Modo::Estacion && !i.multienlace) else { return Err(falta) };
         if self.segundo_activo() || !self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada) {
             return Err(falta);
         }

@@ -158,7 +158,7 @@ impl Radio {
         let mut diario = diario;
         diario.extend(bluetooth.aviso(&imagen.version));
         let sabe_velar =
-            !par.chip.es_be() && regs.bus.puede_despertar() && archivo.elegir_clases(corte, &vela::CLASES).is_ok();
+            par.chip != Chip::R8922d && regs.bus.puede_despertar() && archivo.elegir_clases(corte, &vela::CLASES).is_ok();
         Radio {
             despertar: None,
             en_vela: false,
@@ -451,18 +451,40 @@ impl Radio {
         let imagen = self.archivo.elegir_clases(corte, &vela::CLASES)?;
         self.en_red(|c, fw, _| c.despertar(fw))?;
         self.regs.bus.vaciar(&mut self.por_contar).con("vaciar las colas antes de dormir")?;
-        vela::cerrar_recepcion(&mut self.regs)?;
+        vela::cerrar_recepcion(&mut self.regs, chip)?;
         self.regs.bus.callar();
-        descarga::cambiar(&mut self.regs, self.par, &imagen).con("cargar el firmware de vela")?;
+        if chip.es_be() {
+            let banda_base = self.archivo.banda_base_mcu(corte)?;
+            be::descarga::cambiar(&mut self.regs, self.par, corte, &imagen, &banda_base)
+        } else {
+            descarga::cambiar(&mut self.regs, self.par, &imagen)
+        }
+        .con("cargar el firmware de vela")?;
         let medio = self.medio();
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
         e.ordenes = Ordenes::default();
-        banda_base::reavisar_radio(&mut self.regs, self.par, &self.archivo, &mut e.ordenes, rfe, corte)?;
+        if !chip.es_be() {
+            banda_base::reavisar_radio(&mut self.regs, self.par, &self.archivo, &mut e.ordenes, rfe, corte)?;
+        }
         let mut fw = Firmware { r: &mut self.regs, par: self.par, ordenes: &mut e.ordenes };
         self.conexion.restaurar(&mut fw, &medio).con("repetirle la conexión al firmware de vela")?;
-        vela::descifrar_gestion(fw.r, chip);
+        if chip.es_be() {
+            let s = Sintonia::de(&self.canal)?;
+            let mut calibrador = Calibrador {
+                par: self.par,
+                ordenes: &mut *fw.ordenes,
+                apartados: &mut self.apartados,
+                version: imagen.numero,
+                corte,
+                enlaces: None,
+                silicio: None,
+            };
+            calibrador.avisar_previo(fw.r, &s).con("decirle el canal al firmware de vela")?;
+        } else {
+            vela::descifrar_gestion(fw.r, chip);
+        }
         let puestas = self.conexion.claves_puestas();
         vela::mandar(&mut fw, que, propia, punto, &puestas)?;
         fw.ahorro(0, true)?;
@@ -472,7 +494,7 @@ impl Radio {
             fw.ordenes.recepcion_en_vela(fw.r, chip, true)?;
         }
         vela::preparar_mac(fw.r, chip, guarda)?;
-        vela::abrir_recepcion(fw.r)?;
+        vela::abrir_recepcion(fw.r, chip)?;
         Bus::parar(fw.r, chip);
         vela::conservar(fw.r, chip, true)?;
         self.regs.bus.velar(true).map(drop)

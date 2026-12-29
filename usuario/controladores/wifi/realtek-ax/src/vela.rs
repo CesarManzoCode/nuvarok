@@ -1,4 +1,4 @@
-//! Despertar por la red (802.11ax por PCIe). Al dormir el equipo se cambia el
+//! Despertar por la red (802.11ax y 8922A, por PCIe). Al dormir el equipo se cambia el
 //! firmware por el de vela, se le repite la conexión con sus claves, se le dice
 //! con qué despertar (paquete mágico, patrones, pérdida del punto) y que renueve
 //! él la clave de grupo, y se deja el chip en D3 con la PME armada. Al volver se
@@ -153,7 +153,7 @@ fn claves(que: &Despertar) -> Result<Claves, Fallo> {
 
 /// Los bytes que el firmware deja para la cabecera de cifrado en sus tramas.
 fn hueco_de_cifrado(chip: Chip, pareja: u8) -> usize {
-    if chip != Chip::R8852c && matches!(pareja, 6 | 9) { 8 } else { 0 }
+    if !chip.es_be() && chip != Chip::R8852c && matches!(pareja, 6 | 9) { 8 } else { 0 }
 }
 
 /// La cabecera 802.11 de una trama de datos cifrada hacia el punto, con el hueco
@@ -270,11 +270,14 @@ pub fn mandar(
     fw.mandar(CLASE, 0x8, true, &palabras(&[activas])).con("fijar las causas que despiertan")?;
     if chip == Chip::R8852c {
         seguridad_8852c(fw, que, claves_puestas)?;
+    } else if chip.es_be() {
+        seguridad_8922a(fw, que, claves_puestas)?;
     }
     let mut global = palabras(&[1 | macid << 8 | u32::from(c.pareja) << 16 | u32::from(c.grupo) << 24]);
     global.extend_from_slice(&c.cuentas);
     fw.mandar(CLASE, 0x2, true, &global).con("activar la vela")?;
-    fw.r.esperar8("esperar a que el firmware quede velando", 50_000, 0x9c50, 1 << 1, 1 << 1)
+    let estado = if chip.es_be() { 0x9cb8 } else { 0x9c50 };
+    fw.r.esperar8("esperar a que el firmware quede velando", 50_000, estado, 1 << 1, 1 << 1)
 }
 
 /// El 8852C lleva además las claves en la tabla de datos del MACID.
@@ -313,13 +316,58 @@ fn seguridad_8852c(fw: &mut Firmware<'_>, que: &Despertar, puestas: &[Option<(u8
     fw.mandar(0x5, 0x9, false, &carga).con("dar las claves a la tabla de datos")
 }
 
+/// La misma tabla en el 8922A: dieciséis palabras y sus dieciséis máscaras.
+fn seguridad_8922a(fw: &mut Firmware<'_>, que: &Despertar, puestas: &[Option<(u8, u8)>; 7]) -> Result<(), Fallo> {
+    let (mut w, mut m) = ([0u32; 16], [0u32; 16]);
+    let mut validas = 0u32;
+    let mut entradas = [0u32; 7];
+    for (i, (p, e)) in puestas.iter().zip(entradas.iter_mut()).enumerate() {
+        let Some((entrada, indice)) = *p else { continue };
+        validas |= 1 << i;
+        w[4] |= u32::from(indice & 3) << (18 + 2 * i);
+        *e = u32::from(entrada);
+    }
+    let [e0, e1, e2, e3, e4, e5, e6] = entradas;
+    // Sin varios enlaces: solo se dice que no es de un MLD.
+    m[2] = 1 << 31;
+    m[4] = 0xfffc_0000;
+    w[5] = validas << 8 | e0 << 24;
+    m[5] = 0xffff_ff00;
+    w[6] = e1 | e2 << 8 | e3 << 16 | e4 << 24;
+    m[6] = u32::MAX;
+    w[7] = e5 | e6 << 8;
+    m[7] = 0xffff;
+    if let Some(p) = &que.pareja {
+        let v = vector(p.enviado.wrapping_add(1), p.indice);
+        w[0] = u32::from(u16::from_le_bytes([v[0], v[1]])) << 16;
+        m[0] = 0xffff_0000;
+        w[1] = u32::from_le_bytes([v[4], v[5], v[6], v[7]]);
+        m[1] = u32::MAX;
+        w[4] |= u32::from(p.indice & 3) << 9;
+        m[4] |= 0x3 << 9;
+    }
+    let mut carga = palabras(&[1 << 7]);
+    carga.extend_from_slice(&palabras(&w));
+    carga.extend_from_slice(&palabras(&m));
+    fw.mandar(0x5, 0xc, false, &carga).con("dar las claves a la tabla de datos")
+}
+
 /// Antes de cambiar de firmware: nada de lo que llegue va al equipo.
-pub fn cerrar_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
-    for d in [0xce28, 0xce24, 0xce2c] {
+pub fn cerrar_recepcion(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    for d in filtros(chip) {
         r.e32(d, 0);
     }
-    r.quitar32(0xce40, 1);
+    r.quitar32(informes_de_recepcion(chip), 1);
     r.comprobar("cerrar la recepción antes de dormir")
+}
+
+/// Los registros que dicen a quién van la gestión, el control y los datos.
+fn filtros(chip: Chip) -> [u32; 3] {
+    if chip.es_be() { [0x1_1428, 0x1_1424, 0x1_142c] } else { [0xce28, 0xce24, 0xce2c] }
+}
+
+fn informes_de_recepcion(chip: Chip) -> u32 {
+    if chip.es_be() { 0x1_1440 } else { 0xce40 }
 }
 
 /// El firmware de vela descifra también la gestión protegida.
@@ -357,9 +405,14 @@ pub fn guarda_recepcion(chip: Chip, version: u32) -> bool {
 /// Deja el MAC recibiendo solo para el firmware. La orden al procesador sobre la
 /// recepción va aparte, por registros.
 pub fn preparar_mac(r: &mut Regs<Bus>, chip: Chip, guarda: bool) -> Result<(), Fallo> {
-    r.quitar32(0xce20, 1);
-    r.quitar32(0xce40, 1);
-    for d in [0x9c04, 0x9c08, 0x9c14, 0x9c18] {
+    r.quitar32(if chip.es_be() { 0x1_1420 } else { 0xce20 }, 1);
+    r.quitar32(informes_de_recepcion(chip), 1);
+    let reenvios: &[u32] = if chip.es_be() {
+        &[0x9c10, 0x9c14, 0x9c18, 0x9c1c, 0x9c20, 0x9c24, 0x9c30]
+    } else {
+        &[0x9c04, 0x9c08, 0x9c14, 0x9c18]
+    };
+    for &d in reenvios {
         r.e32(d, 0);
     }
     if guarda {
@@ -374,15 +427,19 @@ pub fn preparar_mac(r: &mut Regs<Bus>, chip: Chip, guarda: bool) -> Result<(), F
 
 /// Antes de `preparar_mac`: cuotas y parada de la entrega al equipo.
 pub fn parar_entrega(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
-    cuotas(r, chip)?;
-    r.poner32(0x8920, 1);
+    if chip.es_be() {
+        r.poner32(0x8914, 1 << 16);
+    } else {
+        cuotas(r, chip)?;
+        r.poner32(0x8920, 1);
+    }
     r.comprobar("parar la entrega al equipo")
 }
 
 /// El firmware despierta el MAC al volver a recibir todo.
-pub fn abrir_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
-    for d in [0xce28, 0xce24, 0xce2c] {
-        r.e32(d, 0x5555_5555);
+pub fn abrir_recepcion(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    for d in filtros(chip) {
+        r.e32(d, if chip.es_be() { 0xffff } else { 0x5555_5555 });
     }
     r.comprobar("abrir la recepción en vela")
 }
@@ -397,7 +454,25 @@ pub fn conservar(r: &mut Regs<Bus>, chip: Chip, si: bool) -> Result<(), Fallo> {
         r.quitar32(0x001c, 1 << 6);
     }
     r.quitar32(0x001c, 1 << 5);
-    if chip != Chip::R8852c {
+    if chip.es_be() {
+        // Reloj congelado mientras dure el reinicio de PCIe, y el plazo de los
+        // errores del enlace alargado.
+        if si {
+            r.poner32(0x3004, 1 << 26);
+        } else {
+            r.quitar32(0x3004, 1 << 26);
+        }
+        let v = r.l32(0x34a8);
+        if v & (1 << 31) != 0 {
+            if si {
+                r.e32(0x34a8, v & !(0x7 << 17) | 0x7 << 17);
+                r.quitar32(0x34b0, 1 << 2);
+            } else {
+                r.poner32(0x34b0, 1 << 2 | 1 << 5);
+                r.e32(0x34a8, v & !(0x7 << 17) | 0x2 << 17);
+            }
+        }
+    } else if chip != Chip::R8852c {
         if si {
             r.quitar32(0x0070, 1 << 15);
             r.poner32(0x1000, 1 << 21 | 1 << 19);
@@ -416,6 +491,8 @@ pub fn conservar(r: &mut Regs<Bus>, chip: Chip, si: bool) -> Result<(), Fallo> {
 /// Por qué despertó, leído antes de volver a arrancar el chip.
 pub fn causa(r: &mut Regs<Bus>, chip: Chip, version: u32) -> Result<&'static str, Fallo> {
     let registro = match chip {
+        Chip::R8922a if version >= 0x0023_1600 => 0x0504,
+        Chip::R8922a => 0x715f,
         Chip::R8852c if version >= 0x001b_5000 => 0x0504,
         Chip::R8852c => 0x715f,
         _ => 0x815f,
