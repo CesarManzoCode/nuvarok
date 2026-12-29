@@ -33,7 +33,7 @@ No tiene zonas protegidas.
 ## Pruebas
 Ninguna automática. El 8188EUS `0bda:8179` funciona bien en la máquina real (dicho por César el
 2026-12-29, con lo de E-444); antes veía las redes sin conectarse. En tres pruebas
-posteriores de ese día no completó la conexión, por una marca del descriptor ya corregida y probada en una máquina virtual con la antena (E-449). Los demás chips están sin
+posteriores de ese día no completó la conexión, por una marca del descriptor ya corregida; con el arreglo, ese mismo día pasó en la máquina real (E-449, dicho por César). Los demás chips están sin
 probar. Datos según
 [I-095](../investigacion/externa/I-095.md).
 

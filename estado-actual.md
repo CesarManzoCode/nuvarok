@@ -253,14 +253,15 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
   por orden suya (2026-12-29), sin probar.
 - Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
   de aplicaciones y la opción `escritorio.mostrar_terminal` están escritos. La imagen compila con ellos y con los arreglos de E-445 a E-448;
-  nada de eso está probado en la máquina real.
+  de eso, solo las secciones están probadas en la máquina real.
 - En tres pruebas posteriores del mismo día el WiFi Realtek no completó la conexión ([E-449](docs/errores/E-449.md)). Causa encontrada y
-  corregida; probado en una máquina virtual con la antena real hasta el saludo de claves, falta en la máquina de César.
+  corregida; en la prueba siguiente, en su máquina, el WiFi pasó (dicho por César el 2026-12-29).
 - Una búsqueda de WiFi no vio la red en esa máquina virtual y la siguiente sí; sin causa conocida.
 - En QEMU, con procesador AMD y chipset Q35, el núcleo pierde la configuración PCI: `temperatura.rs#leer_smn` escribe los registros
   0x60 y 0x64 de 00:00.0 sin mirar que el puente sea de AMD. Sin corregir; se evita con `-cpu host,vendor=GenuineIntel`.
 - En QEMU el teclado USB no llega a la consola y el PS/2 sí; sin causa conocida.
-- Las secciones de la ventana de aplicaciones son ahora pestañas ([D-062](docs/decisiones/D-062.md)); compila, sin probar.
+- Las secciones de la ventana de aplicaciones son ahora pestañas ([D-062](docs/decisiones/D-062.md)); probadas en la máquina real y aprobadas por
+  César el 2026-12-29.
 - `nuvarok actualizar` no mostró respuesta en la tercera de esas pruebas; sin causa conocida.
 
 ## Hecho
