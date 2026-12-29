@@ -4,6 +4,7 @@
 use alloc::boxed::Box;
 use alloc::format;
 
+use controlador::buses::usb::Velocidad;
 use controlador::familias::wifi::ControladorWifi;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::modulo::AparatoModulo;
@@ -49,6 +50,31 @@ fn imagen_de(archivo: &Archivo, chip: Chip, corte: u8) -> Result<Imagen, Fallo> 
     archivo.elegir(corte, matches!(chip, Chip::R8852b | Chip::R8852bt | Chip::R8851b))
 }
 
+/// Un adaptador USB 3 puede presentarse como USB 2: se le pide cambiar y vuelve a
+/// aparecer. Se anota en el chip que ya se intentó, para no repetirlo en un
+/// puerto que solo es USB 2. `true` si se pidió.
+fn pasar_a_usb3(r: &mut Regs<Bus>, chip: Chip) -> bool {
+    // No se conoce ningún aparato USB 3 con el 8851B.
+    if r.via() != Via::Usb || chip == Chip::R8851b || r.bus.velocidad().is_none_or(|v| v >= Velocidad::Super) {
+        return false;
+    }
+    const INTENTADO: u32 = 0xf << 8;
+    let v = r.l32(0x00c4);
+    if v == u32::MAX || v & 0xff00 == INTENTADO {
+        return false;
+    }
+    let v = v & !0xff00 | INTENTADO;
+    let nuevo = if chip.es_be() {
+        (v | 1 << 31 | 1 << 28 | 1 << 17 | 1 << 16) & !(0x1f << 21 | 1 << 29 | 1 << 30)
+    } else {
+        (v & !(0xf << 20 | 0x3 << 18)) | 0x2 << 18 | 1 << 17 | 1 << 16
+    };
+    // El aparato puede irse antes de contestar: no se comprueba.
+    r.e32(0x00c4, nuevo);
+    let _ = r.comprobar("pedir el paso a USB 3");
+    true
+}
+
 /// Lee la memoria de fábrica con el MAC encendido y lo deja apagado. Contesta
 /// además el corte del silicio, que en los 802.11be manda el de la memoria.
 fn leer_fabrica(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, u8), Fallo> {
@@ -85,6 +111,12 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     }
     let via = bus.via().texto();
     let mut regs = Regs::nuevo(Box::new(bus));
+    if pasar_a_usb3(&mut regs, chip) {
+        return Err(Fallo::nuevo(
+            Causa::Ausente,
+            "el adaptador USB 3 se presentó como USB 2: se le pidió volver a conectarse como USB 3",
+        ));
+    }
     let corte = leer_corte(&mut regs, chip)?;
     let (fabrica, corte) = leer_fabrica(&mut regs, par, corte)?;
     // En el 8922D la variante analógica decide la imagen y las tablas.
