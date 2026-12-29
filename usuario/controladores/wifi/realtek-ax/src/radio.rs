@@ -468,13 +468,13 @@ impl Radio {
         self.regs.bus.vaciar(&mut self.por_contar).con("vaciar las colas antes de dormir")?;
         vela::cerrar_recepcion(&mut self.regs, chip)?;
         self.regs.bus.callar();
-        if chip.es_be() {
+        let cargado = if chip.es_be() {
             let banda_base = self.archivo.banda_base_mcu(corte)?;
             be::descarga::cambiar(&mut self.regs, self.par, corte, &imagen, &banda_base)
         } else {
             descarga::cambiar(&mut self.regs, self.par, &imagen)
-        }
-        .con("cargar el firmware de vela")?;
+        };
+        cargado.con("cargar el firmware de vela")?;
         let medio = self.medio();
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
