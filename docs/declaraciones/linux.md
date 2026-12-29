@@ -58,7 +58,8 @@ las que esperaban. Sin `/usr/bin/dbus-daemon` no hay buses. A los programas de r
 - Lo que falta: el bus de la máquina no arranca servicios (contesta que no existen), porque los suyos piden root o systemd; y
   `dbus-broker` no se usa, porque necesita systemd.
 
-**Lo que falta en la carpeta personal:** nace sin lo de `/etc/skel` de la distribución, como `.bashrc` ([E-446](../errores/E-446.md)).
+**Archivos iniciales** (`esqueleto.rs`, [E-446](../errores/E-446.md); 2026-12-29, escrito, sin compilar ni probar): lo de `/etc/skel`
+se copia a la carpeta personal una vez por distribución, sin pisar nada; la marca queda en `~/.local/state/nuvarok/esqueleto/`.
 
 ## Se toca libremente
 Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicaciones.

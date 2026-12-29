@@ -1,13 +1,13 @@
-//! `/sys`: procesadores, nodo de memoria, los aparatos (`aparatos`) y las
-//! carpetas que los programas esperan aunque estén vacías.
+//! `/sys`: procesadores, nodo de memoria, los aparatos de la personalidad
+//! (`aparatos`), los de la máquina (`vivos`) y las carpetas que los programas
+//! esperan aunque estén vacías.
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use super::aparatos;
+use super::{aparatos, vivos};
 use super::maquina::{self, Cache};
 use super::motor::{Arbol, NodoV, magia};
 
@@ -175,8 +175,8 @@ pub fn raiz() -> NodoV {
     let mut a = Arbol::default();
     procesadores(&mut a);
     for vacia in [
-        "block", "bus", "dev/block", "dev/char", "firmware", "module", "class/power_supply", "class/thermal",
-        "class/block", "class/drm", "class/input", "class/sound", "class/tty", "class/hwmon",
+        "bus", "dev/char", "devices/virtual", "firmware", "module", "class/power_supply", "class/thermal", "class/input",
+        "class/sound", "class/tty",
     ] {
         a.rama(vacia);
     }
@@ -191,6 +191,5 @@ pub fn raiz() -> NodoV {
     let grupos = a.rama("fs/cgroup");
     grupos.fijar_volumen(magia::CGROUP2);
     cgroup(grupos);
-    let entradas: BTreeMap<Vec<u8>, NodoV> = a.entradas();
-    NodoV::carpeta(entradas, 0o555).en_volumen(magia::SYS)
+    vivos::mezclar(a).en_volumen(magia::SYS)
 }

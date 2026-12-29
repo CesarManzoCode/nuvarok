@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entorno
 depende_de: [comun, biblioteca]
 decisiones: [D-029, D-035]
-errores: [E-288, E-430]
+errores: [E-288, E-430, E-445, E-448]
 zonas_protegidas: []
 ---
 
@@ -34,7 +34,10 @@ el servicio y quien lo usa los toman de este crate.
   de los que hay (`orden::PANTALLAS`); 2026-12-26, escrito, sin compilar ni probar.
 - `bloqueo`: lo que `sistema` dice al escritorio (sesión bloqueada o abierta, y
   las acciones de las teclas que él no ve).
-- `terminal`: el canal entre una terminal y su programa (texto con secuencias de
+- `aparatos`: los discos, USB, pantallas, sensores y datos del equipo como datos, sin conexiones: lo que contesta
+  `orden::APARATOS` ([E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni probar).
+- `terminal` (las teclas que solo modifican a otras, `Tecla::es_modificador`, no se mandan al programa,
+  [E-445](../errores/E-445.md)): el canal entre una terminal y su programa (texto con secuencias de
   xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas
   hacia el programa, los últimos solo si los pidió).
 - `integracion`: los mensajes entre el servicio de integración con el anfitrión, `sistema` y

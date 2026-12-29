@@ -117,6 +117,22 @@ pub fn nodo_de(q: &Hilo, nombre: &str) -> Res<NodoEspacio> {
     Ok(NodoEspacio { cual, mundo: q.proceso.mundo.clone() })
 }
 
+/// El inicial de `nombre`: el de la distribución.
+pub fn inicial(mundo: &Arc<Mundo>, nombre: &str) -> Res<NodoEspacio> {
+    let cual = match nombre {
+        "cgroup" => Cual::Grupos(None),
+        "ipc" => Cual::Comunicacion(None),
+        "mnt" => Cual::Montajes(mundo.montajes.clone()),
+        "net" => Cual::Red(None),
+        "pid" | "pid_for_children" => Cual::Procesos(None),
+        "time" | "time_for_children" => Cual::Tiempo(None),
+        "user" => Cual::Usuario(None),
+        "uts" => Cual::Nombres(None),
+        _ => return Err(Errno::ENOENT),
+    };
+    Ok(NodoEspacio { cual, mundo: mundo.clone() })
+}
+
 impl NodoEspacio {
     /// `mnt:[4026531841]`.
     pub fn texto(&self) -> String {

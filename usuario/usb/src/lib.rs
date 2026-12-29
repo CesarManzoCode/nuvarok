@@ -18,6 +18,7 @@
 //! | `ALMACENES`, `ALMACEN_LEER`, `ALMACEN_ESCRIBIR`, `ALMACEN_VACIAR` | ver el módulo `almacen` | ver el módulo `almacen` |
 //! | `DETALLE` | — | texto: estado, contadores y mensajes de cada manejador que los cuente (hoy `rndis`) |
 //! | `LUCES` | `desde` = aparato (0, todos) y `mascara` = LED | — |
+//! | `DESCRIPTORES` | `desde` = aparato | `total` bytes de descriptores, `cantidad` = configuración puesta, y su número de serie |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
@@ -104,6 +105,10 @@ pub mod operacion {
     /// del aparato (0, todos) y `mascara` los LED (bit 0 Bloq Num, 1 Bloq
     /// Mayús, 2 Bloq Despl, 3 Composición, 4 Kana).
     pub const LUCES: u32 = 11;
+    /// Los descriptores del aparato `Peticion::desde` como él los dio: tras la
+    /// `Respuesta`, `total` bytes (el del aparato y los de sus configuraciones) y
+    /// su número de serie en texto; `cantidad` es la configuración puesta.
+    pub const DESCRIPTORES: u32 = 12;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).
@@ -335,6 +340,16 @@ impl EntradaUsb {
     pub fn es_controlador(&self) -> bool {
         self.tipo == tipo_entrada::CONTROLADOR
     }
+}
+
+/// Lo que contesta `DESCRIPTORES`.
+#[derive(Clone, Debug, Default)]
+pub struct Descriptores {
+    /// El del aparato (18 bytes) y los de cada configuración, seguidos.
+    pub bytes: Vec<u8>,
+    /// Valor de la configuración puesta; 0 si ninguna.
+    pub configuracion: u8,
+    pub serie: String,
 }
 
 /// Un aviso a los suscriptores: un mensaje por aviso.
@@ -619,6 +634,19 @@ impl Cliente {
     pub fn luces(&self, aparato: u32, luces: u32) -> Result<(), Error> {
         let peticion = Peticion { operacion: operacion::LUCES, desde: aparato, mascara: luces, ..Peticion::default() };
         self.llamar(&peticion, None).map(drop)
+    }
+
+    /// Los descriptores de un aparato (`EntradaUsb::id`).
+    pub fn descriptores(&self, aparato: u32) -> Result<Descriptores, Error> {
+        let peticion = Peticion { operacion: operacion::DESCRIPTORES, desde: aparato, ..Peticion::default() };
+        let (respuesta, mensaje) = self.llamar_texto(&peticion)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        let (bytes, serie) = cuerpo.split_at_checked(respuesta.total as usize).ok_or(Error::FormatoInvalido)?;
+        Ok(Descriptores {
+            bytes: bytes.to_vec(),
+            configuracion: respuesta.cantidad as u8,
+            serie: String::from_utf8_lossy(serie).into_owned(),
+        })
     }
 
     /// Lo que los manejadores de clase cuentan de sus aparatos (`DETALLE`), en líneas.

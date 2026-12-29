@@ -31,8 +31,9 @@ muestra entero y el programa sigue.
   persona lo permitió (`dedo.rs`).
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
-  ratón, Ctrl+Mayús+C y V. En la máquina real Ctrl+Mayús+C no copia
-  ([E-445](../errores/E-445.md), sin arreglar). Si el programa pide el ratón, es suyo. El título que
+  ratón, Ctrl+Mayús+C y V. Lo elegido va por número de renglón y se suelta solo si su texto cambia
+  ([E-445](../errores/E-445.md); 2026-12-29, escrito, sin compilar ni probar). Si el programa pide el ratón, es
+  suyo, salvo con Mayús. El título que
   ponga es el de la ventana. Junta el texto y dibuja a lo más una vez cada 16 ms;
   pasar el ratón por encima no la redibuja ([E-280](../errores/E-280.md)).
   Se cierra al terminar el intérprete.

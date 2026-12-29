@@ -16,7 +16,7 @@ use comun::archivos::TipoNodo;
 
 use super::maquina::{self, TIC};
 use super::motor::{Arbol, Carpeta, NodoV, cap, duenos, magia};
-use super::{APARATOS, asound, sysctl};
+use super::{APARATOS, asound, sysctl, uno, vivos};
 use crate::archivo::{Abierto, Archivo, CambioEstado, Estado, Nodo, modo, o};
 use crate::archivos::rutas::{self, Lugar, Opciones};
 use crate::errno::{Errno, Res};
@@ -25,7 +25,8 @@ use crate::memoria::EspacioLinux;
 use crate::proceso::{Proceso, Situacion, TABLA};
 use crate::procesos::entrar;
 use crate::procesos::espacios::{self, Mapa};
-use crate::sistema::limite;
+use crate::procesos::uno::UNO;
+use crate::sistema::{Limites, limite};
 use crate::terminal::Terminal;
 use crate::terminal::linea::ArchivoTerminal;
 use crate::usuario::{Destino, Origen};
@@ -332,6 +333,11 @@ fn comm(q: Quien, p: &Arc<Proceso>) -> Res<String> {
 }
 
 fn limits(_q: Quien, p: &Arc<Proceso>) -> Res<String> {
+    let limites = *p.limites.tomar();
+    Ok(texto_limites(&limites))
+}
+
+pub(super) fn texto_limites(limites: &Limites) -> String {
     const NOMBRES: [(&str, &str); limite::CUANTOS] = [
         ("Max cpu time", "seconds"),
         ("Max file size", "bytes"),
@@ -350,14 +356,13 @@ fn limits(_q: Quien, p: &Arc<Proceso>) -> Res<String> {
         ("Max realtime priority", ""),
         ("Max realtime timeout", "us"),
     ];
-    let limites = p.limites.tomar().0;
     let numero = |v: u64| if v == limite::INFINITO { String::from("unlimited") } else { format!("{v}") };
     let mut s = String::new();
     let _ = writeln!(s, "{:<26}{:<21}{:<21}{:<10}", "Limit", "Soft Limit", "Hard Limit", "Units");
-    for ((nombre, unidad), (blando, duro)) in NOMBRES.iter().zip(limites) {
+    for ((nombre, unidad), (blando, duro)) in NOMBRES.iter().zip(limites.0) {
         let _ = writeln!(s, "{nombre:<26}{:<21}{:<21}{unidad:<10}", numero(blando), numero(duro));
     }
-    Ok(s)
+    s
 }
 
 fn maps(q: Quien, p: &Arc<Proceso>) -> Res<String> {
@@ -518,7 +523,7 @@ fn mapa_de_ids(q: Quien, cual: Mapa) -> NodoV {
 }
 
 /// Sin módulo de seguridad de Linux no hay atributo que leer ni fijar.
-fn atributo() -> NodoV {
+pub(super) fn atributo() -> NodoV {
     NodoV::escribible(0o666, |_| Err(Errno::EINVAL), |_, _| Err(Errno::EINVAL))
 }
 
@@ -768,7 +773,7 @@ fn desfases(q: Quien) -> NodoV {
 // --- Las carpetas ------------------------------------------------------------
 
 /// `net/`: lo que `red` sepa dar.
-struct Red;
+pub(super) struct Red;
 
 const REDES: [&str; 16] = [
     "arp", "dev", "dev_mcast", "if_inet6", "ipv6_route", "netlink", "packet", "protocols", "route", "snmp",
@@ -922,6 +927,9 @@ struct Raiz {
 impl Carpeta for Raiz {
     fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
         let mut v = self.fijas.listar(h)?;
+        if self.vista == 0 {
+            v.push((format!("{UNO}").into_bytes(), TipoNodo::Directorio));
+        }
         let numeros = TABLA.todos().into_iter().map(|p| visto_en(self.vista, p.pid)).filter(|n| *n != 0);
         v.extend(numeros.map(|n| (format!("{n}").into_bytes(), TipoNodo::Directorio)));
         Ok(v)
@@ -932,6 +940,9 @@ impl Carpeta for Raiz {
             return self.fijas.buscar(h, nombre);
         };
         let n = global_en(self.vista, n)?;
+        if n == UNO {
+            return Ok(uno::carpeta());
+        }
         // Como Linux, también vale el número de un hilo aunque no se liste.
         let pid = match TABLA.proceso(n) {
             Some(p) => p.pid,
@@ -941,7 +952,7 @@ impl Carpeta for Raiz {
     }
 
     fn carpetas(&self) -> usize {
-        self.fijas.carpetas() + TABLA.todos().len()
+        self.fijas.carpetas() + TABLA.todos().len() + usize::from(self.vista == 0)
     }
 }
 
@@ -963,6 +974,9 @@ fn aparatos_por_mayor() -> Res<Vec<u8>> {
                 116 => "alsa",
                 _ => nombre,
             });
+        }
+        if tipo == modo::BLOQUES {
+            mayores.extend(vivos::mayores_de_bloques());
         }
         for (mayor, nombre) in mayores {
             let _ = writeln!(s, "{mayor:>3} {nombre}");
@@ -1001,6 +1015,8 @@ pub fn raiz(vista: u64) -> NodoV {
     de_maquina(&mut a, "interrupts", maquina::interrupts);
     de_maquina(&mut a, "devices", aparatos_por_mayor);
     de_maquina(&mut a, "filesystems", sistemas_de_archivos);
+    de_maquina(&mut a, "partitions", vivos::proc_partitions);
+    de_maquina(&mut a, "diskstats", vivos::proc_diskstats);
     let version = format!("Linux version {} (nuvarok) #1 SMP PREEMPT_DYNAMIC\n", crate::sistema::VERSION);
     a.poner("version", NodoV::fijo(0o444, version));
     for (nombre, contenido) in [
@@ -1008,8 +1024,6 @@ pub fn raiz(vista: u64) -> NodoV {
         ("modules", ""),
         ("locks", ""),
         ("consoles", ""),
-        ("diskstats", ""),
-        ("partitions", "major minor  #blocks  name\n\n"),
         ("swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"),
         ("cgroups", "#subsys_name\thierarchy\tnum_cgroups\tenabled\n"),
     ] {

@@ -15,6 +15,7 @@ use crate::errno::{Errno, Res};
 use crate::espera::{ev, esperar};
 use crate::hilo::Hilo;
 use crate::proceso::{Proceso, TABLA};
+use crate::procesos::uno;
 use crate::usuario;
 
 pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
@@ -29,6 +30,9 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         128 => sigtimedwait(h, a[0], a[1], a[2], a[3]),
         129 => {
             let (pid, s) = (a[0] as i32, a[1] as i32);
+            if uno::es(h, pid) {
+                return encolar_al_uno(h, s, a[2]);
+            }
             let p = proceso_de_numero(h, pid)?;
             encolar_del_programa(h, &p, None, s, a[2])
         }
@@ -46,6 +50,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             }
         }
         234 => tgkill(h, Some(a[0] as i32), a[1] as i32, a[2] as i32),
+        297 if uno::es(h, a[0] as i32) && uno::es(h, a[1] as i32) => encolar_al_uno(h, a[2] as i32, a[3]),
         297 => {
             let t = del_grupo_de_hilos(h, a[0] as i32, a[1] as i32)?;
             encolar_del_programa(h, &t.proceso, Some(&t), a[2] as i32, a[3])
@@ -218,6 +223,9 @@ fn proceso_de_numero(h: &Hilo, pid: i32) -> Res<Arc<Proceso>> {
 fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
     comprobar_numero(s)?;
     let i = info_de(h, s, codigo::USUARIO);
+    if uno::es(h, pid) {
+        return uno::senal(h, s);
+    }
     if pid > 0 {
         let p = proceso_de_numero(h, pid)?;
         if !permitido(h, &p, None, s) {
@@ -260,6 +268,9 @@ fn del_grupo_de_hilos(h: &Hilo, tgid: i32, tid: i32) -> Res<Arc<Hilo>> {
 }
 
 fn tgkill(h: &Hilo, tgid: Option<i32>, tid: i32, s: i32) -> Res {
+    if uno::es(h, tid) && tgid.is_none_or(|g| uno::es(h, g)) {
+        return uno::senal(h, s);
+    }
     let t = match tgid {
         Some(g) => del_grupo_de_hilos(h, g, tid)?,
         None if tid <= 0 => return Err(Errno::EINVAL),
@@ -271,6 +282,13 @@ fn tgkill(h: &Hilo, tgid: Option<i32>, tid: i32, s: i32) -> Res {
     }
     a_hilo(&t, info_de(h, s, codigo::HILO))?;
     Ok(0)
+}
+
+/// `encolar_del_programa`, al proceso 1.
+fn encolar_al_uno(h: &Hilo, s: i32, info: u64) -> Res {
+    comprobar_numero(s)?;
+    let i = Info::de_siginfo(&usuario::leer::<[u64; 16]>(info)?);
+    if i.codigo >= 0 || i.codigo == codigo::HILO { Err(Errno::EPERM) } else { uno::senal(h, s) }
 }
 
 /// `rt_sigqueueinfo` y compañía: la señal con el `siginfo` que da el programa.

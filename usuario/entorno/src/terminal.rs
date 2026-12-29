@@ -40,6 +40,13 @@ pub mod tecla {
     pub const ABAJO: u16 = 0x51;
     pub const ARRIBA: u16 = 0x52;
     pub const ENTRAR_NUM: u16 = 0x58;
+    pub const BLOQ_MAYUS: u16 = 0x39;
+    pub const BLOQ_DESPL: u16 = 0x47;
+    pub const BLOQ_NUM: u16 = 0x53;
+    pub const MAYUS_IZQ: u16 = 0xe1;
+    pub const MAYUS_DER: u16 = 0xe5;
+    /// De ctrl izquierdo a la superior derecha.
+    pub const MODIFICADORES: core::ops::RangeInclusive<u16> = 0xe0..=0xe7;
 }
 
 /// Una tecla presionada o repetida, ya traducida con la distribución elegida.
@@ -54,7 +61,7 @@ pub struct Tecla {
     pub mayus: bool,
     /// La tecla con el logotipo.
     pub superior: bool,
-    /// `false` al soltarla (las terminales no reciben estas).
+    /// `false` al soltarla (los programas de una terminal no reciben estas).
     pub presionada: bool,
 }
 
@@ -80,6 +87,12 @@ impl Tecla {
 
     pub fn es_entrar(&self) -> bool {
         matches!(self.codigo, tecla::ENTRAR | tecla::ENTRAR_NUM)
+    }
+
+    /// Sola no escribe ni manda nada: ctrl, mayús, alt, la superior y los
+    /// bloqueos. Las terminales no se las pasan al programa.
+    pub fn es_modificador(&self) -> bool {
+        tecla::MODIFICADORES.contains(&self.codigo) || matches!(self.codigo, tecla::BLOQ_MAYUS | tecla::BLOQ_DESPL | tecla::BLOQ_NUM)
     }
 
     /// `ctrl` y esa letra.

@@ -156,6 +156,8 @@ pub struct Estado {
     /// Las teclas de ACPI y WMI, y lo que se le puede pedir a `plataforma`.
     teclas_de_plataforma: Option<Canal>,
     plataforma: crate::plataforma_teclas::Compartido,
+    /// Se arma con la primera pregunta por los aparatos.
+    aparatos: Option<crate::aparatos::Preguntas>,
     /// Los LED que se pidieron por última vez.
     luces: Option<u32>,
     /// La sesión bloqueada, si la hay.
@@ -240,6 +242,7 @@ impl Estado {
             teclado: Teclado::nueva("latinoamericano"),
             teclas_de_plataforma: None,
             plataforma: Default::default(),
+            aparatos: None,
             luces: None,
             especiales: None,
             encimado: false,
@@ -1787,7 +1790,9 @@ impl Estado {
         }
         let hecho = match &mut self.modo {
             Modo::Terminal => {
-                if let Some(x) = &mut self.terminal {
+                if let Some(x) = &mut self.terminal
+                    && !t.es_modificador()
+                {
                     x.enviar(Entrada::Tecla(t));
                 }
                 return;
@@ -1996,6 +2001,13 @@ impl Atender for Estado {
             orden::PANTALLAS => {
                 let video = self.base.video.as_ref().ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay servicio de video"))?;
                 crate::monitores::equipo(video)?.escribir(&mut e);
+            }
+            orden::APARATOS => {
+                let que = cuerpo.u32()?;
+                let preguntas =
+                    self.aparatos.get_or_insert_with(|| crate::aparatos::Preguntas::nuevas(&self.base, self.plataforma.clone()));
+                let canal = preguntas.preguntar(que).map_err(fallo)?;
+                return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![canal.en_manija()] });
             }
             orden::ENERGIA => {
                 let que = cuerpo.u32()?;

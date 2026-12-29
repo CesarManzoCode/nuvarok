@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, controlador, catalogo, red, programas, llamadas, usb-almacen]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059, D-061]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288, E-433]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288, E-433, E-448]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -542,6 +542,7 @@ conexión o desconexión).
 | `CONECTAR` (3) | una manija de canal | vacía; ese canal queda como otra conexión |
 | `REGISTRO` (4) | `desde` = número de línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto (una por renglón); `restantes` = las que faltan |
 | `ENERGIA` (5) | — | 40 bytes tras la `Respuesta`: `biblioteca::energia::InformeEnergia` (suscrito, `SUSPENDIENDO` y `REANUDADO` recibidos, veces que volvió a tomar un controlador, veces que no pudo) |
+| `DESCRIPTORES` (12) | `desde` = aparato | `total` bytes de descriptores como los dio el aparato, `cantidad` = configuración puesta, y su número de serie ([E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni probar) |
 | `DETALLE` (10) | — | lo que cada manejador cuenta de sí (`Manejador::detalle`): por aparato una línea `usbN ranura R vvvv:pppp` y las suyas, como texto de una línea por renglón, hasta 32 KiB |
 
 `EntradaUsb` (160 bytes): id, padre, controlador, tipo (controlador,

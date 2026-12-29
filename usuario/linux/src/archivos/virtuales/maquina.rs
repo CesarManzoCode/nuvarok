@@ -55,6 +55,23 @@ pub fn o_cero(ruta: &str) -> u64 {
     natural(ruta).unwrap_or(0)
 }
 
+/// El valor de un nodo de las estadísticas, del tipo que sea.
+pub fn valor(ruta: &str) -> Option<nv::estadisticas::Valor> {
+    ESTADISTICAS.obtener()?.estadisticas_leer(ruta).ok()
+}
+
+/// Los nombres de lo que cuelga de un nodo.
+pub fn hijos(ruta: &str) -> Vec<String> {
+    let lista = recurso().ok().and_then(|r| r.estadisticas_listar(ruta).ok());
+    lista.unwrap_or_default().into_iter().map(|h| h.nombre).collect()
+}
+
+/// Si el procesador es de AMD (o de Hygon, que mide igual).
+pub fn es_amd() -> bool {
+    // «Auth» y «Hygo», el principio de su marca en CPUID.
+    matches!(cpuid(0, 0).ebx, 0x6874_7541 | 0x6f67_7948)
+}
+
 /// Temperatura en milésimas de grado, si el núcleo ya leyó alguna.
 pub fn temperatura() -> Option<i64> {
     ESTADISTICAS.obtener()?.estadisticas_leer("energia/temperatura_mc").ok()?.como_entero()

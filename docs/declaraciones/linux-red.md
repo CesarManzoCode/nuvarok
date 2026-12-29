@@ -35,7 +35,7 @@ y `resolv.conf`. Los errores son los que da Linux.
   la distribución por aquí da `EPERM`. `KOBJECT_UEVENT` no avisa nada. Las demás familias,
   `EPROTONOSUPPORT`.
 - **Espacio de red aparte** (`CLONE_NEWNET`, `aislado.rs`;
-  [E-442](../errores/E-442.md); 2026-12-28, escrito, sin construir ni probar):
+  [E-442](../errores/E-442.md); lo que usa `bwrap`, probado en la máquina real con Brave, 2026-12-29; TCP y UDP dentro, sin probar):
   solo `lo`, que empieza apagada y sin direcciones. Encenderla le pone
   127.0.0.1/8 (si no tiene otra IPv4) y ::1. Con `CAP_NET_ADMIN` sobre su dueño
   se cambia por netlink (`RTM_NEWLINK`, `RTM_SETLINK`, `RTM_NEWADDR`,

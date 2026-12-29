@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/estadisticas/, nucleo/src/llamadas/estadisticas.rs, comun/src/estadisticas.rs, usuario/biblioteca/src/estadisticas.rs, usuario/inicio/src/pruebas/estadisticas.rs
 depende_de: [comun, nucleo, sinc, cpu, reloj, memoria, tareas, objetos, aparatos, energia, medicion, registro, llamadas, biblioteca, inicio]
 decisiones: [D-029, D-031, D-035, D-045]
-errores: [E-031]
+errores: [E-031, E-448]
 zonas_protegidas:
   - ruta: nucleo/src/estadisticas/mod.rs#resolver
     huella: ""
@@ -71,7 +71,9 @@ listar, a partir de lo que existe en ese momento.
 - `grupos/<id>/`: `padre`, `terminado`, `procesos`, `hilos`, `manijas`, `memoria`, `memoria_maxima`, `memoria_guardada` (bytes en un respaldo),
   `limite_memoria_blando`, `limite_memoria_duro` (sin límite = `i64::MAX`), `tiempo_cpu_ns`, `limitaciones_cpu`.
 - `aparatos` (valor: cantidad) `/<segmento:bus:dispositivo.función>/`: `fabricante`, `aparato`, `clase`, `subclase`,
-  `interfaz`, `revision`, `grupo`, `es_puente`, `del_sistema`, `vectores_msi`, `vectores_msix`, `entregado`, `retirado`,
+  `interfaz`, `revision`, `subsistema_fabricante`, `subsistema`, `padre` (ruta del puente), `buses` (secundario y subordinado),
+  `linea` (del IOAPIC), `bars` (cuatro números por BAR: tipo, dirección, bytes, precargable), `cabecera` (sus 64 bytes en 16
+  palabras, leídos al momento; de `subsistema_fabricante` a aquí, [E-448](../errores/E-448.md), 2026-12-29, sin compilar ni probar), `grupo`, `es_puente`, `del_sistema`, `vectores_msi`, `vectores_msix`, `entregado`, `retirado`,
   `interrupciones`, `fallos_dma`.
 - `interrupciones/`: `atendidas`, `vectores_usuario`, `ranuras_ocupadas` (lista por CPU), `sci`.
 - `energia/`: `control_frecuencia`, `frecuencia_{minima,nominal,maxima}_mhz`, `politica/{modo,valor,preferencia}`,

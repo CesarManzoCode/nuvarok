@@ -329,6 +329,17 @@ impl Controlador {
     }
 }
 
+    /// Los descriptores de un aparato suyo, la configuración puesta y su número de
+    /// serie.
+    pub fn descriptores_de(&self, aparato: u32) -> Option<(Vec<u8>, u8, String)> {
+        let d = self.ranuras.iter().flatten().find(|d| self.id_de(d.ranura) == aparato)?;
+        let mut bytes = d.crudo.clone();
+        for c in &d.configuraciones {
+            bytes.extend_from_slice(&c.crudo);
+        }
+        Some((bytes, d.config.as_ref().map_or(0, |c| c.valor), d.serie.clone().unwrap_or_default()))
+    }
+
 impl Controlador {
     /// Lo que cada manejador sabe de su aparato, con un encabezado por aparato.
     pub fn detalles(&self) -> String {

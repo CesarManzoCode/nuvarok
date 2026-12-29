@@ -637,6 +637,7 @@ impl Servicio {
             operacion::ENERGIA => self.informe_energia(posicion, id),
             operacion::DETALLE => self.detalle(posicion, id),
             operacion::LUCES => self.luces(posicion, id, cabecera.desde, cabecera.mascara),
+            operacion::DESCRIPTORES => self.descriptores(posicion, id, cabecera.desde),
             operacion::ALMACENES => self.almacenes(posicion, id),
             operacion::ALMACEN_LEER | operacion::ALMACEN_ESCRIBIR | operacion::ALMACEN_VACIAR => {
                 self.pedido_almacen(posicion, id, cabecera.operacion, p.datos)
@@ -704,6 +705,21 @@ impl Servicio {
         let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + largo);
         bytes.extend_from_slice(bytes_de(&self.respuesta()));
         bytes.extend_from_slice(&texto.as_bytes()[..largo]);
+        self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+
+    /// `DESCRIPTORES`: los de un aparato, como él los dio.
+    fn descriptores(&self, posicion: usize, id: u32, aparato: u32) -> Result<(), Error> {
+        let (crudos, configuracion, serie) =
+            self.controladores.iter().find_map(|c| c.descriptores_de(aparato)).ok_or(Error::NoEncontrado)?;
+        if crudos.len() + serie.len() > BYTES_REGISTRO {
+            return Err(Error::BuferChico);
+        }
+        let r = Respuesta { total: crudos.len() as u32, cantidad: u32::from(configuracion), ..self.respuesta() };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + crudos.len() + serie.len());
+        bytes.extend_from_slice(bytes_de(&r));
+        bytes.extend_from_slice(&crudos);
+        bytes.extend_from_slice(serie.as_bytes());
         self.conexiones[posicion].canal.responder(id, &bytes)
     }
 

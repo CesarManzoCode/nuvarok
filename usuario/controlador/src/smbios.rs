@@ -6,13 +6,21 @@ use alloc::string::String;
 /// Lo que no diga queda vacío.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Equipo {
+    pub fabricante_bios: String,
     pub version_bios: String,
+    pub fecha_bios: String,
     pub fabricante: String,
     pub producto: String,
     pub version: String,
     pub familia: String,
+    pub referencia: String,
     pub placa_fabricante: String,
     pub placa: String,
+    pub placa_version: String,
+    pub gabinete_fabricante: String,
+    pub gabinete_version: String,
+    /// Su clase, como la numera la norma (3, de escritorio; 10, portátil); 0 si no dice.
+    pub gabinete_clase: u8,
 }
 
 /// La cadena número `n` (desde 1) de las que siguen a una estructura.
@@ -35,16 +43,28 @@ pub fn leer(tabla: &[u8]) -> Equipo {
         let cadenas = &cola[..fin];
         let dato = |en: usize| cadena(cadenas, formada.get(en));
         match tipo {
-            0 => e.version_bios = dato(5),
+            0 => {
+                e.fabricante_bios = dato(4);
+                e.version_bios = dato(5);
+                e.fecha_bios = dato(8);
+            }
             1 => {
                 e.fabricante = dato(4);
                 e.producto = dato(5);
                 e.version = dato(6);
+                e.referencia = dato(25);
                 e.familia = dato(26);
             }
             2 => {
                 e.placa_fabricante = dato(4);
                 e.placa = dato(5);
+                e.placa_version = dato(6);
+            }
+            3 => {
+                e.gabinete_fabricante = dato(4);
+                // El bit alto dice si tiene cerradura.
+                e.gabinete_clase = formada.get(5).map_or(0, |c| c & 0x7f);
+                e.gabinete_version = dato(6);
             }
             _ => {}
         }

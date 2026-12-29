@@ -3,7 +3,7 @@ id: linux-virtuales
 tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
-depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
+depende_de: [biblioteca, estadisticas, sistema, entorno, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
 errores: [E-313, E-314, E-317, E-442, E-447, E-448]
 zonas_protegidas:
@@ -34,24 +34,36 @@ muestran depende del hilo que pregunta.
   se dice una vez.
 - Lo que Nuvarok no mide no se inventa: la carga de `loadavg` es la de ahora en
   los tres plazos; `interrupts` da totales por CPU y por aparato sin repartir;
-  no hay intercambio, aparatos de bloques ni fuentes de energía que listar;
+  no hay intercambio ni fuentes de energía que listar;
   `power/state` va vacío; `read_bytes` y `write_bytes` de `io` son 0.
 - `/proc/<pid>/ns` tiene los ocho espacios, que se abren, se preguntan con sus
   `ioctl` y sirven para `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
   `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
 - Falta: `/proc/<pid>/net` es la red de quien lee, no la de `<pid>`; `cgroup2`
-  solo tiene la raíz; no hay `/proc/1` ([E-447](../errores/E-447.md)).
-- Faltan los aparatos de la máquina ([E-448](../errores/E-448.md)): `/sys/bus/pci/devices` y `/sys/bus/usb/devices` no existen
-  (`lspci` sale vacío), ni `/sys/class/dmi/id`; `/proc/partitions` solo trae el encabezado (`lsblk` no lista discos), y
-  `/sys/class/hwmon` y `/sys/class/drm` están vacías.
+  solo tiene la raíz.
+- `uno.rs`: `/proc/1` ([E-447](../errores/E-447.md); 2026-12-29, escrito, sin compilar ni probar).
+- `vivos.rs`: los aparatos de la máquina ([E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni probar): PCI,
+  USB, discos y particiones, gráficas y monitores, sensores y `dmi`, con sus fichas de `udev`, `/proc/partitions` y
+  `/proc/diskstats`. PCI y la temperatura del procesador salen de las estadísticas del núcleo; lo demás, de
+  `sistema::orden::APARATOS`. Un disco conserva su nombre (`sda`, `nvme0n1`) mientras siga conectado.
+- `Mezcla` junta en una carpeta de `/sys` lo fijo y lo vivo: solo se pregunta por los aparatos al listarla o al buscar algo
+  que no está en lo fijo, para que leer `/sys/devices/system/cpu` no espere a un disco.
+- Lo que falta de los aparatos de la máquina:
+  - En `/dev` no están los discos, los USB ni las gráficas: abrir `/dev/sda` o `/dev/bus/usb/…` da `ENOENT`, y
+    `/sys/class/drm/card*` no lleva `dev`.
+  - `config` de PCI da los 64 bytes de la cabecera, no las capacidades; no hay `driver`, `rom` ni velocidad del enlace, y la
+    ROM sale en ceros en `resource`.
+  - `stat` y `diskstats` solo cuentan sectores, de discos enteros; las demás cuentas van en 0, y todas en los que atiende `usb`.
+  - Solo particiones GPT. No se dice qué sistema de archivos tiene cada una (`lsblk -f` lo deja vacío).
+  - `dmi` no tiene las series ni el identificador del equipo.
+  - No hay avisos de `uevent` al conectar algo: aparece al volver a mirar.
 - `/proc/sysvipc` sale de `eventos::proc_sysvipc`, según la distribución.
 - Abrir `/proc/<pid>/fd/N` de algo sin ruta: una tubería da otro extremo, una
   terminal se vuelve a abrir, un socket y los descriptores anónimos dan `ENXIO`.
 - `aparatos.rs` es la única lista de aparatos: los de `APARATOS` (la clase sale
   del nombre y del mayor), la tarjeta de sonido, la temperatura y las
-  interfaces. De ella salen `/sys/devices` (con `uevent`, `subsystem`, `dev`),
-  `class`, `bus`, `dev/char` y `udev.rs`. Hoy no hay aparatos de entrada, de
-  gráficos ni de bloques.
+  interfaces (los de la máquina, en `vivos.rs`). De ella salen `/sys/devices` (con `uevent`, `subsystem`, `dev`),
+  `class`, `bus`, `dev/char` y `udev.rs`. Hoy no hay aparatos de entrada.
 - `udev.rs`: sin demonio ni `control`; `data/` y `tags/seat/` para lo que lee
   `libudev`. Las interfaces van como `n<número>`.
 - `asound.rs`: `/proc/asound`, solo si hay tarjeta; los flujos se preguntan con

@@ -24,6 +24,7 @@ pub mod prctl;
 pub mod ptrace;
 pub mod rseq;
 pub mod seccomp;
+pub mod uno;
 pub mod yama;
 
 pub use llamadas::atender;

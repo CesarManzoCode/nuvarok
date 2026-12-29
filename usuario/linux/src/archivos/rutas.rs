@@ -430,6 +430,12 @@ fn es_nada(nodo: &Arc<dyn Nodo>) -> bool {
     nodo.como_cualquiera().is::<Nada>()
 }
 
+/// La raíz de un conjunto de montajes, sin contar ningún `chroot`.
+pub fn raiz_de(h: &Hilo, montajes: &Montajes) -> Res<Lugar> {
+    let (lista, al_dia) = montajes.foto();
+    lugar_de(h, &lista, al_dia, b"/")
+}
+
 /// El lugar de una ruta física (sin enlaces), con los montajes de una `foto`.
 fn lugar_de(h: &Hilo, lista: &[Arc<Montaje>], al_dia: u64, ruta: &[u8]) -> Res<Lugar> {
     let ruta = if ruta.is_empty() { &b"/"[..] } else { ruta };

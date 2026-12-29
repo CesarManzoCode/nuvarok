@@ -36,6 +36,8 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         110 => Ok(i64::from(h.visto(p.padre.load(Ordering::SeqCst)))),
         111 => Ok(i64::from(h.visto(p.grupo.load(Ordering::SeqCst)))),
         112 => nueva_sesion(h),
+        // El 1 es el primero de su grupo y de su sesión.
+        121 | 124 if super::uno::es(h, a[0] as i32) => Ok(i64::from(super::uno::UNO)),
         121 => Ok(i64::from(h.visto(cual(h, a[0] as i32)?.grupo.load(Ordering::SeqCst)))),
         124 => Ok(i64::from(h.visto(cual(h, a[0] as i32)?.sesion.load(Ordering::SeqCst)))),
         135 => {

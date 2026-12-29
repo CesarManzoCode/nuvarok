@@ -21,7 +21,7 @@ use crate::sistema::llamadas::{tiempos_hilo, tiempos_proceso};
 use crate::usuario;
 
 /// Quien recoge a los huérfanos sin cosechador: no hay proceso 1, se recogen solos.
-const NADIE: i32 = 1;
+const NADIE: i32 = super::uno::UNO;
 
 /// `exit_group`: pide morir a todos los hilos del proceso. `estado` es el de
 /// `wait4` (código << 8, o la señal). Vuelve: quien llama sigue hasta su salida.

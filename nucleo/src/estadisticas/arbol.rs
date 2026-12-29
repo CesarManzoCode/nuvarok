@@ -14,6 +14,7 @@ use comun::llamadas::{Error, VERSION_INTERFAZ, estado_hilo};
 
 use super::dinamicos::{APARATOS, CPUS, CPUS_TRAZA, ESTADOS_C, GRUPOS, HILOS, PROCESOS};
 use super::{Contexto, Hijos, Nodo, Valor};
+use crate::aparatos::pci::TipoBar;
 use crate::cpu::percpu;
 use crate::medicion::tiempos::{self, Derivados};
 use crate::medicion::{self, Contador, Modo, traza};
@@ -422,6 +423,17 @@ pub static GRUPO: Nodo = rama!("<id>", [
 
 // --- aparatos/<ruta> ----------------------------------------------------------------------------------
 
+/// El primer número de cada BAR en `bars`.
+fn tipo_bar(tipo: TipoBar) -> u64 {
+    match tipo {
+        TipoBar::Ninguno => 0,
+        TipoBar::Memoria32 => 1,
+        TipoBar::Memoria64 => 2,
+        TipoBar::Es => 3,
+        TipoBar::Superior => 4,
+    }
+}
+
 /// `aparatos/<ruta>`: una función PCI. Su valor es el de `InfoAparato` que no cambia; lo
 /// que cambia (entrega, interrupciones, fallos de DMA) se lee al momento.
 pub static APARATO: Nodo = rama!("<ruta>", [
@@ -431,6 +443,53 @@ pub static APARATO: Nodo = rama!("<ruta>", [
     hoja!("subclase", natural!(|c| u64::from(c.funcion()?.subclase))),
     hoja!("interfaz", natural!(|c| u64::from(c.funcion()?.interfaz))),
     hoja!("revision", natural!(|c| u64::from(c.funcion()?.revision))),
+    hoja!("subsistema_fabricante", natural!(|c| u64::from(c.funcion()?.subsistema_fabricante))),
+    hoja!("subsistema", natural!(|c| u64::from(c.funcion()?.subsistema))),
+    // La ruta del puente del que cuelga; nada si cuelga del bus raíz.
+    hoja!("padre", calcular!(|c, salida| {
+        match c.funcion()?.padre.and_then(aparatos::funcion) {
+            Some(p) => salida.texto(&alloc::format!("{}", p.direccion)),
+            None => salida.nada(),
+        }
+        Ok(())
+    })),
+    // Secundario y subordinado; nada si no es un puente recorrido.
+    hoja!("buses", calcular!(|c, salida| {
+        match c.funcion()?.buses_puente() {
+            Some((secundario, subordinado)) => salida.lista_naturales(&[u64::from(secundario), u64::from(subordinado)]),
+            None => salida.nada(),
+        }
+        Ok(())
+    })),
+    // La línea del IOAPIC a la que llega su INTx; nada si no tiene.
+    hoja!("linea", calcular!(|c, salida| {
+        match &c.funcion()?.intx {
+            Some(l) => salida.natural(u64::from(l.gsi)),
+            None => salida.nada(),
+        }
+        Ok(())
+    })),
+    // Cuatro números por BAR: tipo (`tipo_bar`), dirección, bytes y si es precargable.
+    hoja!("bars", calcular!(|c, salida| {
+        let bars = c.funcion()?.bars_sin_esperar().ok_or(Error::DebeEsperar)?;
+        salida.lista(bars.len() * 4);
+        for b in &bars {
+            salida.natural(tipo_bar(b.tipo));
+            salida.natural(b.direccion);
+            salida.natural(b.tamano);
+            salida.natural(u64::from(b.precargable));
+        }
+        Ok(())
+    })),
+    // Los 64 bytes de su cabecera, en palabras de 32 bits, leídos al momento.
+    hoja!("cabecera", calcular!(|c, salida| {
+        let f = c.funcion()?;
+        salida.lista(16);
+        for registro in (0..64u16).step_by(4) {
+            salida.natural(u64::from(f.leer32(registro)));
+        }
+        Ok(())
+    })),
     hoja!("grupo", natural!(|c| u64::from(c.funcion()?.grupo))),
     hoja!("es_puente", booleano!(|c| c.funcion()?.es_puente())),
     hoja!("del_sistema", booleano!(|c| c.funcion()?.del_sistema)),

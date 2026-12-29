@@ -109,7 +109,7 @@ impl Consola {
     }
 
     pub fn tecla(&mut self, t: Tecla) {
-        if t.presionada {
+        if t.presionada && !t.es_modificador() {
             let atras = self.rejilla.atras() as i32;
             self.rejilla.desplazar(-atras);
             self.mandar(Entrada::Tecla(t));

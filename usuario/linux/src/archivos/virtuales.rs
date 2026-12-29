@@ -24,6 +24,8 @@ mod procesos;
 mod sys;
 mod sysctl;
 mod udev;
+mod uno;
+mod vivos;
 
 pub use maquina::tomar_recursos;
 

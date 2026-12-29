@@ -12,6 +12,7 @@ use biblioteca::tiempo::Instante;
 use comun::archivos::TipoNodo;
 
 use super::aparatos::{self, Disp, TARJETA};
+use super::vivos;
 use super::motor::{Carpeta, NodoV, magia};
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
@@ -66,12 +67,21 @@ struct Datos;
 
 impl Carpeta for Datos {
     fn listar(&self, _h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
-        Ok(todos().into_iter().map(|(n, _)| (n.into_bytes(), TipoNodo::Archivo)).collect())
+        let propios = todos().into_iter().map(|(n, _)| n);
+        Ok(propios.chain(vivos::fichas().into_keys()).map(|n| (n.into_bytes(), TipoNodo::Archivo)).collect())
     }
 
     fn buscar(&self, _h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
-        let (_, tarjeta) = todos().into_iter().find(|(n, _)| n.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
-        Ok(NodoV::fijo(0o644, ficha(tarjeta)))
+        if let Some((_, tarjeta)) = todos().into_iter().find(|(n, _)| n.as_bytes() == nombre) {
+            return Ok(NodoV::fijo(0o644, ficha(tarjeta)));
+        }
+        let (_, propiedades) = vivos::fichas().into_iter().find(|(n, _)| n.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
+        let mut t = format!("I:{}\n", cuando());
+        for (clave, valor) in propiedades {
+            t.push_str(&format!("E:{clave}={valor}\n"));
+        }
+        t.push_str("V:1\n");
+        Ok(NodoV::fijo(0o644, t))
     }
 }
 

@@ -26,6 +26,7 @@ mod contexto;
 mod descriptores;
 mod despacho;
 mod errno;
+mod esqueleto;
 mod espera;
 mod eventos;
 mod hilo;

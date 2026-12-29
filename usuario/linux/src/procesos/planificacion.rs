@@ -16,6 +16,7 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::proceso::TABLA;
+use crate::procesos::uno;
 use crate::sistema::identidad::cap;
 use crate::sistema::limite;
 use crate::sistema::llamadas::procesadores;
@@ -95,7 +96,7 @@ pub fn heredar(padre: &Hilo, hijo: &Hilo) {
     *hijo.planificacion.tomar() = p;
 }
 
-/// El hilo `tid` (0 = el que llama).
+/// El hilo `tid` (0 = el que llama), para cambiarlo.
 fn objetivo(h: &Hilo, tid: i32) -> Res<Option<Arc<Hilo>>> {
     if tid < 0 {
         return Err(Errno::EINVAL);
@@ -103,7 +104,21 @@ fn objetivo(h: &Hilo, tid: i32) -> Res<Option<Arc<Hilo>>> {
     if tid == 0 || tid == h.tid_visto {
         return Ok(None);
     }
+    if uno::es(h, tid) {
+        return Err(uno::NO_SE_CAMBIA);
+    }
     TABLA.hilo(h.global(tid)?).map(Some).ok_or(Errno::ESRCH)
+}
+
+/// Lo que tiene pedido el hilo `tid` (0 = el que llama), y su `nice`.
+fn lo_de(h: &Hilo, tid: i32) -> Res<(Planificacion, i32)> {
+    if uno::es(h, tid) {
+        return Ok((Planificacion::default(), 0));
+    }
+    let otro = objetivo(h, tid)?;
+    let o = otro.as_deref().unwrap_or(h);
+    let p = o.planificacion.tomar().clone();
+    Ok((p, o.nice.load(Ordering::Relaxed)))
 }
 
 /// Puede cambiar a `o`: es suyo o tiene `CAP_SYS_NICE`.
@@ -275,10 +290,7 @@ fn getattr(h: &Hilo, tid: i32, dir: u64, largo: u64, banderas: u64) -> Res {
     if dir == 0 || banderas != 0 || tid < 0 || !(BYTES_ATRIBUTOS as u64..=4096).contains(&largo) {
         return Err(Errno::EINVAL);
     }
-    let otro = objetivo(h, tid)?;
-    let o = otro.as_deref().unwrap_or(h);
-    let p = o.planificacion.tomar().clone();
-    let nice = o.nice.load(Ordering::Relaxed);
+    let (p, nice) = lo_de(h, tid)?;
     let v: [u64; 6] = [
         BYTES_ATRIBUTOS as u64 | (p.politica as u64) << 32,
         u64::from(p.reiniciar_al_bifurcar),
@@ -335,9 +347,7 @@ fn getaffinity(h: &Hilo, tid: i32, largo: u64, dir: u64) -> Res {
     if largo % 8 != 0 || largo < bytes as u64 {
         return Err(Errno::EINVAL);
     }
-    let otro = objetivo(h, tid)?;
-    let o = otro.as_deref().unwrap_or(h);
-    let pedida = o.planificacion.tomar().afinidad.clone();
+    let pedida = lo_de(h, tid)?.0.afinidad;
     if !pedida.is_empty() {
         for (m, p) in mascara.iter_mut().zip(pedida) {
             *m &= p;
@@ -399,6 +409,11 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             let _ = nv::llamada::hilo_ceder();
             Ok(0)
         }
+        // Del 1: `nice` 0 y sin prioridad de entrada y salida; nadie lo cambia.
+        140 if a[0] as u32 == 0 && uno::es(h, a[1] as i32) => Ok(20),
+        141 if a[0] as u32 == 0 && uno::es(h, a[1] as i32) => Err(uno::NO_SE_CAMBIA),
+        251 if a[0] as u32 == 1 && uno::es(h, a[1] as i32) => Err(uno::NO_SE_CAMBIA),
+        252 if a[0] as u32 == 1 && uno::es(h, a[1] as i32) => Ok(0),
         // getpriority da 20 - nice, el mejor de los nombrados.
         140 => {
             let v = nombrados(h, a[0] as u32, a[1] as i32)?;
@@ -411,14 +426,12 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             if a[1] == 0 || tid < 0 {
                 return Err(Errno::EINVAL);
             }
-            let otro = objetivo(h, tid)?;
-            let prioridad = otro.as_deref().unwrap_or(h).planificacion.tomar().prioridad;
+            let prioridad = lo_de(h, tid)?.0.prioridad;
             usuario::escribir(a[1], &prioridad)?;
             Ok(0)
         }
         145 => {
-            let otro = objetivo(h, tid)?;
-            let p = otro.as_deref().unwrap_or(h).planificacion.tomar().clone();
+            let p = lo_de(h, tid)?.0;
             Ok(i64::from(p.politica | if p.reiniciar_al_bifurcar { politica::REINICIAR } else { 0 }))
         }
         146 | 147 => match a[0] as i32 {
@@ -427,8 +440,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             _ => Err(Errno::EINVAL),
         },
         148 => {
-            let otro = objetivo(h, tid)?;
-            let ns = match otro.as_deref().unwrap_or(h).planificacion.tomar().politica {
+            let ns = match lo_de(h, tid)?.0.politica {
                 politica::FIFO | politica::PLAZO => 0,
                 politica::ROTATIVA => REBANADA_ROTATIVA_NS,
                 _ => REBANADA_NORMAL_NS,

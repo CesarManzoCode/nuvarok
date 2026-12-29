@@ -23,8 +23,9 @@ use crate::controles::{IZQUIERDO, Raton, ancho_barra};
 const INTERPRETE: &str = "interprete.elf";
 /// Entre un dibujo y el siguiente.
 const CUADRO: Duracion = Duracion::desde_ms(16);
-/// Columna y fila a la vista.
-type Punto = (u32, u32);
+/// Columna y número de renglón (`Rejilla::linea`): lo elegido sigue en su texto
+/// aunque la pantalla suba.
+type Punto = (u32, u64);
 
 struct Vista {
     rejilla: Rejilla,
@@ -34,6 +35,8 @@ struct Vista {
     base: (u32, u32),
     seleccion: Option<(Punto, Punto)>,
     seleccionando: bool,
+    /// Mayús está apretada: con ella el ratón elige texto aunque lo pida el programa.
+    mayus: bool,
     pendientes: VecDeque<Vec<u8>>,
 }
 
@@ -75,11 +78,11 @@ impl Vista {
     fn texto_elegido(&self) -> Option<String> {
         let (a, b) = self.elegido()?;
         let mut s = String::new();
-        for f in a.1..=b.1 {
-            let desde = if f == a.1 { a.0 } else { 0 };
-            let hasta = if f == b.1 { b.0 + 1 } else { self.columnas };
-            let linea = self.rejilla.texto(f, desde, hasta.min(self.columnas));
-            if f > a.1 {
+        for n in a.1..=b.1 {
+            let desde = if n == a.1 { a.0 } else { 0 };
+            let hasta = if n == b.1 { b.0 + 1 } else { self.columnas };
+            let linea = self.rejilla.texto_en(n, desde, hasta.min(self.columnas));
+            if n > a.1 {
                 s.push('\n');
             }
             s.push_str(linea.trim_end_matches([' ', '\0']));
@@ -87,8 +90,20 @@ impl Vista {
         Some(s)
     }
 
+    /// Escribe lo del programa. Lo elegido se suelta solo si cambió su texto.
+    fn escribir(&mut self, texto: &str) {
+        let antes = self.texto_elegido();
+        self.rejilla.escribir(texto);
+        if antes.is_some() && self.texto_elegido() != antes {
+            self.seleccion = None;
+        }
+    }
+
     fn tecla(&mut self, t: Tecla, app: &App) {
-        if !t.presionada {
+        self.mayus = if matches!(t.codigo, tecla::MAYUS_IZQ | tecla::MAYUS_DER) { t.presionada } else { t.mayus };
+        // Apretar ctrl o mayús para un atajo no es escribirle al programa: su
+        // eco soltaría lo elegido antes de copiarlo (E-445).
+        if !t.presionada || t.es_modificador() {
             return;
         }
         if t.es_ctrl('c') && t.mayus {
@@ -106,7 +121,6 @@ impl Vista {
         } else if t.mayus && (t.codigo == tecla::RE_PAG || t.codigo == tecla::AV_PAG) {
             let n = self.filas.saturating_sub(1).max(1) as i32;
             self.rejilla.desplazar(if t.codigo == tecla::RE_PAG { n } else { -n });
-            self.seleccion = None;
         } else {
             self.rejilla.desplazar(-1_000_000);
             self.mandar(Entrada::Tecla(t));
@@ -116,11 +130,14 @@ impl Vista {
     fn raton(&mut self, m: Raton, e: i32) {
         let columna = ((m.x - margen(e)).max(0) / (8 * e)) as u32;
         let fila = ((m.y - margen(e)).max(0) / (16 * e)) as u32;
-        let p = (columna.min(self.columnas - 1), fila.min(self.filas - 1));
-        // Con el programa pidiendo el ratón, es suyo.
-        if self.rejilla.quiere_raton() && self.rejilla.atras() == 0 {
-            self.seleccion = None;
-            let v = self.rejilla.raton_de_bits(m.botones, m.cambiados, p.0, p.1);
+        let (columna, fila) = (columna.min(self.columnas - 1), fila.min(self.filas - 1));
+        let p = (columna, self.rejilla.linea(fila));
+        // Con el programa pidiendo el ratón, es suyo, menos con mayús.
+        if self.rejilla.quiere_raton() && self.rejilla.atras() == 0 && !self.mayus && !self.seleccionando {
+            if m.cambiados != 0 {
+                self.seleccion = None;
+            }
+            let v = self.rejilla.raton_de_bits(m.botones, m.cambiados, columna, fila);
             self.mandar_todas(v);
         } else if m.pulsado(IZQUIERDO) {
             self.seleccion = Some((p, p));
@@ -141,6 +158,7 @@ impl Vista {
         let cursor = self.rejilla.cursor();
         let forma = self.rejilla.forma_cursor();
         for f in 0..self.filas {
+            let n = self.rejilla.linea(f);
             let celdas = (0..self.columnas)
                 .map(|c| {
                     let celda = self.rejilla.celda(c, f);
@@ -156,7 +174,7 @@ impl Vista {
                         c if c == self.base.0 => t.texto,
                         c => c,
                     };
-                    if elegido.is_some_and(|(a, b)| (f, c) >= (a.1, a.0) && (f, c) <= (b.1, b.0)) {
+                    if elegido.is_some_and(|(a, b)| (n, c) >= (a.1, a.0) && (n, c) <= (b.1, b.0)) {
                         fondo = t.realce;
                     }
                     if app.foco && forma == FormaCursor::Bloque && cursor == Some((c, f)) {
@@ -235,6 +253,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         base: (limpia.frente, limpia.fondo),
         seleccion: None,
         seleccionando: false,
+        mayus: false,
         pendientes: VecDeque::new(),
     };
     vista.mandar(Entrada::Tamano(columnas, filas));
@@ -292,9 +311,10 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
                     let fila = (((y - margen(e)).max(0) / (16 * e)) as u32).min(vista.filas - 1);
                     let v = vista.rejilla.rueda(pasos, columna, fila);
                     vista.mandar_todas(v);
-                    vista.seleccion = None;
                 }
                 Suceso::Foco(tiene) => {
+                    // Lo que se suelte sin el foco no llega.
+                    vista.mayus &= tiene;
                     let v = vista.rejilla.foco(tiene);
                     vista.mandar_todas(v);
                 }
@@ -334,13 +354,12 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
                 }
             }
             if !junto.is_empty() {
-                vista.rejilla.escribir(&junto);
+                vista.escribir(&junto);
                 let v = vista.rejilla.respuestas();
                 vista.mandar_todas(v);
                 if let Some(titulo) = vista.rejilla.titulo_nuevo() {
                     app.titular(String::from(titulo));
                 }
-                vista.seleccion = None;
                 sucia = true;
             }
             leido = junto.is_empty();

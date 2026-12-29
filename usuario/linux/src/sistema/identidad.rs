@@ -476,13 +476,19 @@ fn capget(h: &Hilo, cabecera: u64, datos: u64) -> Res {
         return Ok(0);
     }
     let pid = pid_de_cabecera(cabecera)?;
-    let c = if pid == 0 || pid == h.tid_visto { h.credenciales() } else { TABLA.hilo(h.global(pid)?).ok_or(Errno::ESRCH)?.credenciales() };
+    let capacidades = if pid == 0 || pid == h.tid_visto {
+        h.credenciales().capacidades
+    } else if crate::procesos::uno::es(h, pid) {
+        crate::procesos::uno::CAPACIDADES
+    } else {
+        TABLA.hilo(h.global(pid)?).ok_or(Errno::ESRCH)?.credenciales().capacidades
+    };
     let mut v = [0u32; 6];
     for i in 0..n {
         let de = |x: u64| (x >> (32 * i)) as u32;
-        v[3 * i] = de(c.capacidades[EFECTIVAS]);
-        v[3 * i + 1] = de(c.capacidades[PERMITIDAS]);
-        v[3 * i + 2] = de(c.capacidades[HEREDABLES]);
+        v[3 * i] = de(capacidades[EFECTIVAS]);
+        v[3 * i + 1] = de(capacidades[PERMITIDAS]);
+        v[3 * i + 2] = de(capacidades[HEREDABLES]);
     }
     for (i, x) in v.iter().take(3 * n).enumerate() {
         usuario::escribir(datos.checked_add(4 * i as u64).ok_or(Errno::EFAULT)?, x)?;

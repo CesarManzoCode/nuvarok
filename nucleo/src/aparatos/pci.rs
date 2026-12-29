@@ -481,6 +481,11 @@ impl Funcion {
         *self.medidos.lock()
     }
 
+    /// Como `bars`, sin esperar: `None` si su candado está tomado.
+    pub fn bars_sin_esperar(&self) -> Option<[Bar; 6]> {
+        self.medidos.try_lock().map(|b| *b)
+    }
+
     pub(super) fn fijar_bars(&self, bars: [Bar; 6]) {
         *self.medidos.lock() = bars;
     }

@@ -407,7 +407,7 @@ pub fn primero(p: Primero) -> Result<Arc<Proceso>, (Errno, String)> {
         espacio: None,
         mundo: p.mundo,
         // Nadie lo recoge: al terminar se va solo.
-        padre: 1,
+        padre: super::uno::UNO,
         grupo: pid,
         sesion: pid,
         senal_salida: num::CHLD,

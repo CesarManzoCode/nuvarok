@@ -472,6 +472,11 @@ fn atender_trabajo(p: Pedido) {
             Err(Corte::Fallo(texto)) => voz.decir(&format!("linux: {}", texto)),
         }
     }
+    if seguir {
+        for texto in crate::esqueleto::copiar(&p.mundo) {
+            voz.decir(&format!("linux: {}", texto));
+        }
+    }
 
     let fin = if !seguir {
         Final::Senal(num::INT)

@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod aparatos;
 mod aplicar;
 mod base;
 mod bloqueo;

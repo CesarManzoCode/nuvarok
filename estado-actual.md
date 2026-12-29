@@ -246,10 +246,11 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - La orden `actualizar` está probada, muchas veces.
 - Desde el navegador se usó Claude y se le envió un archivo (el `PKGBUILD` de `yay`) sin problema.
 - Se instalaron git 2.98.0 y Claude Code 2.1.358 y los dos funcionan; Claude Code corrió git sobre el repositorio de Nuvarok.
-- Errores y faltantes, registrados y sin arreglar por orden suya: Ctrl+Mayús+C no copia en la terminal
-  ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede
-  comprobar el chroot ([E-447](docs/errores/E-447.md)) y los programas de Linux no ven los aparatos de la máquina
-  ([E-448](docs/errores/E-448.md)).
+- Brave ya no se cierra al abrir claude.ai ([E-442](docs/errores/E-442.md), [E-443](docs/errores/E-443.md)).
+- Errores y faltantes: Ctrl+Mayús+C no copia en la terminal ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin
+  `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede comprobar el chroot ([E-447](docs/errores/E-447.md)) y los
+  programas de Linux no ven los aparatos de la máquina ([E-448](docs/errores/E-448.md)). Los cuatro arreglos están escritos
+  por orden suya (2026-12-29), sin compilar ni probar: pidió no compilar la imagen todavía.
 
 ## Hecho
 

@@ -161,6 +161,15 @@ impl Renglon {
             *u = VACIA;
         }
     }
+
+    /// Lo escrito en las columnas `[desde, hasta)`.
+    pub(super) fn texto(&self, desde: u32, hasta: u32) -> String {
+        let mut s = String::new();
+        for g in self.celdas.iter().take(hasta as usize).skip(desde as usize) {
+            g.agregar(&mut s);
+        }
+        s
+    }
 }
 
 pub(super) fn renglon(columnas: u32, hueco: Guardada) -> Renglon {

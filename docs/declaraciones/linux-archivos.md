@@ -119,7 +119,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   - `/proc` y `/sys` solo se montan ahí si ya se ven enteros.
   - `pivot_root` vale en una copia; en el espacio de la distribución, `EINVAL`.
   - `nodev` se cumple al abrir un aparato, y `nosymfollow` al seguir un enlace (`ELOOP`).
-- `mount_setattr` ([E-443](../errores/E-443.md); 2026-12-29, escrito, sin probar en la máquina real): opciones y reparto
+- `mount_setattr` ([E-443](../errores/E-443.md); probado en la máquina real con Brave, 2026-12-29): opciones y reparto
   de un montaje o de él y los de debajo, todos o ninguno (`Montajes::cambiar_opciones`, que también usa remontar).
   `bwrap` no funciona sin ella. `statfs` informa las opciones del montaje.
 - Lo que falta:

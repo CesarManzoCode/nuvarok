@@ -350,6 +350,16 @@ fn limites(h: &Hilo, pid: i32, cual: u64, nuevo: u64, viejo: u64) -> Res {
         }
     }
     let c = h.credenciales();
+    if crate::procesos::uno::es(h, pid) {
+        if !c.puede(cap::SYS_RESOURCE) || pedido.is_some() {
+            return Err(crate::procesos::uno::NO_SE_CAMBIA);
+        }
+        let (actual, maximo) = super::Limites::default().0[cual];
+        if viejo != 0 {
+            usuario::escribir(viejo, &[actual, maximo])?;
+        }
+        return Ok(0);
+    }
     let proceso = if pid == 0 || pid == h.proceso.pid_visto {
         h.proceso.clone()
     } else {

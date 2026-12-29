@@ -100,6 +100,9 @@ pub mod orden {
     pub const PANTALLAS: u32 = 11;
     /// Bloquea la sesión que está a la vista.
     pub const BLOQUEAR: u32 = 12;
+    /// `u32` `aparatos::que::*` → un canal por el que llega, en un solo mensaje,
+    /// `aparatos::Aparatos`: tarda lo que tarden los aparatos en contestar.
+    pub const APARATOS: u32 = 13;
 }
 
 pub mod energia {
@@ -233,6 +236,11 @@ impl Sistema {
 
     pub fn pantallas(&self) -> R<Equipo> {
         Ok(Equipo::leer(&mut self.0.orden(orden::PANTALLAS)?.lector())?)
+    }
+
+    /// Por el canal llega un mensaje con `aparatos::Aparatos`.
+    pub fn aparatos(&self, que: u32) -> R<Canal> {
+        self.0.pedir(orden::APARATOS, Escritor::default().u32(que), &[])?.canal()
     }
 
     pub fn energia(&self, que: u32) -> R<()> {

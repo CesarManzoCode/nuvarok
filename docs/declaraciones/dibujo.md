@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/dibujo
 depende_de: [comun]
 decisiones: [D-015, D-019, D-029]
-errores: []
+errores: [E-445]
 zonas_protegidas:
   - ruta: usuario/dibujo/src/lib.rs#mezclar_opaco
     huella: ""
@@ -25,7 +25,7 @@ zona de recorte; nada dibuja fuera.
   opacidad y esquinas redondas, sombra suave (se calcula una vez y se pone
   alrededor, no debajo), desenfoque en caja y desenfoque amplio (reducir a la
   cuarta parte, tres cajas y ampliar).
-- `rejilla`: el único emulador de terminal del sistema, con las secuencias de
+- `rejilla` (cada renglón tiene un número que no cambia al desplazarse, `linea`, y `texto_en` da lo que dice): el único emulador de terminal del sistema, con las secuencias de
   xterm que describe `entorno::terminal` (pantalla alterna, regiones, 256
   colores y directo, atributos, anchos dobles, líneas, consultas, ratón, foco,
   pegado), 2000 renglones pasados y cambio de tamaño que no pierde lo escrito.

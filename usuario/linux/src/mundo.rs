@@ -57,29 +57,45 @@ pub struct Mundo {
     /// Montajes superpuestos que se quitan al escribir las cuentas en el disco.
     de_cuentas: Mutex<Vec<u32>>,
     cuentas_en_disco: AtomicBool,
-    /// Alguien está en la preparación que pide root.
-    estrenando: Mutex<bool>,
-    estrenado: Condvar,
+    /// La preparación que pide root.
+    estreno: Turnos,
 }
 
-/// El turno de quien prepara con root; al soltarlo pasa el siguiente.
-pub struct Turno<'a>(&'a Mundo);
+/// Algo que hace uno a la vez y que puede tardar: se espera sin un candado tomado.
+pub struct Turnos {
+    ocupado: Mutex<bool>,
+    libre: Condvar,
+}
+
+impl Turnos {
+    pub const fn nuevos() -> Turnos {
+        Turnos { ocupado: Mutex::new(false), libre: Condvar::new() }
+    }
+
+    pub fn tomar(&self) -> Turno<'_> {
+        let mut ocupado = self.ocupado.tomar();
+        while *ocupado {
+            ocupado = self.libre.esperar(ocupado);
+        }
+        *ocupado = true;
+        Turno(self)
+    }
+}
+
+/// El turno de quien lo hace; al soltarlo pasa el siguiente.
+pub struct Turno<'a>(&'a Turnos);
 
 impl Drop for Turno<'_> {
     fn drop(&mut self) {
-        *self.0.estrenando.tomar() = false;
-        self.0.estrenado.avisar_todos();
+        *self.0.ocupado.tomar() = false;
+        self.0.libre.avisar_todos();
     }
 }
 
 impl Mundo {
+    /// El de quien prepara con root.
     pub fn turno_de_estreno(&self) -> Turno<'_> {
-        let mut ocupado = self.estrenando.tomar();
-        while *ocupado {
-            ocupado = self.estrenado.esperar(ocupado);
-        }
-        *ocupado = true;
-        Turno(self)
+        self.estreno.tomar()
     }
 }
 
@@ -224,8 +240,7 @@ fn preparar(nombre: &str) -> Res<Arc<Mundo>> {
         idioma,
         de_cuentas: Mutex::new(Vec::new()),
         cuentas_en_disco: AtomicBool::new(false),
-        estrenando: Mutex::new(false),
-        estrenado: Condvar::new(),
+        estreno: Turnos::nuevos(),
     };
     crate::archivos::montajes::armar(&mundo)?;
 

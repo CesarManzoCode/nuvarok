@@ -72,6 +72,8 @@ pub struct Rejilla {
     /// La pantalla principal mientras está la alterna.
     principal: Option<VecDeque<Renglon>>,
     pasados: VecDeque<Renglon>,
+    /// Cuántos han pasado en total, también los que ya no se conservan.
+    pasaron: u64,
     fila: u32,
     /// Vale `columnas` cuando el siguiente carácter baja de renglón.
     columna: u32,
@@ -114,6 +116,7 @@ impl Rejilla {
             pantalla: (0..filas).map(|_| renglon(columnas, VACIA)).collect(),
             principal: None,
             pasados: VecDeque::new(),
+            pasaron: 0,
             fila: 0,
             columna: 0,
             pluma: Pluma::default(),
@@ -195,6 +198,7 @@ impl Rejilla {
         while principal.len() < filas as usize {
             match self.pasados.pop_back() {
                 Some(mut r) => {
+                    self.pasaron = self.pasaron.saturating_sub(1);
                     r.medir(columnas);
                     principal.push_front(r);
                     fila += 1;
@@ -234,6 +238,23 @@ impl Rejilla {
         self.atras = atras.clamp(0, self.pasados.len() as i64) as usize;
     }
 
+    /// El número de un renglón a la vista: sigue siendo el suyo cuando la
+    /// pantalla sube o se mira hacia atrás. `cambiar_tamano` los vuelve a repartir.
+    pub fn linea(&self, fila: u32) -> u64 {
+        (self.pasaron + u64::from(fila)).saturating_sub(self.atras as u64)
+    }
+
+    /// Como `texto`, por número de renglón (`linea`), esté o no a la vista;
+    /// vacío si ya no se conserva.
+    pub fn texto_en(&self, linea: u64, desde: u32, hasta: u32) -> String {
+        let primera = self.pasaron.saturating_sub(self.pasados.len() as u64);
+        let r = match linea.checked_sub(self.pasaron) {
+            Some(n) => self.pantalla.get(n as usize),
+            None => linea.checked_sub(primera).and_then(|n| self.pasados.get(n as usize)),
+        };
+        r.map(|r| r.texto(desde, hasta)).unwrap_or_default()
+    }
+
     fn visto(&self, fila: u32) -> Option<&Renglon> {
         let n = fila as usize;
         let antes = self.atras;
@@ -247,12 +268,7 @@ impl Rejilla {
 
     /// El texto de las columnas `[desde, hasta)` de un renglón a la vista.
     pub fn texto(&self, fila: u32, desde: u32, hasta: u32) -> String {
-        let mut s = String::new();
-        let Some(r) = self.visto(fila) else { return s };
-        for g in r.celdas.iter().take(hasta as usize).skip(desde as usize) {
-            g.agregar(&mut s);
-        }
-        s
+        self.visto(fila).map(|r| r.texto(desde, hasta)).unwrap_or_default()
     }
 
     /// Columna y fila del cursor a la vista.
@@ -274,6 +290,7 @@ impl Rejilla {
 
     fn guardar(&mut self, r: Renglon) {
         self.pasados.push_back(r);
+        self.pasaron += 1;
         if self.pasados.len() > RENGLONES_PASADOS {
             self.pasados.pop_front();
         }

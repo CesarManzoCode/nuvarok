@@ -18,7 +18,7 @@ use crate::archivos::rutas::Lugar;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::proceso::Proceso;
-use crate::procesos::espacios;
+use crate::procesos::{espacios, uno};
 use crate::usuario::{Destino, Origen};
 
 /// Capacidades que se miran aquí.
@@ -242,6 +242,9 @@ pub fn tipo_de(m: u32) -> TipoNodo {
 pub fn puede_mirar(h: &Hilo, pid: i32) -> Res<()> {
     if h.proceso.pid == pid {
         return Ok(());
+    }
+    if pid == uno::UNO {
+        return uno::puede_mirar(h);
     }
     let p = crate::proceso::TABLA.proceso(pid).ok_or(Errno::ESRCH)?;
     let (uid, gid) = duenos(&p);
@@ -479,6 +482,12 @@ impl Arbol {
     /// La rama `ruta` (la crea, con las de en medio).
     pub fn rama(&mut self, ruta: &str) -> &mut Arbol {
         ruta.split('/').filter(|c| !c.is_empty()).fold(self, |a, c| a.ramas.entry(c.as_bytes().to_vec()).or_default())
+    }
+
+    /// Quita la rama `ruta` y la devuelve; `None` si no está.
+    pub fn sacar(&mut self, ruta: &str) -> Option<Arbol> {
+        let (padre, nombre) = ruta.rsplit_once('/').unwrap_or(("", ruta));
+        self.rama(padre).ramas.remove(nombre.as_bytes())
     }
 
     pub fn poner(&mut self, ruta: &str, nodo: NodoV) {

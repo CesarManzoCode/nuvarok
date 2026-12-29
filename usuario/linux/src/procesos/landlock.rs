@@ -489,6 +489,11 @@ pub fn alcanza(h: &Hilo, otro: &Hilo) -> bool {
     contiene(de(h).as_deref(), de(otro).as_deref())
 }
 
+/// Como `alcanza`, a algo que no está en ningún dominio.
+pub fn alcanza_fuera(h: &Hilo) -> bool {
+    contiene(de(h).as_deref(), None)
+}
+
 fn contiene(d: Option<&Dominio>, otro: Option<&Dominio>) -> bool {
     d.is_none_or(|d| d.capas.is_empty() || d.dentro_de(d.capas.len() - 1, otro))
 }
@@ -496,6 +501,11 @@ fn contiene(d: Option<&Dominio>, otro: Option<&Dominio>) -> bool {
 /// `h` puede mandarle señales a `otro`.
 pub fn puede_avisar(h: &Hilo, otro: &Hilo) -> bool {
     h.proceso.pid == otro.proceso.pid || de(h).is_none_or(|d| !d.aislado(ambito::SENAL, de(otro).as_deref()))
+}
+
+/// Como `puede_avisar`, a algo que no está en ningún dominio.
+pub fn puede_avisar_fuera(h: &Hilo) -> bool {
+    de(h).is_none_or(|d| !d.aislado(ambito::SENAL, None))
 }
 
 // ---------------------------------------------------------------------------

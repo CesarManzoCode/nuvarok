@@ -245,7 +245,7 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 `Invalido`, `Almacen`, `Derivacion`, `Archivos`, `Huella`.
 
 ## Lo que falta
-- El directorio de inicio se crea vacío: los archivos iniciales de una distribución no los pone nadie ([E-446](../errores/E-446.md)).
+- El directorio de inicio se crea vacío: los archivos iniciales de una distribución los pone la personalidad de Linux ([linux](linux.md), [E-446](../errores/E-446.md)).
 - La llave de las huellas está junto al archivo: solo protege si el volumen va cifrado.
 - La huella no se compiló ni se probó, ni con un lector.
 - La entrada con huella y el desbloqueo con ella están en [sistema](sistema.md), que guarda

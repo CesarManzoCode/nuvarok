@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controlador
 depende_de: [comun, biblioteca, cargador-dinamico, catalogo, aparatos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-056, E-314, E-432, E-437]
+errores: [E-045, E-056, E-314, E-432, E-437, E-448]
 zonas_protegidas:
   - ruta: usuario/controlador/src/cargador.rs#cargar
     huella: ""
@@ -104,7 +104,7 @@ gestor ya la puso en la consola, y el servicio no la repite; [E-432](../errores/
 
 ### Lo que da la plataforma a sus módulos
 `buses::concesion` da el controlador embebido (`Embebido`: leer, escribir, cambiar) y la
-tabla SMBIOS (`smbios::leer` la interpreta) a los aparatos a los que el servicio los
+tabla SMBIOS (`smbios::leer` la interpreta: firmware, equipo, placa y gabinete) a los aparatos a los que el servicio los
 concede. `remoto::hid` es el protocolo de un aparato HID publicado por otro controlador.
 
 ### Aparatos por un canal (`remoto/`)

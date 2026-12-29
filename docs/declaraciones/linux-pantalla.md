@@ -68,7 +68,7 @@ cada menú una ventana hija; el marco lo pone el escritorio.
     que la distribución no trae el paquete `upower`.
 - Visual Studio Code, instalado con `yay` en Arch, funcionó en la máquina real (dicho por César el 2026-12-28).
 - Brave se cerraba solo al cargar un icono, porque `bwrap` no podía arrancar: [E-442](../errores/E-442.md) y, con eso ya
-  instalado, [E-443](../errores/E-443.md) (2026-12-29, sin probar en la máquina real).
+  instalado, [E-443](../errores/E-443.md). Con los dos ya no se cierra (dicho por César el 2026-12-29).
 - Componer (2026-12-23; escrito, sin probar en la máquina real): solo la zona que cambió. Sin giro ni escalado real
   (también con escala o `wp_viewport` si cada punto del búfer es uno de la superficie) se copia por filas, el daño
   que sube es el copiado, la superficie de más atrás que tapa la zona se copia sin mezclar y los tramos opacos de 16
