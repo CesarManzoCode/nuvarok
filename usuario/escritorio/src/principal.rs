@@ -1023,7 +1023,10 @@ impl Escritorio {
                     self.cerrar_menu();
                 },
                 tecla::ARRIBA => menu.mover(-1),
-                tecla::ABAJO | tecla::TABULADOR => menu.mover(1),
+                tecla::ABAJO => menu.mover(1),
+                tecla::TABULADOR if !menu.filtrable => menu.mover(1),
+                tecla::IZQUIERDA => menu.otra_seccion(-1),
+                tecla::DERECHA | tecla::TABULADOR => menu.otra_seccion(1),
                 tecla::RETROCESO => menu.borrar(),
                 _ if t.es_entrar() => elegida = Some(menu.elegida),
                 _ => {
@@ -1327,10 +1330,14 @@ impl Escritorio {
         let (x, y) = self.puntero;
         let momento = ahora();
         let izquierdo = b == boton::IZQUIERDO;
-        if let Some((_, menu)) = &self.menu {
+        if let Some((_, menu)) = &mut self.menu {
             match menu.golpe(x, y) {
                 GolpeMenu::Fuera => self.cerrar_menu(),
                 GolpeMenu::Entrada(i) if izquierdo => self.elegir(s, i),
+                GolpeMenu::Seccion(cual) if izquierdo => {
+                    menu.ir(cual);
+                    self.danos.agregar(menu.rect);
+                }
                 _ => {}
             }
             return;

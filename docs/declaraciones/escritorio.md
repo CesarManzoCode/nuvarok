@@ -56,9 +56,9 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - Lanzador que filtra al escribir (los programas con ventana y los del
   sistema; estos últimos en una terminal propia del escritorio, y «Huellas») y menú de salir,
   suspender, reiniciar y apagar. Entre ellos, «Cámara y TV» de [aplicaciones](aplicaciones.md).
-- Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones y «Distribuciones de Linux…». Va por
-  secciones: «Generales» y una por distribución con aplicaciones; buscar el nombre de la distribución da todas las suyas
-  ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin probar en la máquina real). No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
+- Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones y «Distribuciones de Linux…». Arriba
+  tiene pestañas: «General» y una por distribución con aplicaciones; se ve y se busca solo en la elegida. Se cambia con un
+  clic, las flechas izquierda y derecha o el tabulador ([D-062](../decisiones/D-062.md); 2026-12-29, escrito, sin probar en la máquina real). No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
   que lo hace, para no esperar a quien se conecta con él.
 - `escritorio.mostrar_terminal` (de fábrica `no`): si se ve la terminal de un programa de Linux que abre su propia ventana. Sin
   ella, sus mensajes se guardan y salen solo si termina con error sin que se haya abierto ninguna ventana desde que se lanzó

@@ -254,9 +254,10 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
   de aplicaciones y la opción `escritorio.mostrar_terminal` están escritos. La imagen compila con ellos y con los arreglos de E-445 a E-448;
   nada de eso está probado en la máquina real.
-- En dos pruebas posteriores del mismo día el WiFi Realtek no completó la conexión ([E-449](docs/errores/E-449.md)). La causa
-  no se conoce; el primer arreglo no lo resolvió. Escrito y sin probar: reiniciar el chip y reintentar, y un mensaje que dice si
-  el punto acusó lo mandado.
+- En tres pruebas posteriores del mismo día el WiFi Realtek no completó la conexión ([E-449](docs/errores/E-449.md)): el punto no acusa lo
+  que se le manda, y reiniciar el chip no lo cura. La causa no se conoce.
+- Las secciones de la ventana de aplicaciones son ahora pestañas ([D-062](docs/decisiones/D-062.md)); compila, sin probar.
+- `nuvarok actualizar` no mostró respuesta en la tercera de esas pruebas; sin causa conocida.
 
 ## Hecho
 

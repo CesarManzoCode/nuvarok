@@ -257,20 +257,16 @@ pub struct Entrada {
     pub distribucion: Option<String>,
 }
 
-/// Lo que ocupa una fila del menú.
-enum Fila<'a> {
-    Seccion(String),
-    /// Con su posición dentro de las filtradas.
-    Entrada(usize, &'a Entrada),
-}
-
-const GENERALES: &str = "Generales";
+const GENERAL: &str = "General";
 
 /// El título de una sección: el nombre con mayúscula inicial.
 fn seccion(distribucion: Option<&str>) -> String {
-    let mut letras = distribucion.unwrap_or(GENERALES).chars();
+    let mut letras = distribucion.unwrap_or(GENERAL).chars();
     letras.next().map(|c| c.to_uppercase().chain(letras).collect()).unwrap_or_default()
 }
+
+/// Lo que mide de más una pestaña que su nombre.
+const RELLENO_PESTANA: i32 = 24;
 
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -279,48 +275,55 @@ pub struct Menu {
     pub filtrable: bool,
     entradas: Vec<Entrada>,
     pub filtro: String,
+    /// La sección a la vista: una distribución o, sin ella, la general.
+    seccion: Option<String>,
     /// Posición dentro de las filtradas.
     pub elegida: usize,
-    /// La primera fila a la vista, contando los títulos de sección.
+    /// La primera a la vista.
     primera: usize,
     pub rect: Rect,
     filas: usize,
     alto_fila: i32,
     cabecera: i32,
+    escala: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GolpeMenu {
     Fuera,
     Dentro,
     Entrada(usize),
+    Seccion(Option<String>),
 }
 
 impl Menu {
     pub fn nuevo(estilo: &Estilo, pantalla: Rect, titulo: &'static str, entradas: Vec<Entrada>, filtrable: bool) -> Menu {
         let e = estilo.escala;
         let alto_fila = alto_texto(e) + 12;
-        let cabecera = if filtrable { 2 * alto_fila } else { alto_fila } + 8;
+        let cabecera = if filtrable { 3 * alto_fila + 4 } else { alto_fila } + 8;
         let cabe = ((pantalla.alto * 3 / 4 - cabecera) / alto_fila).max(1) as usize;
-        // Las entradas van juntas por sección, así que hay un título por cambio.
-        let secciones = if filtrable { entradas.chunk_by(|a, b| a.distribucion == b.distribucion).count() } else { 0 };
-        let filas = (entradas.len() + secciones).min(cabe.min(14));
+        // Las entradas van juntas por sección. La ventana mide lo que pida la más
+        // larga: no cambia de tamaño al pasar de una a otra.
+        let secciones = || entradas.chunk_by(|a, b| a.distribucion == b.distribucion);
+        let filas = secciones().map(<[Entrada]>::len).max().unwrap_or(0).min(cabe.min(14));
+        let nombres = secciones().filter_map(|c| c.first()).map(|x| ancho_texto(&seccion(x.distribucion.as_deref()), e) + RELLENO_PESTANA);
+        let pestanas = if filtrable { nombres.sum::<i32>() + 16 } else { 0 };
         let largo = entradas.iter().map(|x| ancho_texto(&x.texto, e)).max().unwrap_or(0);
-        let ancho = (largo + 80).max(360 * e).min(pantalla.ancho);
+        let ancho = (largo + 80).max(360 * e).max(pestanas).min(pantalla.ancho);
         let alto = cabecera + filas as i32 * alto_fila + 12;
         let rect = Rect::nuevo(pantalla.x + (pantalla.ancho - ancho) / 2, pantalla.y + (pantalla.alto - alto) / 3, ancho, alto);
-        Menu { titulo, filtrable, entradas, filtro: String::new(), elegida: 0, primera: 0, rect, filas, alto_fila, cabecera }
+        Menu { titulo, filtrable, entradas, filtro: String::new(), seccion: None, elegida: 0, primera: 0, rect, filas, alto_fila, cabecera, escala: e }
     }
 
     /// Agrega entradas, cada una en su sección (las generales primero), sin perder
-    /// lo escrito ni lo elegido.
+    /// lo escrito, la sección ni lo elegido.
     pub fn agregar(&mut self, estilo: &Estilo, pantalla: Rect, nuevas: Vec<Entrada>) {
         let elegida = self.accion(self.elegida);
         let mut entradas = core::mem::take(&mut self.entradas);
         entradas.extend(nuevas);
         entradas.sort_by(|a, b| a.distribucion.cmp(&b.distribucion));
-        let filtro = core::mem::take(&mut self.filtro);
-        *self = Menu { filtro, ..Menu::nuevo(estilo, pantalla, self.titulo, entradas, self.filtrable) };
+        let (filtro, seccion) = (core::mem::take(&mut self.filtro), self.seccion.take());
+        *self = Menu { filtro, seccion, ..Menu::nuevo(estilo, pantalla, self.titulo, entradas, self.filtrable) };
         if let Some(i) = elegida.and_then(|t| self.filtradas().iter().position(|x| x.accion == t)) {
             self.elegida = i;
             self.mover(0);
@@ -329,22 +332,53 @@ impl Menu {
 
     pub fn filtradas(&self) -> Vec<&Entrada> {
         let f = self.filtro.to_lowercase();
-        let coincide = |t: &str| t.to_lowercase().contains(&f);
-        self.entradas.iter().filter(|x| coincide(&x.texto) || x.distribucion.as_deref().is_some_and(coincide)).collect()
+        self.entradas.iter().filter(|x| x.distribucion == self.seccion && x.texto.to_lowercase().contains(&f)).collect()
     }
 
-    /// Las filtradas con el título de cada sección que tenga alguna.
-    fn renglones(&self) -> Vec<Fila<'_>> {
-        let mut filas = Vec::new();
-        let mut anterior = None;
-        for (i, x) in self.filtradas().into_iter().enumerate() {
-            if self.filtrable && anterior != Some(&x.distribucion) {
-                filas.push(Fila::Seccion(seccion(x.distribucion.as_deref())));
-                anterior = Some(&x.distribucion);
-            }
-            filas.push(Fila::Entrada(i, x));
+    /// Las secciones que tienen algo, la general primero.
+    fn secciones(&self) -> Vec<Option<&str>> {
+        self.entradas.chunk_by(|a, b| a.distribucion == b.distribucion).filter_map(|c| c.first()).map(|x| x.distribucion.as_deref()).collect()
+    }
+
+    /// Las pestañas de arriba con su lugar. Si no caben todas, se corren para que se
+    /// vea la elegida.
+    fn pestanas(&self) -> Vec<(Option<&str>, String, Rect)> {
+        if !self.filtrable {
+            return Vec::new();
         }
-        filas
+        let (desde, hasta) = (self.rect.x + 8, self.rect.derecha() - 8);
+        let y = self.rect.y + 4 + self.alto_fila;
+        let mut x = desde;
+        let mut v = Vec::new();
+        for s in self.secciones() {
+            let nombre = seccion(s);
+            let ancho = (ancho_texto(&nombre, self.escala) + RELLENO_PESTANA).min(hasta - desde);
+            v.push((s, nombre, Rect::nuevo(x, y, ancho, self.alto_fila)));
+            x += ancho;
+        }
+        let elegida = v.iter().find(|p| p.0 == self.seccion.as_deref()).map_or(hasta, |p| p.2.derecha());
+        let corrido = (elegida - hasta).max(0);
+        v.iter_mut().for_each(|p| p.2.x -= corrido);
+        v.retain(|p| p.2.x >= desde && p.2.derecha() <= hasta);
+        v
+    }
+
+    /// Pasa a otra sección, con lo mismo escrito.
+    pub fn ir(&mut self, seccion: Option<String>) {
+        self.seccion = seccion;
+        (self.elegida, self.primera) = (0, 0);
+    }
+
+    /// La sección de al lado; da la vuelta en los extremos.
+    pub fn otra_seccion(&mut self, pasos: i32) {
+        let nueva = {
+            let v = self.secciones();
+            let Some(i) = v.iter().position(|s| *s == self.seccion.as_deref()) else { return };
+            v[(i as i32 + pasos).rem_euclid(v.len() as i32) as usize].map(String::from)
+        };
+        if self.filtrable {
+            self.ir(nueva);
+        }
     }
 
     pub fn accion(&self, i: usize) -> Option<Accion> {
@@ -357,11 +391,7 @@ impl Menu {
             return;
         }
         self.elegida = (self.elegida as i32 + pasos).rem_euclid(n) as usize;
-        let filas = self.renglones();
-        let fila = filas.iter().position(|f| matches!(f, Fila::Entrada(i, _) if *i == self.elegida)).unwrap_or(0);
-        // Al subir a la primera de una sección se ve también su título.
-        let desde = if fila > 0 && matches!(filas[fila - 1], Fila::Seccion(_)) { fila - 1 } else { fila };
-        self.primera = self.primera.min(desde).max((fila + 1).saturating_sub(self.filas));
+        self.primera = self.primera.min(self.elegida).max((self.elegida + 1).saturating_sub(self.filas));
     }
 
     pub fn escribir(&mut self, c: char) {
@@ -384,12 +414,11 @@ impl Menu {
         if !self.rect.contiene(x, y) {
             return GolpeMenu::Fuera;
         }
-        let filas = self.renglones();
-        let golpeada = filas.iter().skip(self.primera).take(self.filas).enumerate().find(|(i, _)| self.fila(*i).contiene(x, y));
-        match golpeada {
-            Some((_, Fila::Entrada(i, _))) => GolpeMenu::Entrada(*i),
-            _ => GolpeMenu::Dentro,
+        if let Some(p) = self.pestanas().into_iter().find(|p| p.2.contiene(x, y)) {
+            return GolpeMenu::Seccion(p.0.map(String::from));
         }
+        let cuantas = self.filtradas().len().saturating_sub(self.primera).min(self.filas);
+        (0..cuantas).find(|i| self.fila(*i).contiene(x, y)).map_or(GolpeMenu::Dentro, |i| GolpeMenu::Entrada(self.primera + i))
     }
 
     pub fn pintar(&self, l: &mut Lienzo<'_>, estilo: &Estilo) {
@@ -402,7 +431,14 @@ impl Menu {
         let titulo = Rect::nuevo(r.x + 16, r.y + 4, r.ancho - 32, self.alto_fila);
         l.renglon_de_texto(titulo, self.titulo, e, estilo.acento());
         if self.filtrable {
-            let campo = Rect::nuevo(r.x + 8, r.y + 4 + self.alto_fila, r.ancho - 16, self.alto_fila);
+            for (cual, nombre, p) in self.pestanas() {
+                let elegida = cual == self.seccion.as_deref();
+                texto_centrado(l, p, &nombre, e, if elegida { estilo.acento() } else { estilo.tenue() });
+                if elegida {
+                    l.poner(Rect::nuevo(p.x + 6, p.abajo() - 3, p.ancho - 12, 2), estilo.acento());
+                }
+            }
+            let campo = Rect::nuevo(r.x + 8, r.y + 8 + 2 * self.alto_fila, r.ancho - 16, self.alto_fila);
             l.redondo(campo, radio / 2, estilo.realce());
             let dentro = campo.encoger(8);
             let texto = Rect::nuevo(dentro.x, campo.y, dentro.ancho, campo.alto);
@@ -412,25 +448,17 @@ impl Menu {
                 l.renglon_de_texto(texto, &self.filtro, e, estilo.texto());
             }
         }
-        let filas = self.renglones();
-        for (lugar, fila) in filas.iter().skip(self.primera).take(self.filas).enumerate() {
-            let f = self.fila(lugar);
+        let filtradas = self.filtradas();
+        for (i, entrada) in filtradas.iter().enumerate().skip(self.primera).take(self.filas) {
+            let f = self.fila(i - self.primera);
             let texto = Rect::nuevo(f.x + 10, f.y, f.ancho - 20, f.alto);
-            let (i, entrada) = match fila {
-                Fila::Entrada(i, entrada) => (*i, *entrada),
-                Fila::Seccion(nombre) => {
-                    l.renglon_de_texto(texto, nombre, e, estilo.tenue());
-                    l.poner(Rect::nuevo(f.x + 4, f.y + f.alto - 2, f.ancho - 8, 1), estilo.tenue());
-                    continue;
-                }
-            };
             let elegida = i == self.elegida;
             if elegida {
                 l.redondo(f, radio / 2, estilo.realce());
             }
             l.renglon_de_texto(texto, &entrada.texto, e, if elegida { estilo.acento() } else { estilo.texto() });
         }
-        if filas.is_empty() {
+        if filtradas.is_empty() {
             let f = self.fila(0);
             l.renglon_de_texto(Rect::nuevo(f.x + 10, f.y, f.ancho - 20, f.alto), "nada coincide", e, estilo.tenue());
         }
