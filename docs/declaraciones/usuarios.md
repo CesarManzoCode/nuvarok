@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usuarios
 depende_de: [comun, biblioteca, archivos, cripto, buses, controlador]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-080, E-081, E-082, E-075, E-119, E-274]
+errores: [E-080, E-081, E-082, E-075, E-119, E-274, E-446]
 zonas_protegidas:
   - ruta: usuario/usuarios/src/contrasenas.rs#verificar
     huella: ""
@@ -245,6 +245,7 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 `Invalido`, `Almacen`, `Derivacion`, `Archivos`, `Huella`.
 
 ## Lo que falta
+- El directorio de inicio se crea vacío: los archivos iniciales de una distribución no los pone nadie ([E-446](../errores/E-446.md)).
 - La llave de las huellas está junto al archivo: solo protege si el volumen va cifrado.
 - La huella no se compiló ni se probó, ni con un lector.
 - La entrada con huella y el desbloqueo con ella están en [sistema](sistema.md), que guarda

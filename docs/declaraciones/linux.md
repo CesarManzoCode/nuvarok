@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/main.rs, usuario/linux/src/servicio.rs, usuario/linux/src/mundo.rs, usuario/linux/src/aplicaciones.rs, usuario/linux/src/contexto.rs, usuario/linux/src/despacho.rs, usuario/linux/src/espera.rs, usuario/linux/src/reactor.rs, usuario/linux/src/archivo.rs, usuario/linux/src/descriptores.rs, usuario/linux/src/usuario.rs, usuario/linux/src/errno.rs
 depende_de: [avisos, llamadas, biblioteca, entorno, sistema, ancla, archivos, usuarios, configuracion, distribuciones, linux-procesos, linux-senales, linux-archivos, linux-virtuales, linux-eventos, linux-terminal, linux-red, linux-sistema, linux-pantalla]
 decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054, D-057, D-058, D-060]
-errores: [E-265, E-278, E-288, E-309, E-319]
+errores: [E-265, E-278, E-288, E-309, E-319, E-446]
 zonas_protegidas:
   - ruta: usuario/linux/src/servicio.rs#ejecutar
     huella: ""
@@ -58,6 +58,8 @@ las que esperaban. Sin `/usr/bin/dbus-daemon` no hay buses. A los programas de r
 - Lo que falta: el bus de la máquina no arranca servicios (contesta que no existen), porque los suyos piden root o systemd; y
   `dbus-broker` no se usa, porque necesita systemd.
 
+**Lo que falta en la carpeta personal:** nace sin lo de `/etc/skel` de la distribución, como `.bashrc` ([E-446](../errores/E-446.md)).
+
 ## Se toca libremente
 Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicaciones.
 
@@ -80,4 +82,5 @@ Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicacio
   memoria lo separa el núcleo (E-249).
 
 ## Pruebas
-La sección «linux» de `inicio`.
+La sección «linux» de `inicio`. En la máquina real (dicho por César el 2026-12-29), con Arch: git 2.98.0 y Claude Code 2.1.358
+se instalaron y funcionan, y Claude Code corrió git sobre un repositorio; desde el navegador se usó Claude y se le envió un archivo.

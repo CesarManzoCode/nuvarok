@@ -78,4 +78,5 @@ El orden de los pasos: el super sudo va antes de tocar el disco.
 ## Pruebas
 `inicio`, sección `terminal`: partición anterior, elección del disco y del espacio, claves,
 plan, elección del gestor y opciones de arranque del firmware. No toca ningún disco ni el firmware. Poner
-el arranque y `actualizar` se prueban usándolos: sin probar en la máquina real.
+el arranque y `actualizar` se prueban usándolos: en la máquina real, Nuvarok arranca desde el SSD junto a Arch y
+`actualizar` se usó muchas veces (dicho por César el 2026-12-29).

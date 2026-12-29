@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-25.
+Última actualización: 2026-12-29.
 
 ## Dónde va
 
@@ -238,7 +238,18 @@ corrió en la máquina real en la segunda y la tercera medición. Lo que una hoj
 concreto, que no se comprobó aparte. De la lista faltan dos puntos: 26 y 27.
 
 Nuvarok está instalado en el SSD de César, junto a Arch: su partición NUVAROK-SISTEMA (128 GiB) y su arranque en la partición EFI del
-disco, con su entrada en el menú que sale al encender. Falta probar que arranque desde ahí.
+disco, con su entrada en el menú que sale al encender.
+
+Prueba en la máquina real del 2026-12-29, dicha por César:
+- Nuvarok corre desde el SSD, en arranque dual con Arch.
+- El WiFi Realtek por USB funciona bien, sin el anclaje de red por USB del celular ([E-444](docs/errores/E-444.md)).
+- La orden `actualizar` está probada, muchas veces.
+- Desde el navegador se usó Claude y se le envió un archivo (el `PKGBUILD` de `yay`) sin problema.
+- Se instalaron git 2.98.0 y Claude Code 2.1.358 y los dos funcionan; Claude Code corrió git sobre el repositorio de Nuvarok.
+- Errores y faltantes, registrados y sin arreglar por orden suya: Ctrl+Mayús+C no copia en la terminal
+  ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede
+  comprobar el chroot ([E-447](docs/errores/E-447.md)) y los programas de Linux no ven los aparatos de la máquina
+  ([E-448](docs/errores/E-448.md)).
 
 ## Hecho
 

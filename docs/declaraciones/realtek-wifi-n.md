@@ -47,10 +47,9 @@ desde `herramientas/`.
 - Lo que cambia entre chips va en la tabla de `chip.rs`, no en casos sueltos.
 
 ## Pruebas
-Ninguna automática. En la máquina real (2026-12-28) el 8188EUS por USB arranca y ve
-las redes, pero no se conectó: el punto no contestó a la autenticación. Con lo de E-438 a
-E-441 instalado siguió igual (dicho por César el 2026-12-29). Lo de E-444 está sin probar,
-igual que los demás chips. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+Ninguna automática. En la máquina real el 8188EUS por USB funciona bien (dicho por César el
+2026-12-29, con lo de E-444). Antes veía las redes sin conectarse, también con lo de E-438 a
+E-441 instalado. Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS

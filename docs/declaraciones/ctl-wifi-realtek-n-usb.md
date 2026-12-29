@@ -30,9 +30,9 @@ No tiene zonas protegidas.
 - Al desenchufar, el transporte contesta `Ausente` y no vuelve a encolar.
 
 ## Pruebas
-Ninguna automática. El 8188EUS `0bda:8179` ve las redes en la máquina real, pero no se
-conectó (2026-12-28 y, con lo de E-438 instalado, 2026-12-29); lo de E-444 está sin probar y
-los demás chips también. Datos según
+Ninguna automática. El 8188EUS `0bda:8179` funciona bien en la máquina real (dicho por César el
+2026-12-29, con lo de E-444); antes veía las redes sin conectarse. Los demás chips están sin
+probar. Datos según
 [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta

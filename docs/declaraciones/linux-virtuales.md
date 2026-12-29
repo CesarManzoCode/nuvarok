@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: [E-313, E-314, E-317, E-442]
+errores: [E-313, E-314, E-317, E-442, E-447, E-448]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -40,7 +40,10 @@ muestran depende del hilo que pregunta.
   `ioctl` y sirven para `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
   `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
 - Falta: `/proc/<pid>/net` es la red de quien lee, no la de `<pid>`; `cgroup2`
-  solo tiene la raíz.
+  solo tiene la raíz; no hay `/proc/1` ([E-447](../errores/E-447.md)).
+- Faltan los aparatos de la máquina ([E-448](../errores/E-448.md)): `/sys/bus/pci/devices` y `/sys/bus/usb/devices` no existen
+  (`lspci` sale vacío), ni `/sys/class/dmi/id`; `/proc/partitions` solo trae el encabezado (`lsblk` no lista discos), y
+  `/sys/class/hwmon` y `/sys/class/drm` están vacías.
 - `/proc/sysvipc` sale de `eventos::proc_sysvipc`, según la distribución.
 - Abrir `/proc/<pid>/fd/N` de algo sin ruta: una tubería da otro extremo, una
   terminal se vuelve a abrir, un socket y los descriptores anónimos dan `ENXIO`.
