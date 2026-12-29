@@ -37,6 +37,7 @@ use crate::mac::FILTRO_RECEPCION;
 use crate::ordenes::{Ordenes, confirma_ahorro};
 use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, informe_de_entrega_be, paquetes_be};
 use crate::red::Firmware;
+use crate::reparto::{Actividad, Bluetooth, Red};
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
 use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac, puerto};
@@ -127,6 +128,9 @@ pub struct Radio {
     sin_lugar: u8,
     /// Lo que llegó mientras se esperaba una calibración (802.11be).
     apartados: Apartados,
+    bluetooth: Bluetooth,
+    /// Bytes recibidos y enviados en la revisión anterior.
+    trafico: (u64, u64),
     /// Qué silicio es un 8922D; los demás no lo necesitan.
     pub silicio: Option<be::d::Silicio>,
 }
@@ -144,7 +148,12 @@ impl Radio {
     ) -> Radio {
         let tablas = Tablas::nuevas(&archivo, fabrica.rfe);
         let lazo = tssi::Datos::nuevos(par.chip, &archivo, &fabrica, par.phycap_dir);
+        let bluetooth = Bluetooth::nuevo(par.chip, imagen.numero, fabrica.rfe, corte, fabrica.bt);
+        let mut diario = diario;
+        diario.extend(bluetooth.aviso(&imagen.version));
         Radio {
+            bluetooth,
+            trafico: (0, 0),
             lazo,
             predistorsion: None,
             tablas,
@@ -248,6 +257,7 @@ impl Radio {
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
         calibracion::al_encender(r, chip, self.fabrica.rfe).con("calibrar la radio")?;
         coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
+        self.bluetooth.encender(r, &mut ordenes, self.par).con("preparar el reparto con el Bluetooth")?;
         potencia::iniciar(r, chip)?;
         if chip != Chip::R8852a {
             banda_base::camino_de_recepcion(r, chip)?;
@@ -315,6 +325,7 @@ impl Radio {
             let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
                 .con("encender la radio")?;
             coexistencia::iniciar_be(r, self.fabrica.rfe, corte)?;
+            self.bluetooth.encender(r, &mut ordenes, par).con("preparar el reparto con el Bluetooth")?;
             phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte, None).con("sintonizar el canal")?;
             BandaBase::R8922a(Box::new(ganancias))
         };
@@ -408,6 +419,7 @@ impl Radio {
         self.conexion.olvidar();
         self.regs.bus.abandonar(&mut self.por_contar);
         self.regs.bus.callar();
+        self.bluetooth.apagar(&mut self.regs);
         Bus::parar(&mut self.regs, self.par.chip);
         self.regs.bus.energia(false);
         let apagado = encendido::apagar(&mut self.regs, self.par.chip, self.corte);
@@ -605,6 +617,38 @@ impl Radio {
         self.tras_ahorro(dormia)?;
         self.regs.comprobar("llevar la red")?;
         Ok(v)
+    }
+
+    fn red_para_bluetooth(&self) -> Option<Red> {
+        let (punto, conectada, _, clientes) = self.conexion.resumen()?;
+        let s = Sintonia::de(&self.canal).ok()?;
+        let banda = if s.seis { 2 } else { u8::from(s.cinco) };
+        Some(Red { punto, conectada, clientes, banda, ancho: s.ancho, canal: s.central })
+    }
+
+    /// Le dice al firmware qué turnos tocan según lo que hacen los dos.
+    fn seguir_bluetooth(&mut self, red: Option<Red>) -> Result<(), Fallo> {
+        let (rx, tx) = (self.cuentas.rx_bytes, self.cuentas.tx_bytes);
+        let (antes_rx, antes_tx) = core::mem::replace(&mut self.trafico, (rx, tx));
+        let (rx, tx) = (rx.wrapping_sub(antes_rx), tx.wrapping_sub(antes_tx));
+        let asocia = self.conexion.resumen().is_some_and(|(_, _, a, _)| a);
+        let actividad = if self.recorriendo {
+            Actividad::Recorre
+        } else if asocia {
+            Actividad::Asocia
+        } else if rx.saturating_add(tx) > 125_000 {
+            // Más de un megabit por segundo.
+            Actividad::Ocupada { subida: tx > rx }
+        } else {
+            Actividad::Ociosa
+        };
+        // Dormido solo se está sin Bluetooth conectado: no hay nada que poner.
+        if self.suspendida || self.conexion.dormido() {
+            return Ok(());
+        }
+        let Some(e) = &mut self.encendido else { return Ok(()) };
+        self.bluetooth.seguir(&mut self.regs, &mut e.ordenes, self.par, red.as_ref(), actividad)?;
+        self.regs.comprobar("repartir con el Bluetooth")
     }
 
     /// Lo que el 8922D necesita al entrar o salir del ahorro.
@@ -959,8 +1003,20 @@ impl ControladorWifi for Radio {
             n.hay_lugar = core::mem::take(&mut self.sin_lugar);
         }
         self.repartir(Vec::new(), &mut n);
+        // Con turnos que protegen al wifi con tramas nulas no se duerme.
+        let red = self.red_para_bluetooth();
+        self.conexion.sin_dormir = self.bluetooth.mirar(&mut self.regs, red.as_ref());
+        if self.conexion.sin_dormir
+            && self.conexion.dormido()
+            && let Err(f) = self.en_red(|c, fw, _| c.despertar(fw))
+        {
+            self.anotar(format!("salir del ahorro por el Bluetooth: {}", f.texto));
+        }
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
             self.anotar(format!("revisar la red: {}", f.texto));
+        }
+        if let Err(f) = self.seguir_bluetooth(red) {
+            self.anotar(format!("reparto con el Bluetooth: {}", f.texto));
         }
         if self.encendido.is_some() && !self.recorriendo {
             let ancho = self.medio().ancho;

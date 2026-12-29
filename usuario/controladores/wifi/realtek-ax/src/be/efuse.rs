@@ -180,6 +180,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, 
     let fabrica = Fabrica {
         mac,
         rfe: byte(0xca),
+        bt: [byte(0xcd), byte(0xce)],
         pais: [byte(0), byte(1)],
         cristal: byte(0xb9),
         arranque_seguro: seguro.get(2..4) != Some(&[0xff, 0xff][..]),

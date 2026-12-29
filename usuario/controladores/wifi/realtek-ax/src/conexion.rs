@@ -91,6 +91,8 @@ pub struct Conexion {
     pendientes: Vec<u16>,
     ahorro: Ahorro,
     dormido: bool,
+    /// El reparto con el Bluetooth pide no entrar al ahorro.
+    pub sin_dormir: bool,
     /// Tramas enviadas desde la última revisión.
     actividad: u32,
     tramas_guardadas: bool,
@@ -1150,6 +1152,19 @@ impl Conexion {
         self.dormido
     }
 
+    /// La red propia como la necesita el reparto con el Bluetooth: si es un
+    /// punto, si ya hay alguien autorizado, si se está asociando y cuántos.
+    pub fn resumen(&self) -> Option<(bool, bool, bool, u8)> {
+        let punto = match self.modo()? {
+            Modo::Estacion => false,
+            Modo::PuntoAcceso => true,
+            Modo::Monitor => return None,
+        };
+        let autorizadas = self.estaciones.iter().filter(|o| o.estado == EstadoEstacion::Autorizada).count();
+        let asocia = !punto && autorizadas == 0 && !self.estaciones.is_empty();
+        Some((punto, autorizadas > 0, asocia, autorizadas.min(255) as u8))
+    }
+
     /// Cada segundo: si se pidió ahorro y la estación unida no envió nada, el
     /// chip pasa a dormir entre balizas.
     /// Anota la señal de una trama recibida de una estación propia.
@@ -1174,7 +1189,7 @@ impl Conexion {
     pub fn revisar(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         let quieta = core::mem::take(&mut self.actividad) == 0;
         let autorizada = self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada);
-        if quieta && !self.dormido && self.ahorro.activo && self.modo() == Some(Modo::Estacion) && autorizada {
+        if quieta && !self.dormido && !self.sin_dormir && self.ahorro.activo && self.modo() == Some(Modo::Estacion) && autorizada {
             fw.ahorro(0, true).con("entrar al ahorro")?;
             if self.segundo_activo() {
                 fw.ahorro(MACID_SEGUNDO, true).con("entrar al ahorro en el segundo enlace")?;

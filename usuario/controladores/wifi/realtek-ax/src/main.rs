@@ -46,6 +46,7 @@ mod puerto;
 mod radio;
 mod recepcion;
 mod red;
+mod reparto;
 mod sdio;
 mod sintonia;
 mod sintonia_8852a;

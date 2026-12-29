@@ -36,6 +36,9 @@ pub struct Fabrica {
     pub tssi_6: [[u8; 32]; 2],
     /// La temperatura a la que se calibró cada cadena (`0xff` sin escribir).
     pub termica: [u8; 2],
+    /// Cómo lleva el Bluetooth y las antenas (bytes 0xcd y 0xce; solo el
+    /// 8922D los usa).
+    pub bt: [u8; 2],
     /// La zona de capacidades de la memoria física, desde `phycap_dir`.
     pub capacidades: Vec<u8>,
 }
@@ -167,6 +170,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         mac,
         cristal: byte(0x2b9),
         rfe: byte(0x2ca),
+        bt: [0xff; 2],
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
         ganancia_rx,
