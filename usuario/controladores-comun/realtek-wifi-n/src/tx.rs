@@ -150,7 +150,9 @@ pub(crate) fn descriptor(chip: Chip, p: &Pedido, largo: u16) -> ([u32; 10], usiz
         if corto {
             d[4] |= 1 << 24;
         }
-        if p.gi_corto {
+        // El intervalo de guarda corto solo existe en las tasas HT: con las demás el
+        // chip manda una trama que nadie entiende (E-449).
+        if p.gi_corto && p.tasa.is_none_or(|t| t >= TASA_MCS0) {
             d[5] |= 1 << 6;
         }
         d[4] |= tasa_rts;

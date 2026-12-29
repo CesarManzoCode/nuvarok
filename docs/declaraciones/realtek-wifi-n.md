@@ -51,7 +51,7 @@ desde `herramientas/`.
 ## Pruebas
 Ninguna automática. En la máquina real el 8188EUS por USB funciona bien (dicho por César el
 2026-12-29, con lo de E-444). Antes veía las redes sin conectarse, también con lo de E-438 a
-E-441 instalado. En tres pruebas posteriores de ese día no completó la conexión, sin causa conocida (E-449). Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+E-441 instalado. En tres pruebas posteriores de ese día no completó la conexión, por el intervalo de guarda corto en tramas que no son HT; corregido y probado en una máquina virtual con la antena (E-449). Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS
