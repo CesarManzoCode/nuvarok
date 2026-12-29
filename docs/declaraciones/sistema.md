@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282, E-288, E-389, E-420]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""

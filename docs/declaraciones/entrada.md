@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entrada
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb, archivos-cliente]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
-errores: [E-430]
+errores: [E-430, E-433]
 zonas_protegidas:
   - ruta: usuario/entrada/src/servicio.rs#basica_completa
     huella: ""
@@ -24,7 +24,7 @@ volante en un solo flujo. Sus aparatos propios los manejan módulos de la famili
 maneja [usb](usb.md) por sí mismo le llegan como suscriptor de `usb`. Los mandos a
 distancia de los sintonizadores los publica [camara](camara.md) y los toma
 [ctl-entrada-remoto](ctl-entrada-remoto.md).
-Las luces de un teclado que maneja `usb` se encienden pidiéndoselo a `usb`.
+Las luces de un teclado que maneja `usb` se encienden pidiéndoselo a `usb`, que dice cuáles tiene.
 Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [inicio](inicio.md) después de `usb`. Investigación:
 [I-082](../investigacion/externa/I-082.md).

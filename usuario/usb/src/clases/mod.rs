@@ -217,6 +217,10 @@ pub trait Manejador {
     fn suelta(&self) -> Option<String> {
         None
     }
+    /// Cuáles luces de teclado tiene, en los mismos bits que `luces`.
+    fn luces_que_tiene(&self) -> u8 {
+        0
+    }
     /// Las luces de un teclado (bits en el orden de los LED de HID). `None` si
     /// este manejador no tiene ninguna.
     fn luces(&mut self, _ctx: &mut dyn ContextoClase, _luces: u8) -> Option<R<()>> {

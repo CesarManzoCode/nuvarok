@@ -1692,12 +1692,14 @@ impl Estado {
                 Accion::Suspender => {
                     if let Err(f) = self.suspender() {
                         println!("\nsistema: {}", f);
+                        self.repintar();
                     }
                 }
                 Accion::Apagar => self.apagar(s, energia::APAGAR),
                 Accion::Bloquear => {
                     if let Err(f) = self.bloquear() {
                         println!("\nsistema: {}", f);
+                        self.repintar();
                     }
                 }
                 a if !a.del_escritorio() => {
@@ -1727,6 +1729,7 @@ impl Estado {
                 && let Err(f) = c.fijar("teclado.activa", nombre, None)
             {
                 println!("\nsistema: no se anotó la distribución puesta: {}", f);
+                self.repintar();
             }
             match &self.terminal {
                 Some(t) if matches!(self.modo, Modo::Terminal) => {

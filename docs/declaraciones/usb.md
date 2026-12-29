@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, controlador, catalogo, red, programas, llamadas, usb-almacen]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059, D-061]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288, E-433]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -357,7 +357,8 @@ trait ContextoClase {   // lo que el controlador da al manejador
 ### HID (`clases/hid.rs`, `clases/hid_reporte.rs`)
 Solo las interfaces de teclado y ratón de arranque (clase 3, subclase 1, protocolo 1 o 2) con
 endpoint de interrupción de entrada. Las demás HID quedan libres: se publican y las toman los
-módulos de `entrada`. `LUCES` enciende los LED de un teclado con `SET_REPORT`. Por cada una:
+módulos de `entrada`. `LUCES` enciende los LED de un teclado con `SET_REPORT`; cuáles tiene cada aparato, según su
+descriptor, lo dice `EntradaUsb::luces` ([E-433](../errores/E-433.md)). Por cada una:
 1. Lee el descriptor de reporte y lo interpreta (variables y matrices,
    identificadores de reporte, valores con signo, páginas de teclado,
    escritorio —ratón, rueda— y consumidor). Sirve cualquier forma de reporte,
@@ -547,7 +548,7 @@ conexión o desconexión).
 aparato, concentrador), velocidad, nivel, ranura, puerto raíz, puerto,
 estado, ruta, ids, versión USB, clase, subclase, protocolo, interfaces (con
 un resumen de las cuatro primeras: clase y si alguien la atiende), puertos
-(los de un concentrador o controlador), nombre del aparato del administrador,
+(los de un concentrador o controlador), luces de teclado que tiene, nombre del aparato del administrador,
 producto, fabricante y manejadores. `EventoUsb` (208 bytes): tipo (`TECLA`,
 `RATON`, `CONEXION`, `DESCONEXION`; `RESINCRONIZADO` = 100 queda reservado para avisar a un suscriptor que perdió eventos), aparato de
 origen, instante, y según el tipo la tecla, el movimiento o la entrada del

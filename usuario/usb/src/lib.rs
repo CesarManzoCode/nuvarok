@@ -301,7 +301,10 @@ pub struct EntradaUsb {
     pub resumen: [ResumenInterfaz; MAX_INTERFACES_RESUMEN],
     /// Puertos del concentrador (o del controlador).
     pub puertos: u8,
-    pub _relleno2: [u8; 3],
+    /// Luces de teclado que tiene (bits en el orden de los LED de HID); 0 si
+    /// ninguna, aunque tenga teclas.
+    pub luces: u8,
+    pub _relleno2: [u8; 2],
     /// Controlador: su nombre en el administrador de aparatos (`usb0`).
     pub aparato: [u8; LARGO_APARATO],
     /// Cadena de producto del aparato, si la tiene.

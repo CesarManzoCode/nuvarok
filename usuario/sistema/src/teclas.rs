@@ -90,12 +90,12 @@ impl Ejecutor {
                 self.microfonos.push((x.id, u32::from(x.volumen)));
                 s.volumen_entrada(x.id, 0).map_err(fallo)?;
             }
-            println!("\nsistema: micrófono callado");
+            println!("sistema: micrófono callado");
         } else {
             for (id, v) in core::mem::take(&mut self.microfonos) {
                 s.volumen_entrada(id, v).map_err(fallo)?;
             }
-            println!("\nsistema: micrófono abierto");
+            println!("sistema: micrófono abierto");
         }
         Ok(())
     }
@@ -168,7 +168,7 @@ impl Ejecutor {
                 fijar(clave, if v == "como_quedo" { "si" } else { v })?;
             }
         }
-        println!("\nsistema: modo avión {}", if entra { "puesto" } else { "quitado" });
+        println!("sistema: modo avión {}", if entra { "puesto" } else { "quitado" });
         Ok(())
     }
 
@@ -265,7 +265,7 @@ impl Ejecutor {
             return Err(String::from("no hay panel táctil"));
         }
         self.panel_apagado = !encender;
-        println!("\nsistema: panel táctil {}", if encender { "encendido" } else { "apagado" });
+        println!("sistema: panel táctil {}", if encender { "encendido" } else { "apagado" });
         Ok(())
     }
 
@@ -277,7 +277,7 @@ impl Ejecutor {
         };
         self.configuracion.fijar("camara.permiso", &nuevo, None).map_err(|f| f.to_string())?;
         self.camara_antes = antes;
-        println!("\nsistema: cámaras: {nuevo}");
+        println!("sistema: cámaras: {nuevo}");
         Ok(())
     }
 
@@ -289,7 +289,7 @@ impl Ejecutor {
             _ => "ahorro",
         };
         self.configuracion.fijar("energia.perfil", nuevo, None).map_err(|f| f.to_string())?;
-        println!("\nsistema: perfil {nuevo}");
+        println!("sistema: perfil {nuevo}");
         let Some(e) = self.equipo() else { return Ok(()) };
         let partes = e.plataforma.listar().map_err(|f| f.to_string())?;
         let Some(p) = partes.iter().find(|p| p.clase == Clase::Perfil) else { return Ok(()) };
@@ -373,7 +373,8 @@ impl Teclas {
                 let mut l = Lector(&m.datos);
                 let (Ok(que), Ok(n)) = (l.u32(), l.u32()) else { continue };
                 if let Err(t) = e.hacer(que, n as i32) {
-                    println!("\nsistema: tecla especial: {}", t);
+                    // Las luces siguen al estado del teclado: nadie las pidió con una tecla.
+                    println!("sistema: {}{}", if que == LUCES { "" } else { "tecla especial: " }, t);
                 }
             }
             0i64

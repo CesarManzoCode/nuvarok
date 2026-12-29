@@ -124,14 +124,12 @@ fn entregar(_: u32, e: &EntradaAparato, que: Obtenido) -> Result<Entrega, Fallo>
     })
 }
 
-fn capacidades_de_usb(clase_aparato: u32) -> Capacidades {
+fn capacidades_de_usb(clase_aparato: u32, luces: u8) -> Capacidades {
     let mut c = Capacidades::default();
     if clase_aparato & clase::RATON != 0 {
         c.botones = alloc::vec![1, 2, 3];
     }
-    if clase_aparato & clase::TECLADO != 0 {
-        c.luces = luz::BLOQ_NUM | luz::BLOQ_MAYUS | luz::BLOQ_DESPL;
-    }
+    c.luces = u32::from(luces) & (luz::BLOQ_NUM | luz::BLOQ_MAYUS | luz::BLOQ_DESPL);
     c
 }
 
@@ -282,7 +280,9 @@ impl Servicio {
     }
 
     fn agregar_usb(&mut self, e: &EntradaUsb) -> Option<u32> {
-        if let Some(a) = self.aparatos.iter().find(|a| a.origen == Origen::Usb(e.id)) {
+        if let Some(a) = self.aparatos.iter_mut().find(|a| a.origen == Origen::Usb(e.id)) {
+            // Si lo dio a conocer una tecla, sus luces no se sabían.
+            a.info.capacidades.luces = capacidades_de_usb(0, e.luces).luces;
             return Some(a.id);
         }
         let manejador = e.manejador();
@@ -306,7 +306,7 @@ impl Servicio {
             version: e.bcd_dispositivo,
             conexion: Conexion::Usb,
             ruta: format!("usb{}:{}", e.controlador, e.ranura),
-            capacidades: capacidades_de_usb(que),
+            capacidades: capacidades_de_usb(que, e.luces),
         };
         self.agregar(Origen::Usb(e.id), info)
     }
@@ -321,7 +321,7 @@ impl Servicio {
             clase: que,
             nombre: String::from("aparato USB"),
             conexion: Conexion::Usb,
-            capacidades: capacidades_de_usb(que),
+            capacidades: capacidades_de_usb(que, 0),
             ..InfoAparato::default()
         };
         self.agregar(Origen::Usb(dispositivo), info)
@@ -574,7 +574,12 @@ impl Servicio {
 
     pub fn luces_de_usb(&mut self, aparato: u32, luces: u32) -> Result<(), Error> {
         let Some(u) = &self.usb else { return Err(Error::NoEncontrado) };
-        u.cliente.luces(aparato, luces).inspect_err(|e| eprintln!("entrada: usb: LUCES: {} ({:?})", e.nombre(), e))
+        let hecho = u.cliente.luces(aparato, luces);
+        // Lo dice quien las pidió.
+        if let Err(e) = &hecho {
+            self.anotar(format!("usb: LUCES: {} ({:?})", e.nombre(), e));
+        }
+        hecho
     }
 
     /// Enciende en los teclados de los módulos los bloqueos vigentes.

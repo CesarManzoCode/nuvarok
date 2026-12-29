@@ -146,6 +146,7 @@ impl Controlador {
             subclase: d.info.subclase,
             protocolo: d.info.protocolo,
             puertos: d.hub.as_ref().map_or(0, |h| h.n_puertos),
+            luces: d.manejadores.iter().filter_map(|m| m.objeto.as_ref()).fold(0, |l, o| l | o.luces_que_tiene()),
             ..EntradaUsb::default()
         };
         if let Some(c) = &d.config {

@@ -342,6 +342,12 @@ impl Descriptor {
         )
     }
 
+    /// Las luces que puede encender `informe_de_luces` (bit 0 = uso 1).
+    pub fn luces_que_tiene(&self) -> u8 {
+        let Some(&(id, ..)) = self.luces.first() else { return 0 };
+        self.luces.iter().filter(|l| l.0 == id && (1..=5).contains(&l.2)).fold(0, |m, l| m | 1 << (l.2 - 1))
+    }
+
     /// El informe de salida que enciende las luces de `luces` (bit 0 = uso 1):
     /// su número y sus bytes enteros, con el número delante si los hay.
     pub fn informe_de_luces(&self, luces: u8) -> Option<(u8, Vec<u8>)> {

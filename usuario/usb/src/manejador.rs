@@ -707,7 +707,7 @@ impl Servicio {
         self.conexiones[posicion].canal.responder(id, &bytes)
     }
 
-    /// `LUCES`: los LED de un teclado, o de todos.
+    /// `LUCES`: los LED de un teclado, o de todos los que tengan (puede que ninguno).
     fn luces(&mut self, posicion: usize, id: u32, aparato: u32, luces: u32) -> Result<(), Error> {
         let (mut cuantos, mut fallo) = (0u32, false);
         for c in &mut self.controladores {
@@ -715,7 +715,7 @@ impl Servicio {
             cuantos = cuantos.saturating_add(n);
             fallo |= f.is_some();
         }
-        if cuantos == 0 {
+        if cuantos == 0 && (fallo || aparato != 0) {
             return Err(if fallo { Error::FormatoInvalido } else { Error::NoEncontrado });
         }
         self.conexiones[posicion].canal.responder(id, bytes_de(&Respuesta { cantidad: cuantos, ..self.respuesta() }))

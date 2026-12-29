@@ -83,7 +83,7 @@ struct Estado {
     /// sin dibujarlo, sigue por el puerto serie y el registro, y vuelve a
     /// dibujar cuando el programa la suelta o para la pantalla de fallos.
     cedida: bool,
-    /// Proceso que escribió lo último (0 = el núcleo).
+    /// Hilo que escribió lo último (0 = el núcleo).
     ultimo: u64,
     columnas: usize,
     filas: usize,
@@ -353,8 +353,8 @@ pub fn mensaje(texto: &str) {
     CONSOLA.lock().intercalar(texto);
 }
 
-/// Lo que escribe el proceso `quien`. Una línea completa de uno no se mezcla
-/// con lo que otro dejó a medias; `completa` lo dice quien llama.
+/// Lo que escribe el hilo `quien`. Una línea completa de uno no se mezcla con
+/// lo que otro dejó a medias, aunque sean del mismo programa (E-433); `completa` lo dice quien llama.
 pub fn escribir_de(quien: u64, texto: &str, completa: bool) {
     let mut estado = CONSOLA.lock();
     if completa && quien != estado.ultimo {

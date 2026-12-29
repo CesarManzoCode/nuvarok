@@ -318,14 +318,21 @@ impl Manejador for Hid {
         Hid::tecla(ctx, pagina, codigo, estado_tecla::REPETIDA, modificadores);
     }
 
+    fn luces_que_tiene(&self) -> u8 {
+        match &self.descriptor {
+            Some(d) if d.tiene_teclado() => if self.arranque { 0x1f } else { d.luces_que_tiene() },
+            _ => 0,
+        }
+    }
+
     /// Enciende las luces del teclado que estén en `luces` (bit 0 Bloq Num,
     /// 1 Bloq Mayús, 2 Bloq Despl, 3 Composición, 4 Kana: los usos 1 a 5 de la
     /// página de LED) y apaga las demás.
     fn luces(&mut self, ctx: &mut dyn ContextoClase, luces: u8) -> Option<R<()>> {
-        let d = self.descriptor.as_ref()?;
-        if !d.tiene_teclado() {
+        if self.luces_que_tiene() == 0 {
             return None;
         }
+        let d = self.descriptor.as_ref()?;
         // En el protocolo de arranque el informe es siempre un byte sin número.
         let (id, informe) = if self.arranque { (0, alloc::vec![luces & 0x1f]) } else { d.informe_de_luces(luces)? };
         let pedido = SolicitudControl::nueva(
