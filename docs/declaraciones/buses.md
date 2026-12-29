@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/buses
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-314, E-420, E-430, E-432]
+errores: [E-045, E-314, E-420, E-430, E-432, E-435]
 zonas_protegidas:
   - ruta: usuario/buses/src/concesion.rs#puertos
     huella: ""
@@ -37,7 +37,7 @@ sueltos. Investigación: [I-064](../investigacion/externa/I-064.md) y
 | `pines` | un controlador GPIO como fuente de interrupciones del núcleo |
 | `espacios` | los espacios GeneralPurposeIo y GenericSerialBus del AML |
 | `lineas` | las líneas GPIO, para el ACPI, el AML y las interrupciones |
-| `sondeo` | memorias SPD, sus sensores y los controladores de luces de los SMBus |
+| `sondeo` | memorias SPD, sus sensores y, donde el bus deja escribirles, los controladores de luces de los SMBus ([E-435](../errores/E-435.md)) |
 | `paneles` | los paneles que además de PS/2 están en el SMBus, y el nombre del equipo para el 8042 |
 | `apple` | los aparatos SPI que Apple describe por `_DSM` |
 | `concesion` | los registros del chipset que no están en un BAR |

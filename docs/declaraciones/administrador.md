@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/administrador
 depende_de: [comun, biblioteca, controlador, aparatos, programas, llamadas, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
-errores: [E-023, E-045, E-288]
+errores: [E-023, E-045, E-288, E-434]
 zonas_protegidas:
   - ruta: usuario/administrador/src/main.rs#obtener
     huella: ""
@@ -116,6 +116,9 @@ dice de qué bus son y su `direccion` lleva el bit 31. Investigación:
 - Lo que se conecta después (`nombres_al_dia`) toma el primer número de su
   clase que nadie usó desde el arranque; ningún nombre dado cambia ni pasa a
   otro aparato, y lo que vuelve a la misma ruta recupera el suyo.
+- Los nombres son únicos en toda la lista: un aparato publicado o del ACPI no toma el de una
+  función PCI, ni al revés. Los PCI del arranque se numeran primero, así que los suyos no
+  dependen de lo que se conecte por USB ([E-434](../errores/E-434.md)).
 - Un aparato que responde y el núcleo no pudo registrar se llama `desconocido<n>`, con la ruta de la función del registro que estaba
   en ese lugar o, si no, `pci<seg>/bus<bb>/<dd>.<f>`.
 

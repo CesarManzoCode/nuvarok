@@ -5,7 +5,7 @@ capa: pieza
 codigo: [usuario/controladores/buses/i2c-designware, usuario/controladores/buses/i2c-amd-mp2, usuario/controladores/buses/smbus-intel, usuario/controladores/buses/smbus-piix4, usuario/controladores/buses/smbus-nvidia, usuario/controladores/buses/smbus-sis, usuario/controladores/buses/smbus-amd756, usuario/controladores/buses/smbus-amd8111, usuario/controladores/buses/smbus-asf, usuario/controladores-comun/buses, usuario/controlador/src/buses/concesion.rs]
 depende_de: [controlador, biblioteca, paquete-controladores]
 decisiones: [D-011, D-029, D-031, D-035]
-errores: []
+errores: [E-435]
 zonas_protegidas:
   - ruta: usuario/controladores-comun/buses/src/smbus.rs#Proteccion
     huella: ""
@@ -29,7 +29,7 @@ Buses I²C y SMBus como `BusI2c`:
 - `smbus-asf`: `AMDI001A`; siempre `NoSoportado`, porque solo escribe y por el puerto de las SPD.
 - PEC: `BusI2c::transferir_con_pec`. En I²C se calcula por programa; i801 (desde ICH4) lo pone el hardware; nForce y 8111, solo en palabras y bloques; MP2, solo en escrituras; PIIX4, SiS y AMD 756, `NoSoportado`.
 - `i2c-amd-mp2`: los dos buses del MP2 (`1022:15e6`), hasta 4095 bytes por mensaje.
-- `comun-buses`: la capa SMBus (traducción de tramos a operaciones) y la protección: en el FCH de AMD/Hygon/ATI y en los AMD 756 y 8111 **no se escribe nada**; en los demás SMBus no se escribe en 0x18–0x1f, 0x30–0x37 ni 0x48–0x5f.
+- `comun-buses`: la capa SMBus (traducción de tramos a operaciones) y la protección: en el FCH de AMD/Hygon/ATI y en los AMD 756 y 8111 **no se escribe nada**; en los demás SMBus no se escribe en 0x18–0x1f, 0x30–0x37 ni 0x48–0x5f. `BusI2c::se_escribe` lo dice antes de intentarlo ([E-435](../errores/E-435.md)).
 - `buses::concesion`: los SMBus del chipset usan puertos que no son de un BAR. El servicio entrega `AparatoModulo::Otro { bus: "pci-puertos", conexion: Box<PciConcedido> }`, elegido con `Regla::otro("pci-puertos", "vvvv:dddd")`.
 
 ## Se toca libremente

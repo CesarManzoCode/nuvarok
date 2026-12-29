@@ -32,6 +32,11 @@ pub trait BusI2c: Send + Sync {
     fn transferir(&self, direccion: u16, diez_bits: bool, velocidad: u32, tramos: &mut [Tramo<'_>], plazo_ms: u32) -> Result<(), Fallo>;
     /// Vuelve a dejar el bus usable si un aparato quedó sujetando la línea.
     fn recuperar(&self) -> Result<(), Fallo>;
+    /// `false` si este bus nunca deja escribir en `direccion`, para proteger la
+    /// placa. Leer un registro no cuenta como escribir.
+    fn se_escribe(&self, _direccion: u16) -> bool {
+        true
+    }
 
     /// Como `transferir`, con el byte de comprobación (PEC) de SMBus: se pone al
     /// final de lo que se escribe y se comprueba en lo que se lee. Un tramo

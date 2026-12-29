@@ -94,8 +94,15 @@ impl NoPci {
         Ok(d)
     }
 
-    /// El nombre del que está en `ruta`: el que ya tuvo, o el primer número libre.
-    fn nombrar(&mut self, ruta: &str, prefijo: &str) -> String {
+    /// Ruta y nombre de todos los que hubo.
+    pub fn nombres(&self) -> &[(String, String)] {
+        &self.nombres
+    }
+
+    /// El nombre del que está en `ruta`: el que ya tuvo, o el primer número que
+    /// no usó ninguno, tampoco una función PCI (`de_pci`): se piden por nombre en
+    /// la misma lista.
+    fn nombrar(&mut self, ruta: &str, prefijo: &str, de_pci: &[(String, String)]) -> String {
         if let Some((_, nombre)) = self.nombres.iter().find(|(r, _)| r == ruta) {
             return nombre.clone();
         }
@@ -107,7 +114,7 @@ impl NoPci {
         let mut numero = 0u32;
         let nombre = loop {
             let nombre = format!("{}{}", prefijo, numero);
-            if !self.nombres.iter().any(|(_, n)| *n == nombre) {
+            if !self.nombres.iter().chain(de_pci).any(|(_, n)| *n == nombre) {
                 break nombre;
             }
             numero += 1;
@@ -118,8 +125,8 @@ impl NoPci {
 
     /// Lee los aparatos de ACPI que alguien puede manejar: los que tienen
     /// identificador, funcionan, no son la descripción de una función PCI (esos
-    /// se toman como PCI) y no los atiende el núcleo.
-    pub fn enumerar_acpi(&mut self, pci: &[EntradaAparato]) -> Result<(), Error> {
+    /// se toman como PCI) y no los atiende el núcleo. `nombres_pci`: los ya dados.
+    pub fn enumerar_acpi(&mut self, pci: &[EntradaAparato], nombres_pci: &[(String, String)]) -> Result<(), Error> {
         let Some(recurso) = &self.acpi else { return Ok(()) };
         let infos = AparatoAcpi::enumerar(recurso)?;
         // La dirección con que quedó cada uno, para sus hijos.
@@ -144,7 +151,7 @@ impl NoPci {
             let direccion = self.nueva_direccion()?;
             direcciones.push(direccion);
             let ruta = ruta_corta(&format!("acpi:{}", info.ruta()));
-            let nombre = self.nombrar(&ruta, "acpi");
+            let nombre = self.nombrar(&ruta, "acpi", nombres_pci);
             let mut e = EntradaAparato { direccion, padre, bus: codigo_bus::ACPI, ..EntradaAparato::default() };
             fijar_texto(&mut e.nombre, &nombre);
             fijar_texto(&mut e.ruta, &ruta);
@@ -263,7 +270,7 @@ impl Servicio {
         let direccion = self.otros.nueva_direccion()?;
         let clave = self.nueva_clave();
         self.puerto.observar(&canal, clave, senales::PAR_CERRADO, modo_espera::UNA_VEZ)?;
-        let nombre = self.otros.nombrar(ruta, texto(&c.nombre));
+        let nombre = self.otros.nombrar(ruta, texto(&c.nombre), &self.conocidos);
         let mut entrada =
             EntradaAparato { direccion, padre: if hay_padre { c.padre } else { SIN_PADRE }, bus, ..EntradaAparato::default() };
         fijar_texto(&mut entrada.nombre, &nombre);

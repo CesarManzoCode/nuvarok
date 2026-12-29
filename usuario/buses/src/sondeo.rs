@@ -76,9 +76,11 @@ pub(crate) fn sensores(bus: &dyn BusI2c, compuerta: &Compuerta, memorias: &[(u16
 const ENE: [u16; 18] = [0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x40, 0x4e, 0x4f, 0x66, 0x67, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77];
 
 /// Los ENE se reconocen solo leyendo: sus órdenes 0xA0 a 0xAF devuelven 0 a 15.
+/// Usarlos, hasta para leer un registro suyo, es escribirles: donde el bus no deja
+/// escribir no se buscan.
 pub(crate) fn luces(bus: &dyn BusI2c, compuerta: &Compuerta, ocupadas: &[u16]) -> Vec<u16> {
     ENE.into_iter()
-        .filter(|d| !ocupadas.contains(d))
+        .filter(|d| !ocupadas.contains(d) && bus.se_escribe(*d))
         .filter(|&d| (0..16u8).all(|i| leer(bus, compuerta, d, 0xa0 + i).is_ok_and(|v| v == i)))
         .collect()
 }

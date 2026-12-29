@@ -140,7 +140,7 @@ impl Servicio {
         };
         servicio.leer_lista().map_err(|e| ("AparatoEnumerar", e))?;
         // Sin ellos el servicio sirve igual para todo lo demás.
-        if let Err(e) = servicio.otros.enumerar_acpi(&servicio.lista) {
+        if let Err(e) = servicio.otros.enumerar_acpi(&servicio.lista, &servicio.conocidos) {
             eprintln!("administrador: no se pudieron leer los aparatos de ACPI: {} ({:?})", e.nombre(), e);
         }
         servicio.agregar_conexion(canal, None).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
@@ -161,7 +161,9 @@ impl Servicio {
             indice += 1;
         }
         let rutas = rutas(&infos);
-        let nombres = nombres_al_dia(&infos, &rutas, &self.conocidos);
+        // Los nombres son de toda la lista: tampoco se repite uno publicado.
+        let dados: Vec<(String, String)> = self.conocidos.iter().chain(self.otros.nombres()).cloned().collect();
+        let nombres = nombres_al_dia(&infos, &rutas, &dados);
         for par in rutas.iter().cloned().zip(nombres.iter().cloned()) {
             if !self.conocidos.contains(&par) {
                 self.conocidos.push(par);

@@ -59,17 +59,15 @@ pub enum Proteccion {
 }
 
 impl Proteccion {
-    fn permite(self, direccion: u16, operacion: &Operacion) -> Result<(), Fallo> {
-        if !operacion.modifica() {
-            return Ok(());
+    fn se_escribe(self, direccion: u16) -> bool {
+        match self {
+            Proteccion::SoloLectura => false,
+            Proteccion::Memorias => !matches!(direccion, 0x18..=0x1f | 0x30..=0x37 | 0x48..=0x5f),
         }
-        let negar = match self {
-            Proteccion::SoloLectura => true,
-            Proteccion::Memorias => {
-                matches!(direccion, 0x18..=0x1f | 0x30..=0x37 | 0x48..=0x5f)
-            }
-        };
-        if negar {
+    }
+
+    fn permite(self, direccion: u16, operacion: &Operacion) -> Result<(), Fallo> {
+        if operacion.modifica() && !self.se_escribe(direccion) {
             return Err(Fallo::nuevo(
                 Causa::Rechazado,
                 format!("no se escribe en la dirección {:#04x} de este SMBus: ahí puede haber memoria SPD o un regulador de voltaje", direccion),
@@ -186,6 +184,10 @@ impl<A: Anfitrion> BusI2c for BusSmbus<A> {
 
     fn velocidad_maxima(&self) -> u32 {
         100_000
+    }
+
+    fn se_escribe(&self, direccion: u16) -> bool {
+        self.proteccion.se_escribe(direccion)
     }
 
     fn tramo_maximo(&self) -> usize {

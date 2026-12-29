@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/plataforma/rgb
 depende_de: [controlador, plataforma]
 decisiones: [D-011, D-021, D-029, D-035, D-061]
-errores: []
+errores: [E-435]
 zonas_protegidas: []
 ---
 
@@ -51,6 +51,8 @@ Ninguna: sin compilar ni probar en hardware.
   K95 Platinum SE usa la tabla del K95 Platinum sin haberlo confirmado.
 - Aura: el color por LED suelto de una tira, el color de una zona de efectos más allá del LED 16 y
   los firmware AULA3-AR32 (numeran distinto los canales).
+- ENE en los SMBus donde no se escribe nada (FCH de AMD, Hygon y ATI, AMD 8111): no se buscan ni
+  se manejan ([E-435](../errores/E-435.md)).
 - ENE de memoria: recolocarlas desde la dirección común (0x77) a una libre.
 - Gigabyte: efectos animados y tiras direccionables por LED.
 - MSI: en las placas nuevas, J_PIPE y JRGB solo se ofrecen en los modelos conocidos (el nombre
