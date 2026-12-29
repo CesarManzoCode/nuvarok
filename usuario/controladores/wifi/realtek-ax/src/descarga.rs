@@ -42,7 +42,9 @@ fn memoria_de_carga(r: &mut Regs<Bus>, chip: Chip, rep: &RepartoCarga) -> Result
 
     // Cuotas WDE: interfaz, procesador, entrada y entrada/salida del procesador.
     r.e32(0x8c40, 0);
-    r.e32(0x8c44, u32::from(rep.wde_wcpu));
+    // Por SDIO el procesador no tiene cuota mientras se carga.
+    let cuota = if r.via() == Via::Sdio { 0 } else { u32::from(rep.wde_wcpu) };
+    r.e32(0x8c44, cuota);
     r.e32(0x8c4c, 0);
     r.e32(0x8c50, 0);
     let cuantas = if chip == Chip::R8852c { 12 } else { 11 };

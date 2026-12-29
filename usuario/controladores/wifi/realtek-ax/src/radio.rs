@@ -228,6 +228,7 @@ impl Radio {
         }
         let r = &mut self.regs;
         encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+        r.bus.energia(true);
         // El ajuste del cristal de fábrica.
         let cristal = self.fabrica.cristal;
         if cristal != 0xff {
@@ -408,6 +409,7 @@ impl Radio {
         self.regs.bus.abandonar(&mut self.por_contar);
         self.regs.bus.callar();
         Bus::parar(&mut self.regs, self.par.chip);
+        self.regs.bus.energia(false);
         let apagado = encendido::apagar(&mut self.regs, self.par.chip, self.corte);
         // Los fallos de registro que quedaran son de antes de apagar.
         let _ = self.regs.comprobar("apagar la radio");
@@ -578,7 +580,7 @@ impl Radio {
             ancho: ancho_de(self.canal.ancho),
             segundo: self.partido.map(|c| (c.banda, ancho_de(c.ancho))),
             seguro: self.fabrica.arranque_seguro,
-            por_usb: self.regs.via() == Via::Usb,
+            por_usb: self.regs.via() != Via::Pcie,
         }
     }
 
@@ -850,6 +852,10 @@ impl Comun for Radio {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         self.suspendida = false;
+        if let Err(f) = self.regs.bus.tomar_tarjeta() {
+            self.ausente = true;
+            return Err(f);
+        }
         if self.regs.l32(0x00f0) == u32::MAX {
             self.ausente = true;
             return Err(Fallo::nuevo(Causa::Ausente, "el chip no responde al reanudar"));
@@ -949,6 +955,9 @@ impl ControladorWifi for Radio {
             }
         }
         let atascado = self.regs.bus.envejecer(&mut self.por_contar);
+        if self.regs.bus.recupero_lugar() {
+            n.hay_lugar = core::mem::take(&mut self.sin_lugar);
+        }
         self.repartir(Vec::new(), &mut n);
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
             self.anotar(format!("revisar la red: {}", f.texto));

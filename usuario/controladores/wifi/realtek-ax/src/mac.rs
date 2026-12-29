@@ -41,6 +41,10 @@ macro_rules! cuota {
 }
 
 cuota! {
+    PLE2 = [1536, 0, 16, 20, 13, 26, 360, 0, 32, 40, 8, 0];
+    PLE3 = [1536, 0, 1149, 20, 64, 1159, 1493, 0, 64, 128, 120, 0];
+    PLE34 = [320, 0, 16, 16, 26, 0, 178, 0, 16, 1, 8, 0];
+    PLE35 = [320, 0, 123, 16, 133, 0, 285, 0, 123, 1, 24, 0];
     PLE4 = [264, 0, 16, 20, 26, 13, 356, 0, 32, 40, 8, 0];
     PLE5 = [264, 0, 32, 20, 64, 13, 1101, 0, 64, 128, 120, 0];
     PLE18 = [147, 0, 16, 20, 17, 13, 89, 0, 32, 14, 8, 0];
@@ -64,6 +68,13 @@ cuota! {
 /// El reparto para una sola red, según el chip y la velocidad del bus.
 fn paginas(chip: Chip, via: Via, super_: bool) -> Option<Paginas> {
     let p = |wde, ple, wde_cuota, ple_min, ple_max| Some(Paginas { wde, ple, wde_cuota, ple_min, ple_max });
+    if via == Via::Sdio {
+        return match chip {
+            Chip::R8852a => p((768, 0), (3184, 16), [512, 196, 0, 60], &PLE2, &PLE3),
+            Chip::R8852b | Chip::R8851b => p((126, 2), (688, 16), [112, 8, 0, 6], &PLE34, &PLE35),
+            _ => None,
+        };
+    }
     let usb = via == Via::Usb;
     match (chip, usb) {
         (Chip::R8852a, false) => p((4095, 1), (1520, 16), [3792, 196, 0, 107], &PLE4, &PLE5),
@@ -131,7 +142,22 @@ static C8852C_USB: Canales = canales(
     0,
 );
 
+static C8852A_SDIO: Canales = canales([(2, 490); 8], [(2, 490); 4], 0);
+static C8852B_SDIO: Canales = canales(
+    [(2, 102), (2, 102), (2, 102), (2, 102), NADA, NADA, NADA, NADA],
+    [(2, 102), (2, 102), NADA, NADA],
+    DOS_GRUPOS,
+);
+
 fn flujo(chip: Chip, via: Via) -> Option<Flujo> {
+    if via == Via::Sdio {
+        let (canales, comunes): (&'static Canales, _) = match chip {
+            Chip::R8852a => (&C8852A_SDIO, (512, 0, 512, 104)),
+            Chip::R8852b | Chip::R8851b => (&C8852B_SDIO, (112, 0, 112, 0)),
+            _ => return None,
+        };
+        return Some(Flujo { canales, comunes, adelanto: [1, 40, 0, 0], lleno: [0; 4] });
+    }
     let usb = via == Via::Usb;
     let (canales, comunes, adelanto_usb): (&'static Canales, _, _) = match (chip, usb) {
         (Chip::R8852a, false) => (&C8852A_PCIE, (1896, 1896, 3792, 0), [0; 4]),
@@ -246,12 +272,17 @@ fn control_de_flujo(r: &mut Regs<Bus>, chip: Chip, f: &Flujo) -> Result<(), Fall
     r.e32(adelanto, u32::from(f.adelanto[0]) | u32::from(f.adelanto[1]) << 16);
     r.e32(maximo, u32::from(tope));
     r.e32(informe, u32::from(f.adelanto[2]) | u32::from(f.adelanto[3]) << 16);
-    let modo = u32::from(r.via() == Via::Usb);
+    let modo = match r.via() {
+        Via::Pcie => 0,
+        Via::Usb => 1,
+        Via::Sdio => 2,
+    };
     let v = r.l32(control) & !(0x3 << 1 | 0x3 << 4 | 0x3 << 10 | 0x3 << 6 | 0x3 << 8);
     let [datos, ordenes, informes, informes_altos] = f.lleno;
     r.e32(control, v | modo << 1 | datos << 4 | ordenes << 10 | informes << 6 | informes_altos << 8);
     r.poner32(control, 0x1 | 0x8);
     espera::pausa_us(10);
+    r.bus.repartir_paginas(f.canales, wp);
     r.comprobar("preparar el control de flujo")
 }
 
@@ -446,6 +477,7 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
     crate::averias::habilitar(r, false);
 
     match velocidad {
+        None if via == Via::Sdio => enlace::sdio_despues(r, chip),
         Some(v) => enlace::usb_despues(r, chip, v),
         None => enlace::pcie_despues(r, chip),
     }

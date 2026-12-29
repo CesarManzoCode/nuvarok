@@ -54,12 +54,14 @@ fn imagen_de(archivo: &Archivo, chip: Chip, corte: u8) -> Result<Imagen, Fallo> 
 fn leer_fabrica(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, u8), Fallo> {
     let chip = par.chip;
     let resultado = encendido::encender(r, chip, corte, None).con("encender el MAC").and_then(|()| {
+        r.bus.energia(true);
         if chip.es_be() {
             be::efuse::leer(r, par, corte).map(|(f, escrito)| (f, escrito.unwrap_or(corte)))
         } else {
             efuse::leer(r, par, corte).map(|f| (f, corte))
         }
     });
+    r.bus.energia(false);
     let apagado = encendido::apagar(r, chip, corte);
     let fabrica = resultado?;
     apagado?;
@@ -75,12 +77,13 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let bus = match aparato {
         AparatoModulo::Pci(a) => transporte::pcie(a, chip, &avisos)?,
         AparatoModulo::Usb(a) => transporte::usb(a, avisos)?,
+        AparatoModulo::Sdio(a) => transporte::sdio(a, avisos)?,
         otro => return Err(Fallo::nuevo(Causa::Argumento, format!("{} no llega por el bus {}", par.nombre, otro.bus()))),
     };
     if chip == Chip::R8922d && bus.via() == Via::Usb {
         return Err(Fallo::no_soportado("el 8922D por USB"));
     }
-    let via = if bus.via() == Via::Usb { "USB" } else { "PCIe" };
+    let via = bus.via().texto();
     let mut regs = Regs::nuevo(Box::new(bus));
     let corte = leer_corte(&mut regs, chip)?;
     let (fabrica, corte) = leer_fabrica(&mut regs, par, corte)?;

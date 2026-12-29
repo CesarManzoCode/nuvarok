@@ -127,10 +127,12 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
     let (fisica, arranque, capacidades) = (fisica?, arranque?, capacidades?);
     let logica = expandir(&fisica, par.efuse_seguro, par.efuse_logico)?;
 
-    // La MAC por USB va detrás de 0x88 bytes de la zona propia del bus.
+    // La MAC por USB va detrás de 0x88 bytes de la zona propia del bus; la de
+    // SDIO, en su propio sitio.
     let donde_mac = match (r.via(), par.chip) {
         (Via::Usb, Chip::R8852a) => 0x438,
         (Via::Usb, _) => 0x488,
+        (Via::Sdio, _) => 0x41a,
         _ => 0x400,
     };
     let byte = |d: usize| logica.get(d).copied().unwrap_or(0xff);
