@@ -22,6 +22,8 @@ const CR_BASE: u32 = r::CR_HCI_TXDMA_ENABLE
     | r::CR_SCHEDULE_ENABLE;
 const CR_MAC: u32 = r::CR_MAC_TX_ENABLE | r::CR_MAC_RX_ENABLE;
 const CR_EXTRA: u32 = r::CR_SECURITY_ENABLE | r::CR_CALTIMER_ENABLE;
+/// En `PAD_CTRL1` del 8188E: amplificadores y conmutador de antena como salidas fijas.
+const PATAS_8188E: u32 = 0x0008_0808;
 
 /// Espera sobre un registro, mostrando su último valor si vence.
 fn hasta(bus: &dyn Bus, que: &str, registro: u16, mascara: u32, valor: u32) -> Result<(), Fallo> {
@@ -111,6 +113,11 @@ pub(crate) fn encender(bus: &dyn Bus, v: &Variante) -> Result<(), Fallo> {
             m16(bus, r::APS_FSMCO, r::APS_FSMCO_HW_SUSPEND | r::APS_FSMCO_PCIE, 0);
             encender_mac(bus)?;
             m8(bus, r::LPLDO_CTRL, 1 << 4, 0);
+            // El apagado deja como salidas fijas las patas del amplificador y del
+            // conmutador de antena: vuelven al mando de la banda base (E-449).
+            m32(bus, r::PAD_CTRL1, PATAS_8188E, 0);
+            bus.escribir8(r::GPIO_PIN_CTRL + 1, 0);
+            bus.escribir8(r::GPIO_PIN_CTRL + 2, 0);
             bus.escribir16(r::CR, (CR_BASE | CR_EXTRA) as u16);
         }
         Chip::R8188F => {
@@ -505,7 +512,7 @@ pub(crate) fn apagar(bus: &dyn Bus, v: &Variante) {
             let s = bus.leer8(r::GPIO_IO_SEL);
             bus.escribir8(r::GPIO_IO_SEL, s << 4);
             m8(bus, r::GPIO_IO_SEL + 1, 0, 0x0f);
-            bus.escribir32(r::PAD_CTRL1, 0x0008_0808);
+            bus.escribir32(r::PAD_CTRL1, PATAS_8188E);
             bus.escribir8(r::RSV_CTRL, 0);
             bus.escribir32(r::GPIO_MUXCFG, 0);
         }

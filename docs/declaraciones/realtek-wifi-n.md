@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores-comun/realtek-wifi-n
 depende_de: [controlador, biblioteca, realtek-wifi]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314, E-438, E-439, E-440, E-441, E-444]
+errores: [E-314, E-438, E-439, E-440, E-441, E-444, E-449]
 zonas_protegidas: []
 ---
 
@@ -38,6 +38,8 @@ desde `herramientas/`.
 ## Dónde tener más cuidado
 - El orden del encendido, de las tablas y de las calibraciones es el del chip.
 - El chip puede llegar encendido por otro sistema: se apaga y se empieza de cero (E-438).
+- Lo que `apagar` cambia, `encender` lo devuelve: en el 8188E, las patas del amplificador y del conmutador de
+  antena. Entre los dos se reinicia el aparato en su bus (`Bus::renacer`), menos en los 8723 (E-449).
 - El reparto de páginas y el destino de las colas tienen que decir lo mismo para cada
   número de salidas (E-440).
 - `m8`, `m16` y `m32` quitan y luego ponen: las dos máscaras no se cruzan (E-441).
@@ -49,7 +51,7 @@ desde `herramientas/`.
 ## Pruebas
 Ninguna automática. En la máquina real el 8188EUS por USB funciona bien (dicho por César el
 2026-12-29, con lo de E-444). Antes veía las redes sin conectarse, también con lo de E-438 a
-E-441 instalado. Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+E-441 instalado. En otra prueba de ese día no completó la conexión; lo de E-449 está sin probar. Los demás chips están sin probar. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS
@@ -68,7 +70,7 @@ E-441 instalado. Los demás chips están sin probar. Los datos se cotejaron como
 - Una sola interfaz, además de la de monitor.
 - Cifrado GCMP y CCMP-256, y gestión de grupo, los hace el servicio o no los hay.
 - Una conexión que no se completa deja en el diario las tramas de gestión mandadas y
-  recibidas y el estado del envío; no dice si el punto acusó cada una.
+  recibidas, las oídas del punto, si el chip venía encendido y el estado del envío; no dice si el punto acusó cada una.
 - No hay resultado de envío por trama: `Enviada` solo llega con el recuento
   periódico del 8188E (sin marca). En los demás chips el servicio no sabe si el
   punto acusó, y `Medidas` no cuenta reintentos ni fallidas.

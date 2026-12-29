@@ -62,6 +62,8 @@ struct Peer {
     /// dirección. Dicen de qué lado se cortó una conexión que no se completó.
     gestion_tx: u32,
     gestion_rx: u32,
+    /// Todo lo que se le oyó, balizas incluidas.
+    oidas: u32,
 }
 
 struct Puesta {
@@ -94,6 +96,10 @@ pub struct Realtek<B: Bus> {
     claves: Claves,
     puestas: Vec<Puesta>,
     encendida: bool,
+    /// Se apagó el chip desde que el bus lo reinició: antes de encenderlo, se reinicia.
+    apagado: bool,
+    /// Otro sistema lo había dejado andando.
+    venia_encendido: bool,
     interfaz: Option<Interfaz>,
     monitor: Option<u8>,
     canal: Option<(u8, Canal)>,
@@ -233,6 +239,8 @@ impl<B: Bus> Realtek<B> {
             claves: Claves::nueva(chip::claves(chip)),
             puestas: Vec::new(),
             encendida: false,
+            apagado: false,
+            venia_encendido: false,
             interfaz: None,
             monitor: None,
             canal: None,
@@ -263,11 +271,30 @@ impl<B: Bus> Realtek<B> {
         }
     }
 
+    fn apagar_chip(&mut self) {
+        encendido::apagar(&self.bus, &self.v);
+        self.apagado = true;
+    }
+
     fn arrancar_chip(&mut self) -> Result<(), Fallo> {
         if self.v.bus == TipoBus::Usb && mac::alimentado(&self.bus, self.v.chip) {
             self.diario.anotar("el chip venía encendido de antes: se apaga y se empieza de cero");
-            encendido::apagar(&self.bus, &self.v);
+            self.venia_encendido = true;
+            self.apagar_chip();
             mac::comprobar(&self.bus, "apagar el chip que venía encendido")?;
+        }
+        if self.apagado {
+            // Los que además son Bluetooth no: el reinicio cortaría también al otro.
+            if !matches!(self.v.chip, Chip::R8723A | Chip::R8723B) {
+                if let Err(f) = self.bus.renacer() {
+                    let f = f.en("reiniciar el aparato tras apagar su chip");
+                    if self.bus.ausente() {
+                        return Err(f);
+                    }
+                    self.diario.avisar(format!("{}; se enciende sin ese reinicio", f));
+                }
+            }
+            self.apagado = false;
         }
         encendido::encender(&self.bus, &self.v)?;
         mac::paginas_y_colas(&self.bus, &self.v);
@@ -336,7 +363,7 @@ impl<B: Bus> Realtek<B> {
         self.bus.escribir16(r::RXFLTMAP2, 0);
         encendido::apagar_radio(&self.bus, &self.v);
         self.bus.parar();
-        encendido::apagar(&self.bus, &self.v);
+        self.apagar_chip();
         self.encendida = false;
         self.olvidar();
         let _ = self.bus.tomar_error();
@@ -729,6 +756,7 @@ impl<B: Bus> Realtek<B> {
             let Some(origen) = t.datos.get(10..16) else { continue };
             if let Some(p) = self.peers.iter_mut().find(|p| p.mac == origen) {
                 p.visto = reloj;
+                p.oidas = p.oidas.saturating_add(1);
                 if t.datos[0] >> 2 & 3 == 0 && propia.is_some_and(|m| t.datos[4..10] == m) {
                     p.gestion_rx = p.gestion_rx.saturating_add(1);
                 }
@@ -918,7 +946,7 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             }
             Err(f) => {
                 self.diario.avisar(format!("no se pudo encender: {}", f));
-                encendido::apagar(&self.bus, &self.v);
+                self.apagar_chip();
                 let _ = self.bus.tomar_error();
                 Err(f)
             }
@@ -1285,6 +1313,7 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
                     agregando: 0,
                     gestion_tx: 0,
                     gestion_rx: 0,
+                    oidas: 0,
                 });
                 self.peers.len() - 1
             }
@@ -1331,10 +1360,12 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             let sin_terminar = if self.bus.en_vuelo() { ", con envíos sin terminar en el USB o el bus" } else { "" };
             let (_, fallos) = self.bus.errores();
             self.diario.avisar(format!(
-                "no se completó la conexión: {} tramas de gestión mandadas al punto y {} recibidas de él{}; {} fallos del transporte al enviar; {}",
+                "no se completó la conexión: {} tramas de gestión mandadas al punto y {} recibidas de él{}; {} tramas oídas del punto; el chip {} encendido; {} fallos del transporte al enviar; {}",
                 p.gestion_tx,
                 p.gestion_rx,
                 sin_terminar,
+                p.oidas,
+                if self.venia_encendido { "venía" } else { "no venía" },
                 fallos,
                 mac::estado_del_envio(&self.bus)
             ));

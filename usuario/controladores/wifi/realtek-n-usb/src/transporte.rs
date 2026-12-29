@@ -246,6 +246,10 @@ impl Bus for Usb {
         self.salidas.len() as u8
     }
 
+    fn renacer(&mut self) -> Result<(), Fallo> {
+        self.aparato.reiniciar()
+    }
+
     fn arrancar(&mut self) -> Result<(), Fallo> {
         self.parado = false;
         while self.lecturas.len() < LECTURAS {

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/wifi/realtek-n-usb
 depende_de: [controlador, biblioteca, realtek-wifi-n]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314, E-438, E-444]
+errores: [E-314, E-438, E-444, E-449]
 zonas_protegidas: []
 ---
 
@@ -27,11 +27,13 @@ No tiene zonas protegidas.
 ## Dónde tener más cuidado
 - Cada lectura trae varias tramas con largos del aparato.
 - Al parar hay que cancelar y recoger todo lo encolado.
+- Después de apagar el chip se reinicia el aparato en el USB, sin lecturas ni envíos encolados (E-449).
 - Al desenchufar, el transporte contesta `Ausente` y no vuelve a encolar.
 
 ## Pruebas
 Ninguna automática. El 8188EUS `0bda:8179` funciona bien en la máquina real (dicho por César el
-2026-12-29, con lo de E-444); antes veía las redes sin conectarse. Los demás chips están sin
+2026-12-29, con lo de E-444); antes veía las redes sin conectarse. En otra prueba
+de ese día no completó la conexión; lo de E-449 está sin probar. Los demás chips están sin
 probar. Datos según
 [I-095](../investigacion/externa/I-095.md).
 

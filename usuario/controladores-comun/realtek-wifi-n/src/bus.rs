@@ -71,6 +71,11 @@ pub trait Bus {
     fn preparar_mac(&mut self) -> Result<(), Fallo> {
         Ok(())
     }
+    /// Reinicia el aparato en su bus después de apagar el chip, para que vuelva como
+    /// recién conectado. Donde el bus no lo tiene, no hace nada.
+    fn renacer(&mut self) -> Result<(), Fallo> {
+        Ok(())
+    }
     /// PCI: escribe en el chip dónde están los anillos de envío y de recepción,
     /// con las páginas del MAC ya repartidas.
     fn anunciar_anillos(&mut self) {}

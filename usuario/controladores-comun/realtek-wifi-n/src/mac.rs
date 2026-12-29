@@ -272,7 +272,7 @@ pub(crate) fn filtro_base() -> u32 {
 /// Cómo está el envío, para el diario: con esto se ve si una trama llegó a salir.
 pub(crate) fn estado_del_envio(bus: &dyn Bus) -> alloc::string::String {
     format!(
-        "CR {:#06x}, colas {:#06x}, páginas {:#010x} y {:#010x}, pausa {:#04x}, control de envío {:#010x}, avisos {:#010x}, tasas de respuesta {:#010x}",
+        "CR {:#06x}, colas {:#06x}, páginas {:#010x} y {:#010x}, pausa {:#04x}, control de envío {:#010x}, avisos {:#010x}, tasas de respuesta {:#010x}, patas {:#010x} y {:#010x}",
         bus.leer16(r::CR),
         bus.leer16(r::TRXDMA_CTRL),
         bus.leer32(r::RQPN),
@@ -280,7 +280,9 @@ pub(crate) fn estado_del_envio(bus: &dyn Bus) -> alloc::string::String {
         bus.leer8(r::TXPAUSE),
         bus.leer32(r::FWHW_TXQ_CTRL),
         bus.leer32(r::HISR0),
-        bus.leer32(r::RESPONSE_RATE_SET)
+        bus.leer32(r::RESPONSE_RATE_SET),
+        bus.leer32(r::PAD_CTRL1),
+        bus.leer32(r::GPIO_PIN_CTRL)
     )
 }
 
