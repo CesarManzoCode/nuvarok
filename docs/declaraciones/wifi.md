@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/wifi, usuario/controlador/src/familias/wifi.rs
 depende_de: [comun, biblioteca, administrador, archivos-cliente, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-041, D-061]
-errores: [E-314, E-415, E-421, E-430]
+errores: [E-314, E-415, E-421, E-430, E-439]
 zonas_protegidas:
   - ruta: usuario/wifi/src/conexion.rs
     huella: ""
@@ -135,6 +135,7 @@ cambiarlo los reconstruye todos.
 ## Dónde tener más cuidado
 - Lo que sigue a la respuesta de asociación (OWE, cambio rápido) lo comparten los
   dos repartos: no se escribe dentro de uno ([E-415](../errores/E-415.md)).
+- Lo que se acuerda al asociarse (como el preámbulo corto) no se le da al chip antes ([E-439](../errores/E-439.md)).
 - Un solo hilo atiende todas las tarjetas: nada puede bloquearlo. El túnel TLS de 802.1X
   corre en un hilo aparte.
 - Todo lo que llega del aire es ajeno: se lee con largos comprobados.

@@ -428,7 +428,8 @@ fn a_reposo(bus: &dyn Bus, chip: Chip) {
     m8(bus, r::SYS_FUNC, r::SYS_FUNC_BBRSTB, 0);
     pausa_us(2);
     match chip {
-        Chip::R8188E => m16(bus, r::CR, CR_MAC | r::CR_SECURITY_ENABLE, 0xff),
+        // Lo que se pone no puede incluir los bits 6 y 7: son el envío y la recepción del MAC.
+        Chip::R8188E => m16(bus, r::CR, CR_MAC | r::CR_SECURITY_ENABLE, 0xff & !CR_MAC),
         Chip::R8188F => {
             m8(bus, r::SYS_FUNC, r::SYS_FUNC_BB_GLB_RSTN, 0);
             m16(bus, r::CR, CR_MAC | r::CR_SECURITY_ENABLE, 0x3f);

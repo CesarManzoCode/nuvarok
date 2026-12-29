@@ -211,7 +211,8 @@ impl Union {
             tsf_baliza: r.tsf,
             dtim_en: r.elemento(elem::TIM).and_then(|t| t.first().copied()).unwrap_or(0),
             tasas_basicas: leer_tasas(&r.elementos).1,
-            preambulo_corto: r.capacidad & capacidad::PREAMBULO_CORTO != 0 && erp & 4 == 0,
+            // Es algo que se acuerda al asociarse: antes, todo va con el largo.
+            preambulo_corto: self.aid != 0 && r.capacidad & capacidad::PREAMBULO_CORTO != 0 && erp & 4 == 0,
             ranura_corta: e.canal.banda != Banda::G2 || r.capacidad & capacidad::RANURA_CORTA != 0,
             proteger_erp: erp & 2 != 0,
             modo_ht: r.elemento(elem::OPERACION_HT).and_then(|h| h.get(2..4)).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),

@@ -87,6 +87,8 @@ pub(crate) fn descriptor(chip: Chip, p: &Pedido, largo: u16) -> ([u32; 10], usiz
     if p.informe {
         d[2] |= 1 << 19;
     }
+    // El preámbulo corto existe a 2, 5,5 y 11 Mbit/s; a 1 siempre es largo.
+    let corto = p.preambulo_corto && p.tasa.is_none_or(|t| t != 0);
     let protegida = p.agregar || p.rts;
     let tasa_rts = if protegida || p.cts_propio { u32::from(TASA_24M) } else { 0 };
     if largos {
@@ -105,7 +107,7 @@ pub(crate) fn descriptor(chip: Chip, p: &Pedido, largo: u16) -> ([u32; 10], usiz
         if let Some(r) = p.reintentos {
             d[4] |= (1 << 17) | (u32::from(r.min(63)) << 18);
         }
-        if p.preambulo_corto {
+        if corto {
             d[5] |= 1 << 4;
         }
         d[4] |= tasa_rts << 24;
@@ -141,10 +143,11 @@ pub(crate) fn descriptor(chip: Chip, p: &Pedido, largo: u16) -> ([u32; 10], usiz
         if p.qos {
             d[4] |= 1 << 6;
         }
-        if let Some(arriba) = p.ancho40 {
+        // El ancho solo se pide en los datos QoS: lo demás va en 20 MHz.
+        if let Some(arriba) = p.ancho40.filter(|_| p.qos) {
             d[4] |= (1 << 25) | if arriba { 1 << 20 } else { 1 << 21 };
         }
-        if p.preambulo_corto {
+        if corto {
             d[4] |= 1 << 24;
         }
         if p.gi_corto {

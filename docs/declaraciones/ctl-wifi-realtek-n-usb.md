@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/wifi/realtek-n-usb
 depende_de: [controlador, biblioteca, realtek-wifi-n]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314]
+errores: [E-314, E-438]
 zonas_protegidas: []
 ---
 
@@ -30,7 +30,8 @@ No tiene zonas protegidas.
 - Al desenchufar, el transporte contesta `Ausente` y no vuelve a encolar.
 
 ## Pruebas
-Ninguna automática, nunca compilado y nada probado en hardware. Datos según
+Ninguna automática. El 8188EUS `0bda:8179` ve las redes en la máquina real, pero no se
+conectó (2026-12-28, E-438); lo corregido está sin probar y los demás también. Datos según
 [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta

@@ -58,6 +58,10 @@ struct Peer {
     visto: u64,
     /// TID con envío agregado en marcha, un bit por cada uno.
     agregando: u16,
+    /// De gestión: las que se le mandaron y las que llegaron de ella para esta
+    /// dirección. Dicen de qué lado se cortó una conexión que no se completó.
+    gestion_tx: u32,
+    gestion_rx: u32,
 }
 
 struct Puesta {
@@ -260,9 +264,13 @@ impl<B: Bus> Realtek<B> {
     }
 
     fn arrancar_chip(&mut self) -> Result<(), Fallo> {
-        let ya = mac::alimentado(&self.bus, self.v.chip);
+        if self.v.bus == TipoBus::Usb && mac::alimentado(&self.bus, self.v.chip) {
+            self.diario.anotar("el chip venía encendido de antes: se apaga y se empieza de cero");
+            encendido::apagar(&self.bus, &self.v);
+            mac::comprobar(&self.bus, "apagar el chip que venía encendido")?;
+        }
         encendido::encender(&self.bus, &self.v)?;
-        mac::paginas_y_colas(&self.bus, &self.v, ya);
+        mac::paginas_y_colas(&self.bus, &self.v);
         mac::comprobar(&self.bus, "repartir la memoria de tramas")?;
 
         firmware::cargar(&self.bus, self.v.chip, &self.codigo)?;
@@ -276,7 +284,7 @@ impl<B: Bus> Realtek<B> {
         rf::iniciar_bb(&self.bus, &self.v, &self.placa, cristal)?;
         rf::iniciar_radio(&self.bus, &self.v, &self.placa)?;
         mac::tras_la_radio(&self.bus, &self.v);
-        mac::limites(&self.bus, &self.v, ya)?;
+        mac::limites(&self.bus, &self.v)?;
         encendido::arreglos_usb(&self.bus, &self.v);
         mac::ajustes(&self.bus, &self.v);
         mac::propios_sdio(&self.bus, &self.v);
@@ -713,6 +721,7 @@ impl<B: Bus> Realtek<B> {
         }
         let reloj = self.reloj;
         let interfaz = self.monitor.or(self.interfaz.as_ref().map(|i| i.id));
+        let propia = self.interfaz.as_ref().map(|i| i.mac);
         for t in &mut n.tramas {
             t.interfaz = interfaz;
             self.contadores.rx_tramas = self.contadores.rx_tramas.wrapping_add(1);
@@ -720,6 +729,9 @@ impl<B: Bus> Realtek<B> {
             let Some(origen) = t.datos.get(10..16) else { continue };
             if let Some(p) = self.peers.iter_mut().find(|p| p.mac == origen) {
                 p.visto = reloj;
+                if t.datos[0] >> 2 & 3 == 0 && propia.is_some_and(|m| t.datos[4..10] == m) {
+                    p.gestion_rx = p.gestion_rx.saturating_add(1);
+                }
                 p.tasa_rx = t.tasa.or(p.tasa_rx);
                 if t.senal != 0 {
                     let s = i32::from(t.senal) * 8;
@@ -806,7 +818,9 @@ impl<B: Bus> Realtek<B> {
 
     fn poner_tasas_basicas(&self, basicas: u16) {
         let basicas = u32::from(basicas) & r::RESPONSE_RATE_BITMAP_ALL;
-        m32(&self.bus, r::RESPONSE_RATE_SET, !r::RESPONSE_RATE_RRSR_INIT_2G, basicas);
+        // Solo las tasas: el preámbulo del acuse y el subcanal viven en el mismo registro.
+        let quita = r::RESPONSE_RATE_BITMAP_ALL & !r::RESPONSE_RATE_RRSR_INIT_2G;
+        m32(&self.bus, r::RESPONSE_RATE_SET, quita, basicas);
         let mayor = 31u32.saturating_sub(basicas.leading_zeros());
         self.bus.escribir8(r::INIRTS_RATE_SEL, mayor as u8);
     }
@@ -1075,6 +1089,9 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
             Ok(()) => {
                 self.contadores.tx_tramas = self.contadores.tx_tramas.wrapping_add(1);
                 self.contadores.tx_bytes = self.contadores.tx_bytes.wrapping_add(d.len() as u64);
+                if gestion && let Some(p) = envio.estacion.and_then(|id| self.peers.iter_mut().find(|p| p.id == id)) {
+                    p.gestion_tx = p.gestion_tx.saturating_add(1);
+                }
             }
             Err(ErrorTx::ColaLlena) => self.lleno = true,
             Err(_) => self.contadores.tx_errores = self.contadores.tx_errores.saturating_add(1),
@@ -1266,6 +1283,8 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
                     fallidas: 0,
                     visto: self.reloj,
                     agregando: 0,
+                    gestion_tx: 0,
+                    gestion_rx: 0,
                 });
                 self.peers.len() - 1
             }
@@ -1308,6 +1327,17 @@ impl<B: Bus + Send> ControladorWifi for Realtek<B> {
         let p = self.peers.remove(k);
         if self.encendida && self.es_punto() {
             self.informar_conexion(p.macid, r::H2C_MACID_ROLE_STA as u8, false);
+        } else if self.encendida && p.estado < EstadoEstacion::Asociada && p.gestion_tx != 0 {
+            let sin_terminar = if self.bus.en_vuelo() { ", con envíos sin terminar en el USB o el bus" } else { "" };
+            let (_, fallos) = self.bus.errores();
+            self.diario.avisar(format!(
+                "no se completó la conexión: {} tramas de gestión mandadas al punto y {} recibidas de él{}; {} fallos del transporte al enviar; {}",
+                p.gestion_tx,
+                p.gestion_rx,
+                sin_terminar,
+                fallos,
+                mac::estado_del_envio(&self.bus)
+            ));
         }
         self.puestas.retain(|c| c.estacion != Some(id));
         self.claves.quitar_todas(&self.bus, |_, e| e == Some(id));

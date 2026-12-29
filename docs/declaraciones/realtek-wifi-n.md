@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores-comun/realtek-wifi-n
 depende_de: [controlador, biblioteca, realtek-wifi]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
-errores: [E-314]
+errores: [E-314, E-438, E-439, E-440, E-441]
 zonas_protegidas: []
 ---
 
@@ -37,12 +37,17 @@ desde `herramientas/`.
 
 ## Dónde tener más cuidado
 - El orden del encendido, de las tablas y de las calibraciones es el del chip.
+- El chip puede llegar encendido por otro sistema: se apaga y se empieza de cero (E-438).
+- El reparto de páginas y el destino de las colas tienen que decir lo mismo para cada
+  número de salidas (E-440).
+- `m8`, `m16` y `m32` quitan y luego ponen: las dos máscaras no se cruzan (E-441).
 - Largos y posiciones de lo recibido y del eFuse son datos sin confiar.
 - Lo que cambia entre chips va en la tabla de `chip.rs`, no en casos sueltos.
 
 ## Pruebas
-Ninguna automática, nunca compilado y nada probado en hardware. Los datos se
-cotejaron como dice [I-095](../investigacion/externa/I-095.md).
+Ninguna automática. En la máquina real (2026-12-28) el 8188EUS por USB arranca y ve
+las redes, pero no se conectó: el punto no contestó a la autenticación. Lo corregido
+en E-438 a E-441 está sin probar, igual que los demás chips. Los datos se cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 
 ### Lo que falta
 - 8710BU/8188GU, 8192FU, 8192SE y 8192DE: se rechazan al identificar. 8189ES/FS
@@ -60,6 +65,8 @@ cotejaron como dice [I-095](../investigacion/externa/I-095.md).
 - Reparto con Bluetooth del 8723A y de placas de dos antenas.
 - Una sola interfaz, además de la de monitor.
 - Cifrado GCMP y CCMP-256, y gestión de grupo, los hace el servicio o no los hay.
+- Una conexión que no se completa deja en el diario las tramas de gestión mandadas y
+  recibidas y el estado del envío; no dice si el punto acusó cada una.
 - No hay resultado de envío por trama: `Enviada` solo llega con el recuento
   periódico del 8188E (sin marca). En los demás chips el servicio no sabe si el
   punto acusó, y `Medidas` no cuenta reintentos ni fallidas.

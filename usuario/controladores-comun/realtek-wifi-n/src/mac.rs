@@ -10,10 +10,10 @@ use crate::bus::{Bus, TipoBus, esperar, m8, m16, m32};
 use crate::chip::{self, Chip, Variante};
 use crate::regs as r;
 
-/// Si el MAC ya estaba alimentado al tomar el chip: entonces sus páginas ya
-/// están repartidas y no se tocan.
+/// Si el MAC ya estaba alimentado al tomar el chip: otro sistema lo dejó andando
+/// (un USB conserva la corriente al reiniciar el equipo) y nada de lo suyo vale.
 pub(crate) fn alimentado(bus: &dyn Bus, chip: Chip) -> bool {
-    // Los que necesitan arrancar desde cero lo hacen siempre.
+    // Estos se reparten enteros al encender, vengan como vengan.
     if matches!(chip, Chip::R8188F | Chip::R8192E | Chip::R8723B) {
         return false;
     }
@@ -25,7 +25,8 @@ fn colas(salidas: u8) -> [u32; 6] {
     let (baja, normal, alta) = (r::TRXDMA_QUEUE_LOW, r::TRXDMA_QUEUE_NORMAL, r::TRXDMA_QUEUE_HIGH);
     match salidas {
         3 => [alta, normal, baja, baja, alta, alta],
-        2 => [alta, alta, baja, baja, alta, alta],
+        // La segunda salida es la normal, la que tiene páginas reservadas.
+        2 => [alta, alta, normal, normal, alta, alta],
         _ => [alta; 6],
     }
 }
@@ -43,25 +44,23 @@ fn prioridad_colas(bus: &dyn Bus) {
 }
 
 /// Antes de cargar el firmware: páginas reservadas y colas (USB y SDIO).
-pub(crate) fn paginas_y_colas(bus: &dyn Bus, v: &Variante, ya_alimentado: bool) {
+pub(crate) fn paginas_y_colas(bus: &dyn Bus, v: &Variante) {
     if v.bus == TipoBus::Pci {
         return;
     }
     let p = chip::paginas(v.chip);
-    if !ya_alimentado {
-        // Cada cola propia existe solo si hay por dónde mandarla.
-        let n = bus.salidas();
-        let alta = if n >= 1 { u32::from(p.alta) } else { 0 };
-        let normal = if n >= 2 { u32::from(p.normal) } else { 0 };
-        let baja = if n >= 3 { u32::from(p.baja) } else { 0 };
-        let publica = u32::from(p.total).saturating_sub(alta + baja + normal + 1);
-        bus.escribir32(r::RQPN_NPQ, normal << r::RQPN_NPQ_SHIFT);
-        let v = r::RQPN_LOAD
-            | (alta << r::RQPN_HI_PQ_SHIFT)
-            | (baja << r::RQPN_LO_PQ_SHIFT)
-            | (publica << r::RQPN_PUB_PQ_SHIFT);
-        bus.escribir32(r::RQPN, v);
-    }
+    // Cada cola propia existe solo si hay por dónde mandarla.
+    let n = bus.salidas();
+    let alta = if n >= 1 { u32::from(p.alta) } else { 0 };
+    let normal = if n >= 2 { u32::from(p.normal) } else { 0 };
+    let baja = if n >= 3 { u32::from(p.baja) } else { 0 };
+    let publica = u32::from(p.total).saturating_sub(alta + baja + normal + 1);
+    bus.escribir32(r::RQPN_NPQ, normal << r::RQPN_NPQ_SHIFT);
+    let reparto = r::RQPN_LOAD
+        | (alta << r::RQPN_HI_PQ_SHIFT)
+        | (baja << r::RQPN_LO_PQ_SHIFT)
+        | (publica << r::RQPN_PUB_PQ_SHIFT);
+    bus.escribir32(r::RQPN, reparto);
     prioridad_colas(bus);
     bus.escribir16(r::TRXFF_BNDY + 2, chip::borde_recepcion(v.chip));
 }
@@ -142,24 +141,19 @@ fn bordes(bus: &dyn Bus, borde: u8) {
 }
 
 /// Límites, tamaño de página y tabla de páginas.
-pub(crate) fn limites(bus: &dyn Bus, v: &Variante, ya_alimentado: bool) -> Result<(), Fallo> {
+pub(crate) fn limites(bus: &dyn Bus, v: &Variante) -> Result<(), Fallo> {
     if v.bus == TipoBus::Pci {
         return limites_pci(bus, v);
     }
     let p = chip::paginas(v.chip);
     let borde = p.total.saturating_add(1);
-    if !ya_alimentado {
-        bordes(bus, borde);
-        bus.escribir8(r::TRXFF_BNDY, borde);
-    }
+    bordes(bus, borde);
+    bus.escribir8(r::TRXFF_BNDY, borde);
     // El 8192E no lo usa. El 8723B por SDIO usa páginas de 128.
     if v.chip != Chip::R8192E {
         let de_256 = matches!(v.chip, Chip::R8188F | Chip::R8723B) && v.bus == TipoBus::Usb;
         let t = u32::from(de_256);
         bus.escribir8(r::PBP, ((t << r::PBP_PAGE_SIZE_RX_SHIFT) | (t << r::PBP_PAGE_SIZE_TX_SHIFT)) as u8);
-    }
-    if ya_alimentado {
-        return Ok(());
     }
     if v.chip.llt_automatica() {
         llt_sola(bus)
@@ -273,6 +267,21 @@ pub(crate) fn filtro_base() -> u32 {
         | r::RCR_APPEND_PHYSTAT
         | r::RCR_APPEND_ICV
         | r::RCR_APPEND_MIC
+}
+
+/// Cómo está el envío, para el diario: con esto se ve si una trama llegó a salir.
+pub(crate) fn estado_del_envio(bus: &dyn Bus) -> alloc::string::String {
+    format!(
+        "CR {:#06x}, colas {:#06x}, páginas {:#010x} y {:#010x}, pausa {:#04x}, control de envío {:#010x}, avisos {:#010x}, tasas de respuesta {:#010x}",
+        bus.leer16(r::CR),
+        bus.leer16(r::TRXDMA_CTRL),
+        bus.leer32(r::RQPN),
+        bus.leer32(r::RQPN_NPQ),
+        bus.leer8(r::TXPAUSE),
+        bus.leer32(r::FWHW_TXQ_CTRL),
+        bus.leer32(r::HISR0),
+        bus.leer32(r::RESPONSE_RATE_SET)
+    )
 }
 
 fn informes_de_envio(bus: &dyn Bus, chip: Chip) {
