@@ -99,7 +99,7 @@ struct Guardado {
     columna: u32,
     pluma: Pluma,
     origen: bool,
-    graficos: [bool; 2],
+    lineas: [bool; 2],
     juego: usize,
 }
 
@@ -123,7 +123,7 @@ pub struct Rejilla {
     abajo: u32,
     paradas: Vec<bool>,
     /// Los juegos G0 y G1 son el de líneas, y cuál está puesto.
-    graficos: [bool; 2],
+    lineas: [bool; 2],
     juego: usize,
     /// Uno por pantalla.
     guardado: [Guardado; 2],
@@ -184,7 +184,7 @@ impl Rejilla {
             arriba: 0,
             abajo: filas - 1,
             paradas: paradas(columnas),
-            graficos: [false; 2],
+            lineas: [false; 2],
             juego: 0,
             guardado: [Guardado::default(); 2],
             ultimo: ' ',

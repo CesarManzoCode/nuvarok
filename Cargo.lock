@@ -57,6 +57,7 @@ dependencies = [
  "bluetooth",
  "bluetooth-pila",
  "camara",
+ "compresion",
  "comun",
  "controlador",
  "dibujo",
@@ -3132,18 +3133,25 @@ dependencies = [
 name = "escritorio"
 version = "0.1.0"
 dependencies = [
+ "archivos-cliente",
  "aspecto",
  "biblioteca",
  "bluetooth",
  "bluetooth-pila",
+ "buses",
+ "camara",
  "comun",
+ "controlador",
  "dibujo",
  "entorno",
  "entrada",
  "letras",
  "modem",
+ "red",
+ "sonido",
  "teclado",
  "usb",
+ "usuarios",
  "video",
  "wifi",
 ]

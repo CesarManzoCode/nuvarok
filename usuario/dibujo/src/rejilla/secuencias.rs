@@ -72,8 +72,8 @@ impl Rejilla {
                 }
                 self.analizador.estado = Estado::Normal;
                 match (i, c) {
-                    ('(', _) => self.graficos[0] = c == '0',
-                    (')', _) => self.graficos[1] = c == '0',
+                    ('(', _) => self.lineas[0] = c == '0',
+                    (')', _) => self.lineas[1] = c == '0',
                     ('#', '8') => self.alinear(),
                     _ => {}
                 }

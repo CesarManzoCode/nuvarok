@@ -30,7 +30,7 @@ fn wav(d: &[u8]) -> Option<(u32, u32, &[u8])> {
         return None;
     }
     let numero = |b: &[u8]| b.iter().rev().fold(0u32, |a, &x| a << 8 | u32::from(x));
-    let (mut p, mut formato) = (12, None);
+    let (mut p, mut formato) = (12usize, None);
     while let Some(cabeza) = d.get(p..p.checked_add(8)?) {
         let largo = numero(&cabeza[4..]) as usize;
         let cuerpo = d.get(p + 8..(p + 8).checked_add(largo)?.min(d.len()))?;

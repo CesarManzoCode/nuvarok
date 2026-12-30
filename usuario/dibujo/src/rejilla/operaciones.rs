@@ -178,7 +178,7 @@ impl Rejilla {
 
     pub(super) fn imprimir(&mut self, c: char) {
         let c = match c {
-            '`'..='~' if self.graficos[self.juego.min(1)] => LINEAS[c as usize - '`' as usize],
+            '`'..='~' if self.lineas[self.juego.min(1)] => LINEAS[c as usize - '`' as usize],
             c => c,
         };
         self.ultimo = c;

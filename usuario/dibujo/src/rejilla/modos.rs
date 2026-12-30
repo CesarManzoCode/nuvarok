@@ -117,7 +117,7 @@ impl Rejilla {
             columna: self.columna,
             pluma: self.pluma,
             origen: self.hay(modo::ORIGEN),
-            graficos: self.graficos,
+            lineas: self.lineas,
             juego: self.juego,
         };
     }
@@ -126,7 +126,7 @@ impl Rejilla {
         let g = self.guardado[usize::from(self.hay(modo::ALTERNA))];
         self.pluma = g.pluma;
         self.fijar(modo::ORIGEN, g.origen);
-        (self.graficos, self.juego) = (g.graficos, g.juego);
+        (self.lineas, self.juego) = (g.lineas, g.juego);
         self.mover(g.fila.min(self.filas - 1), g.columna.min(self.columnas - 1));
     }
 
@@ -158,7 +158,7 @@ impl Rejilla {
         }
         self.pluma = Pluma::default();
         (self.arriba, self.abajo) = (0, self.filas - 1);
-        (self.graficos, self.juego) = ([false; 2], 0);
+        (self.lineas, self.juego) = ([false; 2], 0);
         self.guardado = [Guardado::default(); 2];
         (self.forma, self.parpadeo) = (None, None);
         self.boton = None;
