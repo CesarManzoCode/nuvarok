@@ -210,8 +210,18 @@ impl Shell {
     pub fn conversar(&mut self) {
         while !self.salir {
             let (indicador, ancho) = self.indicador();
+            // Para la terminal: la carpeta actual y dónde empieza y acaba cada orden.
+            let carpeta: String = self.dir.chars().filter(|c| !c.is_control()).collect();
+            self.consola.escribir(&format!("\x1b]7;file://{}\x1b\\\x1b]133;A\x1b\\", carpeta.replace('%', "%25")));
             let Some(renglon) = self.consola.renglon(&indicador, ancho, &|s| self.completa(s)) else { break };
-            self.correr(&renglon);
+            let vacio = renglon.trim().is_empty();
+            if !vacio {
+                self.consola.escribir("\x1b]133;C\x1b\\");
+            }
+            let bien = self.correr(&renglon);
+            if !vacio {
+                self.consola.escribir(&format!("\x1b]133;D;{}\x1b\\", i32::from(!bien)));
+            }
         }
     }
 
