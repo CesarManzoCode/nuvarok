@@ -3,13 +3,16 @@
 #
 #   ./construir.sh           arranca directo a Nuvarok, sin pruebas (D-038)
 #   ./construir.sh pruebas   deja encendidas las pruebas de `inicio`
-#   ./construir.sh medir     deja encendida la medición de rendimiento (D-059)
+#   ./construir.sh medir     arranca midiendo y deja `medicion.activa = si` en la
+#                            configuración, una sola vez por imagen (D-059, D-065)
 #
 # Se pueden pedir las dos. En una imagen ya hecha se encienden escribiendo
 # `pruebas` o `medir`, separadas por un espacio, en la primera línea de
-# \NUVAROK\OPCIONES.TXT, y se apagan quitándolas. Lo medido se lee con
+# \NUVAROK\OPCIONES.TXT, y se apagan quitándolas. La medición se
+# enciende y se apaga en la configuración de Nuvarok; lo medido se lee con
 # target/herramientas/release/leer-mediciones, que necesita los símbolos que
-# cada construcción deja en imagen/simbolos.
+# cada construcción deja en imagen/simbolos (los de las 6 anteriores quedan en
+# imagen/simbolos-anteriores).
 #
 # La imagen es un disco GPT con dos particiones. La segunda, NUVAROK-PRUEBAS
 # (256 MiB, tipo 4E555641-524F-4B00-8000-505255454241), es donde escriben las
@@ -143,6 +146,12 @@ echo "== símbolos"
 cargo build --release --manifest-path herramientas/leer-mediciones/Cargo.toml \
     --target-dir target/herramientas
 paquete="target/paquete"
+if [ -f imagen/simbolos/nucleo ]; then
+    antes=imagen/simbolos-anteriores
+    mkdir -p "$antes"
+    mv imagen/simbolos "$antes/$(date -r imagen/simbolos/nucleo +%Y-%m-%d-%H%M%S)"
+    find "$antes" -mindepth 1 -maxdepth 1 -type d | sort | head -n -6 | xargs -r rm -rf
+fi
 rm -rf "$paquete" imagen/simbolos
 mkdir -p "$paquete" imagen/simbolos
 for p in "$usuario"/*; do

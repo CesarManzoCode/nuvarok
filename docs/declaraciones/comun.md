@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: comun/
 depende_de: []
-decisiones: [D-011, D-029, D-030, D-031, D-035, D-059]
+decisiones: [D-011, D-029, D-030, D-031, D-035, D-059, D-065]
 errores: [E-076, E-218, E-273, E-276, E-279, E-311]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
@@ -212,7 +212,7 @@ Agregado el 2026-12-25: 285 a 287 (`AparatoRanura`, `AparatoBarTamano`,
 `senales::EXPULSION` (bit 12), `evento_aparato` 11 a 13 y `CANTIDAD_LLAMADAS` =
 294 ([aparatos](aparatos.md)).
 
-**`medicion`**: el formato de la grabación de mediciones (registros del núcleo, notas de los programas, trozos en la USB), que comparten el núcleo, la biblioteca, `inicio` y [leer-mediciones](leer-mediciones.md).
+**`medicion`**: el formato de la grabación de mediciones (registros del núcleo, notas de los programas, trozos y segmentos en el disco o la USB) y lo que `sistema` le pide al grabador, que comparten el núcleo, la biblioteca, `inicio` y [leer-mediciones](leer-mediciones.md).
 
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.

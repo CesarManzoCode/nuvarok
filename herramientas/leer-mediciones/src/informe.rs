@@ -5,32 +5,33 @@ use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
-use comun::medicion::{LINUX_FALLO, OPERACIONES, clase, modo, nota};
+use comun::medicion::{LINUX_FALLO, OPERACIONES, clase, dibujar, modo, nota, parte, vuelta};
 
 use crate::R;
+use crate::escritorio;
 use crate::lectura::{Medicion, Nota, Pila, leer};
 use crate::nombres::Nombres;
 use crate::simbolos::{Punto, Simbolos};
 
 /// Filas de cada lista.
-const TOPE: usize = 150;
+pub const TOPE: usize = 150;
 /// Funciones que se escriben de cada pila.
 const MARCOS: usize = 24;
 
-fn ms(ns: u64) -> f64 {
+pub fn ms(ns: u64) -> f64 {
     ns as f64 / 1e6
 }
 
-fn entre(a: u64, b: u64) -> f64 {
+pub fn entre(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
 /// Percentil de una lista ya ordenada.
-fn percentil(v: &[u64], por_ciento: usize) -> u64 {
+pub fn percentil(v: &[u64], por_ciento: usize) -> u64 {
     if v.is_empty() { 0 } else { v[(v.len() - 1) * por_ciento / 100] }
 }
 
-fn reparto(v: &mut [u64]) -> String {
+pub fn reparto(v: &mut [u64]) -> String {
     v.sort_unstable();
     format!(
         "{} veces, {:.1} s en total; mitad {:.3} ms, 90 % {:.3} ms, 99 % {:.3} ms, máximo {:.3} ms",
@@ -131,11 +132,12 @@ impl Todo {
             );
         }
         let _ = writeln!(t, "\n== Momentos (segundos desde el encendido)");
-        for n in m.notas.iter().filter(|n| matches!(n.clave, nota::HITO | nota::LANZAR | nota::VENTANA | nota::PRIMER_CUADRO)) {
+        for n in m.notas.iter().filter(|n| matches!(n.clave, nota::HITO | nota::LANZAR | nota::VENTANA | nota::VENTANA_FIN | nota::PRIMER_CUADRO)) {
             let que = match n.clave {
                 nota::HITO => n.texto(),
                 nota::LANZAR => format!("el escritorio lanza «{}»", n.texto()),
                 nota::VENTANA => format!("se crea la ventana {} «{}»", n.valor, n.texto()),
+                nota::VENTANA_FIN => format!("se cierra la ventana {}", n.valor),
                 _ => format!("la ventana {} muestra algo", n.valor),
             };
             let _ = writeln!(t, "{:10.3}  {}", n.instante as f64 / 1e9, que);
@@ -153,7 +155,7 @@ impl Todo {
             let s = (v.hasta - v.desde) as f64 / 1e9;
             let _ = writeln!(
                 t,
-                "{:10.1} {:9.1}% {:6.1}% {:9.1}% {:5.1}% {:5} {:10.0} {:9.0} {:20.3}/{:<9.3} {:10}",
+                "{:10.1} {:9.1}% {:6.1}% {:9.1}% {:5.1}% {:5} {:10.0} {:9.0} {:20.3}/{:<9.3} {:10}{}",
                 v.hasta as f64 / 1e9,
                 entre(u, todo) * 100.0,
                 entre(n, todo) * 100.0,
@@ -164,7 +166,9 @@ impl Todo {
                 suma(|c| c.fallos_pagina) as f64 / s,
                 ms(v.cpus.iter().map(|c| c.latencia_ns[2]).max().unwrap_or(0)),
                 ms(v.cpus.iter().map(|c| c.latencia_ns[3]).max().unwrap_or(0)),
-                v.sistema.memoria_libre >> 20
+                v.sistema.memoria_libre >> 20,
+                // Sin una anterior con qué restar, los porcentajes son de todo lo que lleva.
+                if antes.is_none() { "  (porcentajes desde el encendido)" } else { "" }
             );
         }
         let mut contadores = BTreeMap::new();
@@ -396,46 +400,14 @@ impl Todo {
         }
         t
     }
-
-    fn escritorio(&self) -> String {
-        let mut t = String::new();
-        let cuadros: Vec<(i64, u64, u64, u64)> = self
-            .notas(nota::CUADRO)
-            .filter(|n| n.bytes.len() >= 8)
-            .map(|n| {
-                let u32_en = |i: usize| u64::from(u32::from_le_bytes(n.bytes[i..i + 4].try_into().unwrap()));
-                (n.instante, n.valor, u32_en(0), u32_en(4))
-            })
-            .collect();
-        let _ = writeln!(t, "== Cuadros\nenteros:    {}", reparto(&mut cuadros.iter().map(|c| c.1).collect::<Vec<_>>()));
-        let _ = writeln!(t, "componer:   {}", reparto(&mut cuadros.iter().map(|c| c.2).collect::<Vec<_>>()));
-        let _ = writeln!(t, "mostrar:    {}", reparto(&mut cuadros.iter().map(|c| c.3).collect::<Vec<_>>()));
-        // Más de 100 ms sin cuadro es que no había nada nuevo que mostrar.
-        let mut entre_cuadros: Vec<u64> = cuadros.windows(2).map(|w| (w[1].0 - w[0].0) as u64).filter(|d| *d < 100_000_000).collect();
-        let _ = writeln!(t, "entre dos:  {}", reparto(&mut entre_cuadros));
-        let _ = writeln!(t, "\n== Desde que se lanza un programa hasta que se ve");
-        let mut lanzados: Vec<(i64, String)> = Vec::new();
-        for n in &self.m.notas {
-            match n.clave {
-                nota::LANZAR => lanzados.push((n.instante, n.texto())),
-                nota::PRIMER_CUADRO => {
-                    if let Some((cuando, nombre)) = lanzados.pop() {
-                        let _ = writeln!(t, "{:9.3} s  «{nombre}» (ventana {})", (n.instante - cuando) as f64 / 1e9, n.valor);
-                    }
-                }
-                _ => {}
-            }
-        }
-        t
-    }
 }
 
-fn juntar(m: &mut BTreeMap<String, (u64, u64, u64)>, que: String, f: (u64, u64, u64)) {
+pub fn juntar(m: &mut BTreeMap<String, (u64, u64, u64)>, que: String, f: (u64, u64, u64)) {
     let x = m.entry(que).or_default();
     *x = (x.0 + f.0, x.1 + f.1, x.2.max(f.2));
 }
 
-fn tabla(filas: &BTreeMap<String, (u64, u64, u64)>) -> String {
+pub fn tabla(filas: &BTreeMap<String, (u64, u64, u64)>) -> String {
     let mut t = String::from("    total s      veces    media µs   máximo ms\n");
     let mut v: Vec<_> = filas.iter().collect();
     v.sort_by_key(|(_, f)| std::cmp::Reverse(f.1));
@@ -445,7 +417,15 @@ fn tabla(filas: &BTreeMap<String, (u64, u64, u64)>) -> String {
     t
 }
 
+/// De una sesión, o de todas las que haya en la carpeta.
 pub fn escribir(carpeta: &Path) -> R<()> {
+    for sesion in crate::lectura::sesiones(carpeta)? {
+        escribir_una(&sesion)?;
+    }
+    Ok(())
+}
+
+fn escribir_una(carpeta: &Path) -> R<()> {
     let t = Todo::abrir(carpeta)?;
     let informes = [
         ("resumen.txt", t.resumen()),
@@ -456,7 +436,13 @@ pub fn escribir(carpeta: &Path) -> R<()> {
         ("servicios.txt", t.servicios()),
         ("llamadas.txt", t.llamadas()),
         ("linux.txt", t.linux()),
-        ("escritorio.txt", t.escritorio()),
+        ("cuadros.txt", escritorio::cuadros_en_detalle(&t.m)),
+        ("fluidez.txt", escritorio::fluidez(&t.m)),
+        ("respuesta.txt", escritorio::respuesta(&t.m)),
+        ("nucleos.txt", escritorio::nucleos(&t.m)),
+        ("programas.txt", escritorio::programas(&t.m)),
+        ("vueltas.txt", escritorio::vueltas(&t.m)),
+        ("configuracion.txt", escritorio::configuracion(&t.m)),
         ("estadisticas.txt", t.m.estadisticas.clone()),
     ];
     for (nombre, texto) in informes {
@@ -478,8 +464,11 @@ pub fn comparar(antes: &Path, despues: &Path) -> R<()> {
             let que = ["leer", "escribir", "vaciar"].get(usize::from(n.bytes[0])).copied().unwrap_or("?");
             juntar(&mut f, format!("orden USB: {que}"), (1, n.valor, 0));
         }
-        for n in t.notas(nota::CUADRO) {
-            juntar(&mut f, "cuadro del escritorio".into(), (1, n.valor, 0));
+        for v in escritorio::cuadros(&t.m) {
+            juntar(&mut f, "cuadro del escritorio".into(), (1, v.total, 0));
+            for (nombre, ns) in parte::NOMBRES.iter().zip(v.c.partes) {
+                juntar(&mut f, format!("cuadro: {nombre}"), (1, ns.into(), 0));
+            }
         }
         for (l, (veces, ns)) in &t.m.cuentas {
             juntar(&mut f, format!("núcleo: {}", t.n.cuenta(*l)), (*veces, *ns, 0));
@@ -487,6 +476,8 @@ pub fn comparar(antes: &Path, despues: &Path) -> R<()> {
         for ((proceso, clave, lugar), x) in &t.m.tablas {
             let que = match *clave {
                 nota::LINUX => format!("Linux: {}", t.n.linux(u32::from(*lugar))),
+                nota::VUELTA => format!("escritorio: {}", vuelta::NOMBRES.get(usize::from(*lugar)).unwrap_or(&"?")),
+                nota::DIBUJAR => format!("{}: {}", t.m.nombre(*proceso), dibujar::NOMBRES.get(usize::from(*lugar)).unwrap_or(&"?")),
                 nota::SERVICIO if usize::from(*lugar) < OPERACIONES => {
                     let s = t.m.nombre(*proceso);
                     format!("servicio {s}: {}", t.n.operacion(&s, u32::from(*lugar)))

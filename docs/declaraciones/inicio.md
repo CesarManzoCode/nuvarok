@@ -4,7 +4,7 @@ tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
 depende_de: [entrada, comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo, bluetooth, wifi]
-decisiones: [D-029, D-035, D-038, D-045, D-056, D-059]
+decisiones: [D-029, D-035, D-038, D-045, D-056, D-059, D-065]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
@@ -110,14 +110,21 @@ respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, cap
 232–256 (la de capas la usa después el montaje `DISCO`). La partición no trae
 contenido conocido: cada prueba prepara su zona.
 
-**Grabador de mediciones (`medir.rs`).** Solo con la opción de arranque `medir`
-([D-059](../decisiones/D-059.md)). Desde que empieza, un hilo vacía los anillos de
-[medicion](medicion.md) cada 100 ms y junta en memoria: cada pila distinta una vez, con sus cuentas. Otro
-escribe un trozo cada 60 s, en crudo, en los MiB 64–232 de `NUVAROK-PRUEBAS` (`Uso::Medicion`, las zonas de
-cifrado, RAID y volúmenes), y el último cuando `sistema` lo pide por el canal `medicion`, antes de apagar. La
-cabecera de cada trozo se escribe al final, así que uno a medias no se lee. Cada arranque con `medir`
-reemplaza lo medido antes. Si la zona se llena o la USB falla, lo dice y deja de guardar. Con `pruebas` a la
-vez, graba desde que las pruebas terminan. Lo lee [leer-mediciones](leer-mediciones.md).
+**Grabador de mediciones (`medir.rs`).** ([D-059](../decisiones/D-059.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real.) Siempre
+está listo y apagado duerme. Lo manda [sistema](sistema.md) por el canal `medicion` (`comun::medicion::grabador`): `AJUSTAR`
+(encendida o no, límite y, la primera vez, la conexión con `archivos`), `CERRAR` (guardar lo último y soltar el disco antes de
+desmontar) y `PEDIDA` (la huella de la imagen, si se arrancó con la opción `medir`).
+- Un hilo vacía los anillos de [medicion](medicion.md) cada 100 ms y junta en memoria: cada pila distinta una vez, con sus
+  cuentas. Otro escribe un trozo cada 60 s, y el último al apagar la medición o la máquina.
+- Si el núcleo arrancó midiendo junta desde el principio, y los trozos (16 como mucho) esperan a que `sistema` diga dónde guardar.
+- Se guarda en segmentos de 8 MiB que se leen solos: cada uno repite la sesión, los programas y las notas que siguen valiendo
+  (`nota::queda`). En el disco, `/sistema/mediciones/<número>.medicion` (0700/0600), y antes de empezar uno se borran los más
+  viejos hasta que quepa en el límite. Sin instalación, en los 21 lugares de los MiB 64–232 de `NUVAROK-PRUEBAS`
+  (`Uso::Medicion`), en el más viejo.
+- La cabecera de cada trozo se escribe al final, así que uno a medias no se lee.
+- Si no se puede guardar, lo dice, deja de medir y contesta el motivo a quien lo encendió.
+
+Lo lee [leer-mediciones](leer-mediciones.md).
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
 que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la

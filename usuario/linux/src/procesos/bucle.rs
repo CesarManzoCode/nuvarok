@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use biblioteca as nv;
 use comun::medicion::LINUX_FALLO;
@@ -208,7 +208,11 @@ fn vsyscall(h: &Arc<Hilo>, n: u64) {
     (r.rax, r.rip, r.rsp) = (v as u64, vuelta, r.rsp.wrapping_add(8));
 }
 
-/// Lo que tarda cada llamada (opción de arranque `medir`).
+/// En qué grabación se dijo ya qué programa es este: el número de la grabación y, en la
+/// mitad de abajo, el del proceso.
+static DICHO: AtomicU64 = AtomicU64::new(0);
+
+/// Lo que tarda cada llamada, mientras se mide.
 static LLAMADAS: medir::Tabla<{ LINUX_FALLO + 1 }> = medir::Tabla::nueva(medir::nota::LINUX);
 /// Desde cuánto se anota una llamada sola.
 const LARGA_NS: u64 = 5_000_000;
@@ -218,6 +222,13 @@ const LARGA_NS: u64 = 5_000_000;
 const DE_ESPERAR: [i64; 17] = [7, 23, 34, 35, 43, 61, 128, 130, 202, 230, 232, 247, 270, 271, 281, 288, 441];
 
 fn medida(h: &Hilo, n: i64, ns: u64) {
+    let este = u64::from(medir::sesion()) << 32 | u64::from(h.proceso.pid as u32);
+    if DICHO.load(Ordering::Relaxed) != este {
+        // Ya corría cuando se empezó a medir.
+        DICHO.store(este, Ordering::Relaxed);
+        let programa = h.proceso.ejecutable.tomar().clone();
+        medir::anotar(medir::nota::LINUX_PROGRAMA, h.proceso.pid as u64, programa.as_bytes());
+    }
     LLAMADAS.sumar(usize::try_from(n).map_or(LINUX_FALLO - 1, |n| n.min(LINUX_FALLO - 1)), ns);
     if ns >= LARGA_NS && !DE_ESPERAR.contains(&n) {
         let mut nota = Vec::from((n as u32).to_le_bytes());

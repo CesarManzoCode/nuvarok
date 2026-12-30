@@ -4,7 +4,7 @@ tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
-decisiones: [D-011, D-021, D-029, D-031, D-035, D-059]
+decisiones: [D-011, D-021, D-029, D-031, D-035, D-059, D-065]
 errores: [E-308, E-309, E-313, E-314, E-315, E-317, E-442, E-447]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
@@ -60,7 +60,7 @@ zonas_protegidas:
 - Lo que no existe contesta como un Linux sin eso: `CLONE_INTO_CGROUP` `EOPNOTSUPP`, `MAP_HUGETLB` `ENOMEM`, elegir el número de un proceso `EPERM`, `kcmp` de epoll `EOPNOTSUPP`.
 - `rseq` se registra con `cpu_id` sin iniciar: el núcleo no dice cuándo cambia de procesador a un hilo, y así las bibliotecas toman su camino normal. Una sección marcada se aborta si la corta una señal o una expulsión.
 
-**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cuánto tarda cada llamada de Linux y cada traída de memoria, cada llamada de más de 5 ms que no sea de esperar, y qué programa corre en cada proceso.
+**Mediciones** ([medicion](medicion.md)): cuánto tarda cada llamada de Linux y cada traída de memoria, cada llamada de más de 5 ms que no sea de esperar, y qué programa corre en cada proceso, que se vuelve a decir en cada grabación.
 
 ## Se toca libremente
 Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve, los errores de lo que no existe.

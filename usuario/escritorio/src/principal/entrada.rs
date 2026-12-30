@@ -823,6 +823,7 @@ impl Escritorio {
             match self.entrada.canal().leer() {
                 Ok(m) => {
                     let Ok(e) = usb::leer::<EventoUsb>(&m.datos) else { continue };
+                    self.medida.entro(e.instante_ns);
                     match e.tipo {
                         tipo_evento::TECLA if e.instante_ns != 0 && e.instante_ns <= self.abierta_ns => {}
                         tipo_evento::TECLA => {

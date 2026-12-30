@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/entorno
 depende_de: [comun, biblioteca]
-decisiones: [D-029, D-035]
+decisiones: [D-029, D-035, D-065]
 errores: [E-288, E-430, E-445, E-448]
 zonas_protegidas: []
 ---
@@ -47,6 +47,9 @@ el servicio y quien lo usa los toman de este crate.
 puede dejar que su contestación salga más tarde y desde otro hilo, sin detener al servicio
 ([E-430](../errores/E-430.md)). Lo aplazado puede acabar en fallo, que cambia un
 éxito por él. No vale para contestaciones con manijas.
+
+Mientras se mide ([medicion](medicion.md)), `ventanas` anota por programa cuánto pasa del último suceso que leyó a que entrega
+su contenido, y cuánto tarda la entrega (`nota::DIBUJAR`; 2026-12-29, sin probar en la máquina real).
 
 ## Se toca libremente
 Ayudas de los clientes.

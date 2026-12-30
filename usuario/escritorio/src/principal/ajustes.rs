@@ -78,6 +78,7 @@ impl Escritorio {
         }
         self.repintar_consolas();
         self.danos.todo();
+        self.decir_configuracion();
     }
 
     /// Lo de las ventanas y los efectos que sale de la configuración ya leída.

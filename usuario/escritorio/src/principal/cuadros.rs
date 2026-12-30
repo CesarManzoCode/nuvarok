@@ -12,8 +12,10 @@ use nv::interfaz::senales;
 use nv::Error;
 use crate::compositor::Escena;
 use crate::gestor::Contenido;
+use crate::medida::EnVuelo;
+use nv::medir::pasaba;
 
-use super::{CLAVE_PANTALLAS, CLAVE_INTEGRACION, Escritorio, ahora};
+use super::{CLAVE_PANTALLAS, CLAVE_INTEGRACION, Escritorio, Gesto, ahora};
 
 impl Escritorio {
     pub(super) fn mirar_pantalla(&mut self) {
@@ -101,6 +103,7 @@ impl Escritorio {
         if mostrando && (self.pantalla.ocupado() || self.pantalla.extras.is_empty()) {
             return;
         }
+        let desde = nv::medir::ahora();
         let momento = ahora();
         let sigue = self.gestor.animar(momento);
         if sigue || self.animando {
@@ -112,10 +115,19 @@ impl Escritorio {
         if !falta && self.danos.vacio() && !self.falta_en_otras(momento) {
             return;
         }
+        let animado = nv::medir::desde(desde).unwrap_or(0);
         // Antes que la principal: si esa espera el vsync, el servicio no las atendería.
-        self.otros_cuadros(momento);
-        if !mostrando && (falta || !self.danos.principal.vacio()) {
-            self.cuadro_principal(momento);
+        self.otros_cuadros(momento, animado);
+        let va = !mostrando && (falta || !self.danos.principal.vacio());
+        if va {
+            self.cuadro_principal(momento, animado);
+        }
+        // Lo que espera a la principal se cuenta cuando ella lo muestre.
+        if va || self.danos.principal.vacio() {
+            self.medida.visto();
+        }
+        self.medida.seguia = self.animando || self.efectos.sigue;
+        if va {
             if self.por_revisar && self.pantalla.fijado() {
                 self.revisar_otras(true);
             }
@@ -125,6 +137,30 @@ impl Escritorio {
         }
     }
 
+    /// Empieza a medir el cuadro de esa pantalla, si se mide.
+    fn medir_cuadro(&self, vista: usize, animado: u64) -> Option<EnVuelo> {
+        if !nv::medir::activa() {
+            return None;
+        }
+        let gesto = match self.gesto {
+            Gesto::Mover { empezado: true, .. } => pasaba::MOVER,
+            Gesto::Estirar { .. } => pasaba::ESTIRAR,
+            _ => 0,
+        };
+        let mas = [
+            (self.animando, pasaba::ANIMACION),
+            (self.gestor.cambia_de_espacio(), pasaba::ESPACIO),
+            (self.efectos.sigue, pasaba::EFECTOS),
+            (self.menu.is_some(), pasaba::MENU),
+        ];
+        let pasaba = mas.iter().filter(|m| m.0).fold(gesto, |a, m| a | m.1);
+        let (danos, periodo) = match vista.checked_sub(1) {
+            None => (&self.danos.principal, self.pantalla.periodo_ns()),
+            Some(i) => (&self.danos.otras[i].1, self.pantalla.extras[i].periodo_ns()),
+        };
+        self.medida.cuadro(vista, animado, danos, pasaba, periodo)
+    }
+
     /// Si en alguna de las demás hay que rematar sin que nada compuesto cambie.
     fn falta_en_otras(&self, momento: u64) -> bool {
         self.pantalla.extras.iter().enumerate().any(|(i, e)| e.compositor.falta_rematar(&self.efectos.remate(i + 1, momento)))
@@ -132,7 +168,7 @@ impl Escritorio {
 
     /// Compone y muestra lo que cambió en las demás pantallas que ya pueden con otro
     /// cuadro: cada una lleva su ritmo.
-    pub(super) fn otros_cuadros(&mut self, momento: u64) {
+    pub(super) fn otros_cuadros(&mut self, momento: u64, animado: u64) {
         if !self.pantalla.fijado() {
             return;
         }
@@ -143,6 +179,7 @@ impl Escritorio {
             if (!falta && self.danos.otras[i].1.vacio()) || !self.pantalla.extras[i].libre() {
                 continue;
             }
+            let mut midiendo = self.medir_cuadro(i + 1, animado);
             let lugar = self.danos.otras[i].0;
             let aqui = |r: Rect| Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto);
             self.gestor.escena_de(i + 1, momento, &mut self.items);
@@ -172,8 +209,17 @@ impl Escritorio {
             compositor.preparar(&escena, danos);
             compositor.pintar(&escena, danos);
             compositor.rematar(&self.efectos.remate(i + 1, momento), danos);
+            if let Some(m) = &mut midiendo {
+                m.compuesto(compositor, danos, self.items.len());
+            }
             let hecho = self.pantalla.presentar_en(i, danos);
             danos.limpiar();
+            if hecho.is_ok() {
+                if let Some(m) = &mut midiendo {
+                    m.copiado();
+                }
+                self.pantalla.extras[i].medir(midiendo);
+            }
             if let Err((causa, quitada)) = hecho {
                 nv::eprintln!("escritorio: {}", causa);
                 if quitada {
@@ -190,7 +236,8 @@ impl Escritorio {
         }
     }
 
-    pub(super) fn cuadro_principal(&mut self, momento: u64) {
+    pub(super) fn cuadro_principal(&mut self, momento: u64, animado: u64) {
+        let mut midiendo = self.medir_cuadro(0, animado);
         self.gestor.escena(momento, &mut self.items);
         let lugares: Vec<(Rect, usize)> =
             self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
@@ -210,13 +257,17 @@ impl Escritorio {
             ms: momento / 1_000_000,
             toques: &self.efectos.toques_hoy,
         };
-        let desde = nv::medir::ahora();
         self.compositor.preparar(&escena, &mut self.danos.principal);
         self.compositor.pintar(&escena, &self.danos.principal);
         self.compositor.rematar(&self.efectos.remate(0, momento), &mut self.danos.principal);
-        let compuesto = nv::medir::desde(desde);
+        if let Some(m) = &mut midiendo {
+            m.compuesto(&self.compositor, &self.danos.principal, self.items.len());
+        }
         let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos.principal);
-        self.midiendo = compuesto.map(|c| (desde, c));
+        if let Some(m) = &mut midiendo {
+            m.copiado();
+        }
+        self.midiendo = midiendo;
         self.danos.principal.limpiar();
         match presentado {
             Ok(a_la_vista) => {
@@ -232,12 +283,10 @@ impl Escritorio {
 
     /// El último cuadro quedó a la vista, o no se pudo.
     pub(super) fn a_la_vista(&mut self, hecho: Result<(), String>) {
-        if let Some((desde, componer)) = self.midiendo.take()
-            && let Some(total) = nv::medir::desde(desde)
+        if let Some(m) = self.midiendo.take()
+            && hecho.is_ok()
         {
-            let corto = |ns: u64| u32::try_from(ns).unwrap_or(u32::MAX).to_le_bytes();
-            let partes = [corto(componer), corto(total.saturating_sub(componer))].concat();
-            nv::medir::anotar(nv::medir::nota::CUADRO, total, &partes);
+            m.a_la_vista(&mut self.ultimo_a_la_vista);
         }
         match hecho {
             Ok(()) => self.fallos_al_mostrar = 0,

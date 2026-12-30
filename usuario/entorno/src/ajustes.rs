@@ -67,6 +67,11 @@ impl Ajustes {
         self.sello
     }
 
+    /// Todas, con su valor.
+    pub fn todas(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.pares.iter().map(|p| (p.0.as_str(), p.1.as_str()))
+    }
+
     /// Por la clave completa.
     pub fn texto(&self, clave: &str) -> Option<&str> {
         self.pares.get(clave).map(String::as_str)

@@ -98,22 +98,45 @@ static TOMADA: AtomicBool = AtomicBool::new(false);
 /// Dónde cuenta cada evento de `muestreo` en cada CPU.
 static PUESTOS_MUESTREO: PorCpu<Una<[Puesto; CONTADORES]>> = PorCpu([const { Una::new() }; MAX_CPUS]);
 
-/// Pone los contadores de esta CPU a contar para `muestreo`, hasta el apagado.
+/// Aparta los contadores para `muestreo`. Si un programa los está usando, se los
+/// queda él y las muestras van sin ellos.
+pub fn tomar() {
+    let ligados = LIGADOS.lock();
+    if ligados.is_empty() {
+        TOMADA.store(true, Ordering::Release);
+    }
+}
+
+/// Los vuelve a prestar. Antes, cada CPU pasó por `soltar_cpu`.
+pub fn soltar() {
+    TOMADA.store(false, Ordering::Release);
+}
+
+/// Detiene en esta CPU los de `tomar_cpu`.
+pub fn soltar_cpu() {
+    if TOMADA.load(Ordering::Acquire)
+        && let (Some(hardware), Some(puestos)) = (aqui(), PUESTOS_MUESTREO.actual().intentar_obtener())
+    {
+        hardware.descargar(puestos);
+    }
+}
+
+/// Tras `tomar`, pone los contadores de esta CPU a contar para `muestreo`.
 pub fn tomar_cpu() {
-    let Some(hardware) = aqui() else { return };
-    TOMADA.store(true, Ordering::Relaxed);
+    let Some(hardware) = aqui().filter(|_| TOMADA.load(Ordering::Acquire)) else { return };
     let c = crate::cpu::caracteristicas::caracteristicas();
     let eventos = if c.es_amd() && c.familia >= 0x17 { EVENTOS_MUESTREO } else { EVENTOS_MUESTREO_GENERICOS };
     let mut puestos = [Puesto::Nada; CONTADORES];
     hardware.repartir(&eventos, &mut puestos);
     hardware.cargar(&puestos, &mut [0; CONTADORES]);
+    // La segunda vez ya están: el reparto depende solo de los eventos.
     let _ = PUESTOS_MUESTREO.actual().iniciar(puestos);
 }
 
 /// Los contadores de `tomar_cpu` en esta CPU, o ceros si no hay PMU.
 pub fn leer_cpu() -> [u64; 5] {
     match (aqui(), PUESTOS_MUESTREO.actual().intentar_obtener()) {
-        (Some(hardware), Some(puestos)) => core::array::from_fn(|n| hardware.valor(puestos[n])),
+        (Some(hardware), Some(puestos)) if TOMADA.load(Ordering::Relaxed) => core::array::from_fn(|n| hardware.valor(puestos[n])),
         _ => [0; 5],
     }
 }
@@ -157,9 +180,6 @@ impl Contadores {
     pub fn crear(cpu: usize, hilo_id: Option<u64>, eventos: &[u64]) -> Result<Arc<Contadores>, Error> {
         if !disponible() {
             return Err(Error::NoSoportado);
-        }
-        if TOMADA.load(Ordering::Relaxed) {
-            return Err(Error::Ocupado);
         }
         if eventos.is_empty() || eventos.len() > CONTADORES {
             return Err(Error::ArgumentoInvalido);
@@ -210,6 +230,9 @@ impl Contadores {
         });
 
         let mut registro = LIGADOS.lock();
+        if TOMADA.load(Ordering::Acquire) {
+            return Err(Error::Ocupado);
+        }
         let choca = registro.iter().any(|otro| match (otro.objetivo, objetivo) {
             (Objetivo::Cpu(a), Objetivo::Cpu(b)) => a == b,
             (Objetivo::Hilo(a), Objetivo::Hilo(b)) => a == b,

@@ -1,7 +1,9 @@
 //! Lo que cambió desde el último cuadro, en rectángulos que no se pisan.
 
 use alloc::vec::Vec;
+use core::panic::Location;
 
+use biblioteca::medir;
 use dibujo::Rect;
 
 /// Con más rectángulos que estos se juntan todos en uno.
@@ -19,6 +21,10 @@ pub struct Danos {
     /// las que están encima.
     suyos: Vec<(u64, Rect)>,
     limite: Rect,
+    /// Mientras se mide: cuándo cambió lo primero (0 = nada) y dónde del código se dijo
+    /// lo más grande, con su área.
+    desde: i64,
+    motivo: Option<(&'static Location<'static>, i64)>,
 }
 
 fn area(r: &Rect) -> i64 {
@@ -62,31 +68,67 @@ impl Danos {
     }
 
     pub fn limpiar(&mut self) {
+        self.vaciar();
+        (self.desde, self.motivo) = (0, None);
+    }
+
+    fn vaciar(&mut self) {
         self.zonas.clear();
         self.de_todos.clear();
         self.suyos.clear();
     }
 
+    /// Cuándo cambió lo primero que hay, si se mide.
+    pub fn desde(&self) -> i64 {
+        self.desde
+    }
+
+    /// Dónde se dijo que había cambiado lo más grande de lo que hay, si se mide.
+    pub fn motivo(&self) -> Option<&'static Location<'static>> {
+        self.motivo.map(|m| m.0)
+    }
+
+    fn apuntar(&mut self, quien: &'static Location<'static>, r: &Rect) {
+        let ahora = medir::ahora();
+        if ahora == 0 {
+            return;
+        }
+        if self.desde == 0 {
+            self.desde = ahora;
+        }
+        let area = area(r);
+        if self.motivo.is_none_or(|m| area > m.1) {
+            self.motivo = Some((quien, area));
+        }
+    }
+
+    #[track_caller]
     pub fn todo(&mut self) {
-        self.limpiar();
+        let limite = self.limite;
+        self.apuntar(Location::caller(), &limite);
+        self.vaciar();
         self.zonas.push(self.limite);
         self.de_todos.push(self.limite);
     }
 
+    #[track_caller]
     pub fn agregar(&mut self, r: Rect) {
         let r = r.cruzar(&self.limite);
         if !r.vacio() {
+            self.apuntar(Location::caller(), &r);
             juntar(&mut self.zonas, r);
             juntar(&mut self.de_todos, r);
         }
     }
 
     /// Como `agregar`, para algo que cambió solo dentro de `id`.
+    #[track_caller]
     pub fn agregar_de(&mut self, id: u64, r: Rect) {
         let r = r.cruzar(&self.limite);
         if r.vacio() {
             return;
         }
+        self.apuntar(Location::caller(), &r);
         if self.suyos.len() >= SUYOS {
             return self.agregar(r);
         }
@@ -126,11 +168,16 @@ impl DanosDelPlano {
         self.principal.vacio() && self.otras.iter().all(|o| o.1.vacio())
     }
 
+    // Con `for`: en una función sin nombre se perdería quién llama.
+    #[track_caller]
     pub fn todo(&mut self) {
         self.principal.todo();
-        self.otras.iter_mut().for_each(|o| o.1.todo());
+        for o in &mut self.otras {
+            o.1.todo();
+        }
     }
 
+    #[track_caller]
     pub fn agregar(&mut self, r: Rect) {
         self.principal.agregar(r);
         for (lugar, d) in &mut self.otras {
@@ -139,6 +186,7 @@ impl DanosDelPlano {
     }
 
     /// Lo que cambió solo dentro de esa ventana, capa o hija.
+    #[track_caller]
     pub fn agregar_de(&mut self, id: u64, r: Rect) {
         self.principal.agregar_de(id, r);
         for (lugar, d) in &mut self.otras {

@@ -9,12 +9,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use comun::llamadas::variable_efi;
+use comun::medicion::{CARPETA, VARIABLE, VARIABLE_GUID, grabador};
 use controlador::familias::video::Ventilacion;
 use entorno::codec::Escritor;
 use entorno::configuracion::Configuracion;
 use entorno::grafica::Ventilador;
 use nv::interfaz::{PLAZO_INFINITO, TipoRecurso, papel};
+use nv::canal::Adjunto;
 use nv::lanzar::{Archivo, Entrega};
+use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Grupo, Memoria, Proceso, Recurso};
 use politica_energia::protocolo::{accion, clave, perfil};
 use video::protocolo::varias::AjustesGrafica;
@@ -26,6 +30,12 @@ pub const PROBLEMA: &str = "problema";
 pub const NOMBRE: &str = "sistema.nombre";
 /// Todas las claves `teclado.*`, un `clave=valor` por renglón.
 pub const TECLADO: &str = "teclado";
+
+/// Cuánto se espera a que `inicio` busque la USB o guarde lo último que midió.
+pub const PLAZO_MEDICION: Duracion = Duracion::desde_s(90);
+/// La última imagen que pidió, con la opción `medir`, dejar encendida la medición. Se le
+/// hace caso una vez: si después se apaga, apagada se queda.
+const PEDIDA_POR: &str = "/sistema/mediciones/pedida";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Grupos {
@@ -42,9 +52,10 @@ enum Grupos {
     Modem,
     Camaras,
     Graficas,
+    Medicion,
 }
 
-const TODOS: [Grupos; 13] = [
+const TODOS: [Grupos; 14] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
@@ -58,6 +69,8 @@ const TODOS: [Grupos; 13] = [
     Grupos::Modem,
     Grupos::Camaras,
     Grupos::Graficas,
+    // La última: puede tardar en encontrar dónde guardar.
+    Grupos::Medicion,
 ];
 
 fn grupo_de(clave: &str) -> Option<Grupos> {
@@ -75,6 +88,7 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "modem" => Grupos::Modem,
         "camara" | "television" => Grupos::Camaras,
         "grafica" => Grupos::Graficas,
+        "medicion" => Grupos::Medicion,
         _ => return None,
     })
 }
@@ -85,6 +99,46 @@ struct Respaldo {
     grupo: Grupo,
     raiz: Recurso,
     corriendo: Option<(respaldo::Cliente, u32, Proceso)>,
+}
+
+/// Quien graba las mediciones y lo que se le entrega la primera vez.
+pub struct Medicion {
+    grabador: Canal,
+    raiz: Option<Recurso>,
+    archivos: archivos::Cliente,
+    /// Con instalación: la conexión con la que guarda.
+    disco: Option<Canal>,
+    instalada: bool,
+    preguntada: bool,
+}
+
+impl Medicion {
+    /// `disco` si hay dónde guardar en él.
+    pub fn nueva(base: &Base, archivos: archivos::Cliente, disco: Option<Canal>) -> Option<Medicion> {
+        let grabador = Canal::desde_manija(base.medicion.as_ref()?.duplicar_igual().ok()?);
+        let raiz = base.raiz.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
+        Some(Medicion { grabador, raiz, archivos, instalada: disco.is_some(), disco, preguntada: false })
+    }
+
+    fn pedir(&self, cuerpo: &Escritor, adjuntas: &[Adjunto<'_>]) -> Result<String, String> {
+        let r = self
+            .grabador
+            .llamar_con_manijas(&cuerpo.0, adjuntas, plazo_en(PLAZO_MEDICION))
+            .map_err(|e| format!("medicion.*: inicio no contesta: {} ({:?})", e.nombre(), e))?;
+        Ok(String::from_utf8_lossy(&r.datos).into_owned())
+    }
+
+    /// Le deja dicho al cargador si el arranque siguiente se mide desde el principio.
+    fn recordar(&self, activa: bool) -> Result<(), String> {
+        let Some(raiz) = self.raiz.as_ref().filter(|_| self.instalada) else { return Ok(()) };
+        let puesta = raiz.variable_efi_leer(VARIABLE, &VARIABLE_GUID).is_ok();
+        let hecho = match (activa, puesta) {
+            (true, false) => raiz.variable_efi_escribir(VARIABLE, &VARIABLE_GUID, variable_efi::COMUN, &[1]),
+            (false, true) => raiz.variable_efi_borrar(VARIABLE, &VARIABLE_GUID),
+            _ => Ok(()),
+        };
+        hecho.map_err(|e| format!("medicion.activa: el firmware no lo recordó, así que el arranque no se medirá desde el principio: {} ({:?})", e.nombre(), e))
+    }
 }
 
 pub struct Aplicador {
@@ -110,13 +164,14 @@ pub struct Aplicador {
     /// Sesión del dueño, para la política de las cuentas.
     usuarios: Option<usuarios::Cliente>,
     respaldo: Option<Respaldo>,
+    medicion: Option<Medicion>,
     avisos: Canal,
 }
 
 impl Aplicador {
     /// Toma conexiones propias con cada servicio. `avisos` es por donde habla
     /// con el hilo principal.
-    pub fn nuevo(base: &Base, configuracion: Configuracion, usuarios: Option<usuarios::Cliente>, avisos: Canal) -> Aplicador {
+    pub fn nuevo(base: &Base, configuracion: Configuracion, usuarios: Option<usuarios::Cliente>, medicion: Option<Medicion>, avisos: Canal) -> Aplicador {
         let respaldo = (|| {
             let p = base.programa(respaldo::NOMBRE_ARCHIVO)?;
             Some(Respaldo {
@@ -142,6 +197,7 @@ impl Aplicador {
             graficas_fijadas: false,
             usuarios,
             respaldo,
+            medicion,
             avisos,
         }
     }
@@ -205,6 +261,7 @@ impl Aplicador {
             Grupos::Modem => self.modem(),
             Grupos::Camaras => self.camaras(),
             Grupos::Graficas => self.graficas(),
+            Grupos::Medicion => self.medicion(),
         };
         if let Err(t) = hecho {
             self.problema(&t);
@@ -570,6 +627,36 @@ impl Aplicador {
                 Err(format!("memoria.respaldo: no se pudo quitar y sigue puesto: {}", e))
             }
         }
+    }
+
+    fn medicion(&mut self) -> Result<(), String> {
+        let mut activa = self.leer("medicion.activa")? == "si";
+        let limite = self.entero("medicion.limite_mb")? << 20;
+        let Some(m) = &mut self.medicion else {
+            return if activa { Err(String::from("medicion.activa: inicio no dio con quién medir")) } else { Ok(()) };
+        };
+        if !m.preguntada {
+            let imagen = m.pedir(Escritor::default().u32(grabador::PEDIDA), &[])?;
+            m.preguntada = true;
+            if !imagen.is_empty() && m.archivos.leer_todo(PEDIDA_POR).ok().as_deref() != Some(imagen.as_bytes()) {
+                if !activa {
+                    self.configuracion.fijar("medicion.activa", "si", None).map_err(|f| format!("medicion.activa: {}", f))?;
+                    activa = true;
+                }
+                // Si la carpeta ya está, falla; si no se puede crear, lo dice lo que sigue.
+                let _ = m.archivos.crear_directorio(CARPETA, 0o700);
+                m.archivos.escribir_archivo(PEDIDA_POR, imagen.as_bytes(), 0o600).map_err(|e| format!("escribir {}: {}", PEDIDA_POR, e))?;
+            }
+        }
+        let adjuntas: Vec<Adjunto<'_>> = m.disco.iter().map(|c| Adjunto::igual(c)).collect();
+        let dicho = m.pedir(Escritor::default().u32(grabador::AJUSTAR).u32(u32::from(activa)).u64(limite), &adjuntas)?;
+        // Ya la tiene.
+        m.disco = None;
+        let recordado = m.recordar(activa);
+        if !dicho.is_empty() {
+            return Err(format!("medicion.*: {}", dicho));
+        }
+        recordado
     }
 
     fn cuentas(&mut self) -> Result<(), String> {

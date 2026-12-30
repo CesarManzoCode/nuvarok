@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: arranque/
 depende_de: [comun]
-decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-049, D-038, D-056]
+decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-049, D-038, D-056, D-065]
 errores: [E-191]
 zonas_protegidas:
   - ruta: arranque/src/cpu.rs#saltar_al_nucleo
@@ -224,6 +224,9 @@ la pila.
   especificación; se confirman con el arranque real ([I-007](../investigacion/externa/I-007.md)).
 - Fallo sin pantalla: si no hay modo gráfico con framebuffer lineal, el
   error sale por la salida de texto del firmware.
+
+- Si existe la variable UEFI `NuvarokMidiendo`, agrega la opción `seguir_midiendo` para que el núcleo mida desde el inicio
+  ([D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real). Solo la lee; la escribe y la borra [sistema](sistema.md).
 
 ## Pruebas
 La prueba real es arrancar desde la memoria USB en la máquina de César

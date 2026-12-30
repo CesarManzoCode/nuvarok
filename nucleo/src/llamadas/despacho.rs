@@ -243,6 +243,7 @@ tabla_de_llamadas! {
     MedicionAnotar => medicion::medicion_anotar,
     MedicionLeer => medicion::medicion_leer,
     MedicionLlamadas => medicion::medicion_llamadas,
+    MedicionEncender => medicion::medicion_encender,
     AcpiAparatoInfo => acpi::acpi_aparato_info,
     AcpiAparatoAbrir => acpi::acpi_aparato_abrir,
     AcpiAparatoEvaluar => acpi::acpi_aparato_evaluar,

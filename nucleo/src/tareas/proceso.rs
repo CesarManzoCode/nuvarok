@@ -417,6 +417,7 @@ impl Proceso {
             PROCESOS_VIVOS.fetch_sub(1, Ordering::Relaxed);
         }
         self.senales.cambiar(0, senales::TERMINADO);
+        crate::medicion::muestreo::termino(self.id);
         // Si era el dueño de una imagen de hibernación sin terminar, el núcleo
         // la cancela y descongela todo (solo despierta a un hilo).
         crate::energia::hibernacion::proceso_terminado(self.id);

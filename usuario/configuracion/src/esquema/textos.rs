@@ -212,6 +212,11 @@ barra.txt:
 [barra.principal]
 lado = arriba
 
+Medir en qué se va el tiempo, para buscar lo que va lento (vale al guardarse; con «no» se guarda lo último y se detiene):
+sistema.txt, de la máquina:
+[medicion]
+activa = si
+
 Equipo sin escritorio (solo consola de texto, por ejemplo un servidor); los tres archivos son de la máquina:
 sistema.txt:
 [sistema]

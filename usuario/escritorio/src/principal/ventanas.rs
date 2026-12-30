@@ -156,6 +156,7 @@ impl Escritorio {
             self.captada = None;
         }
         let es_hija = self.hijas.iter().any(|h| h.id == id);
+        nv::medir::anotar(nv::medir::nota::VENTANA_FIN, u64::from(id), &[]);
         self.hijas.retain(|h| h.id != id);
         if !es_hija {
             self.gestor.quitar(id, ahora());

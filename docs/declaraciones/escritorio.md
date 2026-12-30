@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
-decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063]
+decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065]
 errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
@@ -111,7 +111,15 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md);
   probado en la máquina real (dicho por César el 2026-12-29)).
 
-**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
+**Mediciones** (`medida.rs`; [medicion](medicion.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real). Los formatos están en
+`comun::medicion`. Apagada, cada punto cuesta una lectura de memoria.
+- Cada cuadro de cada monitor (`Cuadro`): lo que tarda cada parte por el reloj, lo que se pinta de cada cosa sumado entre hilos,
+  cuánto se repintó, desenfoques, ventanas, espera a los demás hilos, qué estaba pasando y dónde del código se pidió lo más
+  grande (`Danos::motivo`, con `track_caller`: quien envuelva a `agregar` o `todo` tiene que llevarlo o se culpa a él).
+- La respuesta: del suceso más viejo de teclado o ratón, y de lo que entregó un programa, a que el cuadro queda a la vista.
+- Los cuadros seguidos: ya había algo nuevo cuando entró el anterior; con el periodo del monitor dan los perdidos.
+- Cada parte de la vuelta, lo que tarda en recibirse lo de cada ventana, los programas que se lanzan y las ventanas.
+- La configuración de lo que se ve, al empezar a medir y cada vez que cambia.
 
 **Wi-Fi** (`indicador_wifi.rs`): la barra muestra las barras de señal, apagado, sin tarjeta
 o que algo falla, preguntando a [wifi](wifi.md) cada 2 s sin esperar; al pulsarlo abre la

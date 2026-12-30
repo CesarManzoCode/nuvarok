@@ -33,6 +33,7 @@ use entorno::ventanas::{Suceso, captura, orden};
 use entorno::Sesion;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{Instante, Paquete, modo_espera, senales};
+use nv::medir::vuelta;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
@@ -45,6 +46,7 @@ use crate::cursor::Forma;
 use crate::dano::DanosDelPlano;
 use crate::estilo::Estilo;
 use crate::gestor::{Contenido, Gestor, Item, Medidas};
+use crate::medida::{EnVuelo, Medida, Vuelta};
 use crate::indicador_bluetooth::Indicador as IndicadorBluetooth;
 use crate::paneles::{Avisos, Menu};
 use crate::indicador_modem::IndicadorModem;
@@ -163,6 +165,20 @@ enum Gesto {
     Dentro(u32),
 }
 
+/// Los archivos de configuración que deciden lo que cuesta un cuadro.
+const A_LA_VISTA: [&str; 10] = [
+    "animaciones.txt",
+    "aspecto.txt",
+    "barra.txt",
+    "efectos.txt",
+    "escritorio.txt",
+    "fondo.txt",
+    "paneles.txt",
+    "pantalla.txt",
+    "ventanas.txt",
+    "widgets.txt",
+];
+
 /// Lo que el ratón hace en una barra o en un panel; los botones, `usb::boton::*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SucesoDeCapa {
@@ -266,8 +282,10 @@ struct Escritorio {
     /// Las aplicaciones de Linux pedidas para el menú, y si el puerto ya despierta con
     /// ellas.
     aplicaciones_pedidas: Option<(Pendiente, bool)>,
-    /// El cuadro enviado a mostrar: cuándo se empezó y cuánto costó componerlo.
-    midiendo: Option<(i64, u64)>,
+    /// El cuadro enviado a mostrar, si se mide, y cuándo quedó a la vista el anterior.
+    midiendo: Option<EnVuelo>,
+    ultimo_a_la_vista: i64,
+    medida: Medida,
     animando: bool,
     fallos_al_mostrar: u32,
     /// Si hay que terminar, por qué (`None`: se pidió salir).
@@ -275,6 +293,34 @@ struct Escritorio {
 }
 
 impl Escritorio {
+    /// En cada medición nueva, dice las ventanas que ya había y con qué configuración se
+    /// ve todo.
+    fn decir_lo_que_hay(&mut self) {
+        let sesion = nv::medir::sesion();
+        if core::mem::replace(&mut self.medida.sesion, sesion) == sesion || sesion == 0 {
+            return;
+        }
+        for v in self.gestor.ventanas() {
+            nv::medir::anotar(nv::medir::nota::VENTANA, u64::from(v.id), v.titulo.as_bytes());
+        }
+        self.decir_configuracion();
+    }
+
+    /// Lo configurado de lo que se ve, si se mide.
+    fn decir_configuracion(&self) {
+        if !nv::medir::activa() {
+            return;
+        }
+        let fabrica = configuracion::esquema::fabrica();
+        for (clave, valor) in self.ajustes.todas() {
+            if configuracion::esquema::archivo_de(clave).is_some_and(|a| A_LA_VISTA.contains(&a)) {
+                let cambiada = fabrica.get(clave).is_none_or(|f| f != valor);
+                let texto = format!("{} = {}", clave, valor);
+                nv::medir::anotar(nv::medir::nota::CONFIGURACION, u64::from(cambiada), texto.as_bytes());
+            }
+        }
+    }
+
     fn aviso(&mut self, titulo: &str, cuerpo: &str) {
         nv::eprintln!("escritorio: {}: {}", titulo, cuerpo);
         self.avisos.poner(titulo, cuerpo, ahora());
@@ -295,7 +341,13 @@ impl Atender for Escritorio {
         self.enlaces.iter_mut().filter(|e| e.programa == programa).for_each(|e| e.cierre = None);
         match operacion {
             orden::CREAR => self.crear_ventana(programa, conexion, cuerpo, manijas),
-            orden::PRESENTAR => self.presentar_ventana(programa, cuerpo, manijas),
+            orden::PRESENTAR => {
+                let desde = nv::medir::ahora();
+                let ventana = Lector(cuerpo.0).u32()?;
+                let r = self.presentar_ventana(programa, cuerpo, manijas);
+                self.medida.presento(ventana, desde);
+                r
+            }
             orden::TITULO => {
                 let ventana = cuerpo.u32()?;
                 let titulo: String = cuerpo.texto()?.chars().take(200).collect();
@@ -493,16 +545,21 @@ impl Atender for Escritorio {
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
+        let mut medida = Vuelta::empezar();
         if let Some(hecho) = self.pantalla.mostrado(false) {
             self.a_la_vista(hecho);
         }
+        self.decir_lo_que_hay();
+        medida.parte(vuelta::PANTALLAS);
         self.atender_entrada(s);
         if self.teclado.proximo_plazo().is_some_and(|t| t.vencido()) {
             let salida = self.teclado.vencer();
             self.de_teclado(s, salida);
         }
+        medida.parte(vuelta::ENTRADA);
         self.oir_a_sistema(s);
         self.mirar_bloqueo(s);
+        medida.parte(vuelta::MANDO);
         let mut cambio = false;
         while let Some(c) = &self.cambios {
             match c.leer() {
@@ -521,6 +578,7 @@ impl Atender for Escritorio {
         for clave in self.por_cancelar.drain(..) {
             let _ = s.puerto.cancelar_espera(clave);
         }
+        medida.parte(vuelta::CONFIGURACION);
         // Lo de `[terminal]` en las consolas, nuevas o con la configuración cambiada.
         for i in 0..self.consolas.len() {
             if self.consolas[i].1.vestir(&self.ajustes) {
@@ -528,24 +586,34 @@ impl Atender for Escritorio {
             }
         }
         self.atender_consolas(s);
+        medida.parte(vuelta::CONSOLAS);
         self.mirar_integracion(s);
         self.mirar_pantalla();
         self.oir_pantallas(s);
+        medida.parte(vuelta::PANTALLAS);
         let momento = ahora();
         self.mando_al_dia(s);
         self.contar_cambios();
         self.recibir_aplicaciones(s);
         self.atender_ordenes(s);
+        medida.parte(vuelta::MANDO);
+        let antes = self.danos.principal.desde();
         self.barras_al_dia(s, momento);
+        self.medida.barras |= antes == 0 && self.danos.principal.desde() != 0;
+        medida.parte(vuelta::BARRAS);
         self.efectos_al_dia(s, momento);
         self.llevar_puntero(momento);
+        medida.parte(vuelta::EFECTOS);
         self.paneles_al_dia(s);
+        medida.parte(vuelta::PANELES);
         if self.fin.is_none() {
             let esperaba = self.pantalla.mostrando();
             if !esperaba && !self.pantalla.apagada() {
                 self.adornos_al_dia();
             }
+            medida.parte(vuelta::ADORNOS);
             self.cuadro();
+            medida.parte(vuelta::CUADRO);
             if !esperaba
                 && self.pantalla.mostrando()
                 && let Some(c) = self.pantalla.respuestas()
@@ -557,6 +625,7 @@ impl Atender for Escritorio {
         self.vaciar_consolas(s);
         self.vaciar_suscritos(s);
         nv::canal::vaciar_buzones(&s.puerto, CLAVE_SUCESOS, self.enlaces.iter_mut().map(|e| &mut e.sucesos));
+        medida.parte(vuelta::AVISOS);
         if self.fin.is_some() {
             s.terminar = true;
         }
@@ -671,6 +740,8 @@ pub fn correr(
         ancla_pedida: None,
         aplicaciones_pedidas: None,
         midiendo: None,
+        ultimo_a_la_vista: 0,
+        medida: Medida::default(),
         animando: false,
         fallos_al_mostrar: 0,
         fin: None,

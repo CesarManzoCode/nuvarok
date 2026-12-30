@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/medicion/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, opciones, tareas, objetos, llamadas, fallos]
-decisiones: [D-029, D-035, D-045, D-059, D-061]
+decisiones: [D-029, D-035, D-045, D-059, D-061, D-065]
 errores: [E-011, E-211, E-331]
 zonas_protegidas:
   - ruta: nucleo/src/medicion/pmu/hardware.rs#cargar
@@ -50,18 +50,21 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   escrito por su CPU, que se lee sin candados. Nueve categorías con una máscara
   global (opción de arranque `traza=N`, llamada `TrazaControlar`); apagadas, un
   evento cuesta una lectura atómica relajada.
-- **Grabación** (`muestreo`), solo con la opción `medir` ([D-059](../decisiones/D-059.md)); formato en
-  `comun::medicion`. Cada CPU tiene un anillo de 8192 registros de 256 bytes que solo ella escribe; lleno, lo
+- **Grabación** (`muestreo`; [D-059](../decisiones/D-059.md), [D-065](../decisiones/D-065.md)); formato en
+  `comun::medicion`. Se enciende y se apaga con la máquina andando (`MedicionEncender`; 2026-12-29, sin probar en la máquina real), y desde el arranque con las
+  opciones `medir` o `seguir_midiendo` (la pone el [cargador](arranque.md) si quedó encendida). Al encender dice los programas
+  que ya corren; apagada, sus anillos se devuelven con `SOLTAR`. `PaginaTiempo.medicion` lleva el número de la grabación, con
+  el que los programas saben sin entrar al núcleo si se mide y si es otra. Cada CPU tiene un anillo de 8192 registros de 256 bytes que solo ella escribe; lleno, lo
   nuevo se pierde y se cuenta. Graba:
   - una **muestra** cada 2 ms de la función que corre y de quién la llamó, en el núcleo y en el programa, con
     los ciclos, instrucciones, fallos de L2 y de TLB y saltos fallados desde la anterior. Las CPU sin nada
     que hacer no dan muestras;
   - cada **espera** de 50 µs o más, con su pila (`planificador::bloquear`);
   - cada **giro** de 1 µs o más por un candado tomado, con su pila (`sinc::candado`);
-  - las **notas** de los programas y dónde quedó cargado cada uno.
+  - las **notas** de los programas, dónde quedó cargado cada uno y cuándo termina.
   Además cuenta veces y tiempo de cada llamada, fallo de página, giro, vaciado de TLB e interrupción. Mientras
   graba, la PMU es suya: `ContadoresCrear` da `Ocupado`. Apagada, cada punto cuesta una lectura atómica.
-- **Llamadas** (`llamadas/medicion.rs`): `MedicionAnotar` (sin recurso), `MedicionLeer`, `MedicionLlamadas`, `MedicionesCpu`, `MedicionesSistema`,
+- **Llamadas** (`llamadas/medicion.rs`): `MedicionAnotar` (sin recurso), `MedicionEncender`, `MedicionLeer`, `MedicionLlamadas`, `MedicionesCpu`, `MedicionesSistema`,
   `ContadoresCrear`, `ContadoresLeer`, `ContadoresControlar`, `TrazaControlar`,
   `TrazaLeer`, y `DepuradorProbar` (la prueba de la declaración `depurador`);
   todas las demás exigen un recurso `Mediciones`.

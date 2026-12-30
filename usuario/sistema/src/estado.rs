@@ -7,6 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use comun::medicion::grabador;
 use controlador::familias::entrada::luz;
 use entorno::Tecla;
 use entorno::bloqueo::Aviso as AvisoDeBloqueo;
@@ -24,7 +25,7 @@ use teclado::{Accion, Opciones, Teclado};
 use usb::EventoUsb;
 use usuarios::PasoHuella;
 
-use crate::aplicar::{self, Aplicador};
+use crate::aplicar::{self, Aplicador, Medicion, PLAZO_MEDICION};
 use crate::base::{self, Base};
 use crate::bloqueo::{Bloqueo, Lectura};
 use crate::levantar::{self, DUENO, Disco, Maquina, Para};
@@ -314,7 +315,19 @@ impl Estado {
             let _ = s.puerto.cancelar_espera(clave);
         }
         if let Some(m) = self.maquina.take() {
+            self.guardar_mediciones();
             decir(&levantar::soltar(m, &self.archivos));
+        }
+    }
+
+    /// Guarda lo último que se midió y suelta el disco, que se va a desmontar.
+    fn guardar_mediciones(&self) {
+        let Some(c) = &self.base.medicion else { return };
+        if nv::medir::activa() {
+            println!("Guardando las mediciones…");
+        }
+        if let Err(e) = c.llamar(&grabador::CERRAR.to_le_bytes(), plazo_en(PLAZO_MEDICION)) {
+            println!("sistema: no se guardó lo último que se midió: {} ({:?})", e.nombre(), e);
         }
     }
 
@@ -482,7 +495,13 @@ impl Estado {
         let (nuestro, suyo) = base::par()?;
         s.observar(&nuestro, CLAVE_APLICADOR, senales::LEGIBLE | senales::PAR_CERRADO)
             .map_err(|e| format!("observar: {}", e.nombre()))?;
-        let aplicador = Aplicador::nuevo(&self.base, c, usuarios, suyo);
+        let disco = match m.disco {
+            levantar::Disco::Montado => Some(levantar::conexion_archivos(&self.archivos)?),
+            _ => None,
+        };
+        let archivos = archivos::Cliente::nuevo(levantar::conexion_archivos(&self.archivos)?);
+        let medicion = Medicion::nueva(&self.base, archivos, disco);
+        let aplicador = Aplicador::nuevo(&self.base, c, usuarios, medicion, suyo);
         nv::hilo::lanzar("aplicador", move || aplicador.correr()).map_err(|e| format!("crear el hilo: {}", e.nombre()))?;
         self.aplicador = Some(nuestro);
         Ok(())
@@ -1372,12 +1391,6 @@ impl Estado {
         println!("\n{}…", if reiniciar { "Reiniciando" } else { "Apagando" });
         self.cerrar_todo(s);
         self.soltar(s);
-        if let Some(c) = &self.base.medicion {
-            println!("Guardando las mediciones…");
-            if let Err(e) = c.llamar(&[], plazo_en(Duracion::desde_s(90))) {
-                println!("sistema: no se guardó lo último que se midió: {} ({:?})", e.nombre(), e);
-            }
-        }
         let a = if reiniciar { accion::REINICIAR } else { accion::APAGAR };
         match self.base.energia.as_ref().map(|e| e.accion(a, true)) {
             Some(Ok(())) => {

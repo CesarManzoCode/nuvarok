@@ -37,6 +37,7 @@ pub mod inactividad;
 pub mod indicador;
 pub mod lamina;
 pub mod lanzador;
+pub mod medida;
 pub mod salida;
 pub mod widgets;
 pub mod paneles;

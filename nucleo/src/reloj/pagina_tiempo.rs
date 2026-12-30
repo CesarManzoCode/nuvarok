@@ -40,6 +40,18 @@ pub fn marco_fisico() -> DirFisica {
     DirFisica(MARCO.load(Ordering::Acquire))
 }
 
+/// Dice a los programas qué grabación de mediciones hay en curso (0 = ninguna).
+pub fn publicar_medicion(sesion: u32) {
+    let marco = MARCO.load(Ordering::Acquire);
+    if marco == 0 {
+        return;
+    }
+    let pagina = fisica_a_virtual(DirFisica(marco)) as *mut PaginaTiempo;
+    // SEGURIDAD: la página es la de `publicar`; este campo es un entero alineado
+    // que solo escribe quien cambia la grabación, uno a la vez.
+    unsafe { write_volatile(&raw mut (*pagina).medicion, sesion) };
+}
+
 /// Escribe en la página la escala del reloj, la frecuencia del TSC, la
 /// confianza en él y el desplazamiento de la hora de pared.
 ///

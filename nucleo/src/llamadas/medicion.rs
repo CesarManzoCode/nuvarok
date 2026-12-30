@@ -10,6 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use comun::llamadas::{ConfigContadores, Error, TipoRecurso, derechos};
+use comun::medicion::orden;
 
 use super::{Resultado, Salida, a_largo, a_u32, argumentos, usuario};
 use crate::cpu::MarcoInterrupcion;
@@ -186,6 +187,19 @@ pub fn medicion_leer(marco: &mut MarcoInterrupcion) -> Resultado {
     let perdidos = muestreo::leer(cpu, largo, &mut bytes)?;
     usuario::escribir_bytes(destino, &bytes)?;
     Ok(Salida::dos(bytes.len() as u64, perdidos))
+}
+
+/// `MedicionEncender(recurso, que) -> número de la grabación, 0 si queda apagada`.
+pub fn medicion_encender(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [recurso, que, ..] = argumentos(marco);
+    exigir(a_u32(recurso)?, TipoRecurso::Mediciones)?;
+    let sesion = match a_u32(que)? {
+        orden::ENCENDER => muestreo::encender()?,
+        orden::APAGAR => muestreo::apagar()?,
+        orden::SOLTAR => muestreo::soltar()?,
+        _ => return Err(Error::ArgumentoInvalido),
+    };
+    Ok(Salida::uno(u64::from(sesion)))
 }
 
 /// `MedicionLlamadas(recurso, *[u64; 2], cantidad) -> cantidad`.

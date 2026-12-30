@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::UNIX_EPOCH;
 
 use comun::medicion::{SUMA_INICIAL, modo, sumar};
 
@@ -39,6 +40,38 @@ pub fn buscar(carpeta: &Path, huella: u64) -> Option<PathBuf> {
 pub fn buscar_nombre(carpeta: &Path, nombre: &str) -> Option<PathBuf> {
     let igual = |n: &str| n.split_once('-').is_some_and(|(_, n)| n == nombre);
     fs::read_dir(carpeta).ok()?.flatten().find(|e| igual(&e.file_name().to_string_lossy())).map(|e| e.path())
+}
+
+/// Las carpetas de símbolos que se guardan: la de la última imagen y las de antes.
+fn imagenes() -> Vec<PathBuf> {
+    let imagen = crate::nombres::raiz().join("imagen");
+    let antes = fs::read_dir(imagen.join("simbolos-anteriores")).into_iter().flatten().flatten().map(|e| e.path());
+    std::iter::once(imagen.join("simbolos")).chain(antes).collect()
+}
+
+/// Copia los símbolos de la imagen que tenía esos ejecutables en `sesion` (hora de
+/// pared en ns). Devuelve los que no se hallaron.
+pub fn copiar(ejecutables: &[(u64, String)], sesion: u64, destino: &Path) -> R<Vec<String>> {
+    fs::create_dir_all(destino).map_err(|e| format!("crear {}: {e}", destino.display()))?;
+    // La que más tenga y, entre iguales, la última que ya estaba hecha.
+    let valor = |c: &PathBuf| {
+        let hecha = fs::metadata(c.join("nucleo")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+        (ejecutables.iter().filter(|e| buscar(c, e.0).is_some()).count(), hecha <= sesion, hecha)
+    };
+    let imagen = imagenes().into_iter().max_by_key(valor).ok_or("no hay símbolos de ninguna imagen")?;
+    let mut faltan = Vec::new();
+    let mut van = vec![imagen.join("nucleo")];
+    van.extend(buscar_nombre(&imagen, "inicio"));
+    for (huella, nombre) in ejecutables {
+        match buscar(&imagen, *huella) {
+            Some(s) => van.push(s),
+            None => faltan.push(nombre.clone()),
+        }
+    }
+    for s in van {
+        fs::copy(&s, destino.join(s.file_name().unwrap())).map_err(|e| format!("copiar {}: {e}", s.display()))?;
+    }
+    Ok(faltan)
 }
 
 /// Un punto del código: la función (sin sus parámetros genéricos) y la línea.

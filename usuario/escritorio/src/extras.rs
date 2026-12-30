@@ -20,6 +20,7 @@ use video::protocolo::varias::{GraficaRed, PantallaRed, cuando, es, puede};
 use crate::compositor::Compositor;
 use crate::dano::Danos;
 use crate::estilo::Estilo;
+use crate::medida::EnVuelo;
 use crate::gestor::ClaveVista;
 use crate::pantalla::{curva_de_gama, dice};
 use crate::tono::{BLANCO, Matiz, Paso, Pq, Tono};
@@ -152,6 +153,9 @@ pub struct Extra {
     oculta: usize,
     encendida: bool,
     espera: Option<Espera>,
+    /// El cuadro que se mide y cuándo quedó a la vista el anterior.
+    midiendo: Option<EnVuelo>,
+    ultimo: i64,
     matiz: Matiz,
     /// Falta decirle a la gráfica el brillo y la gama.
     gama_pendiente: bool,
@@ -206,6 +210,8 @@ impl Extra {
             oculta: 0,
             encendida: false,
             espera: None,
+            midiendo: None,
+            ultimo: 0,
             matiz,
             gama_pendiente: true,
             fallos: 0,
@@ -237,8 +243,28 @@ impl Extra {
     pub fn libre(&mut self) -> bool {
         if self.espera.as_ref().is_some_and(|e| e.hasta.vencido()) {
             self.espera = None;
+            self.visto();
         }
         self.espera.is_none()
+    }
+
+    /// Mide el cuadro que se acaba de presentar, hasta que quede a la vista.
+    pub fn medir(&mut self, v: Option<EnVuelo>) {
+        self.midiendo = v;
+        if self.espera.is_none() {
+            self.visto();
+        }
+    }
+
+    fn visto(&mut self) {
+        if let Some(v) = self.midiendo.take() {
+            v.a_la_vista(&mut self.ultimo);
+        }
+    }
+
+    /// ns entre dos cuadros del monitor.
+    pub fn periodo_ns(&self) -> u64 {
+        1_000_000_000_000 / u64::from(self.modo.milihertz().max(1_000))
     }
 
     /// Hasta cuándo espera, si espera.
@@ -250,6 +276,7 @@ impl Extra {
     pub fn entro(&mut self, marca: u64) {
         if self.espera.as_ref().is_some_and(|e| e.marca == Some(marca)) {
             self.espera = None;
+            self.visto();
         }
     }
 

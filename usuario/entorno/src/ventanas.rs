@@ -4,9 +4,11 @@
 //! marco, el lugar y los efectos que diga la configuración.
 
 use alloc::string::String;
+use core::sync::atomic::{AtomicI64, Ordering};
 
 use biblioteca as nv;
 use nv::interfaz::Instante;
+use nv::medir::{self, Tabla, dibujar, nota};
 use nv::{Canal, Error, Memoria};
 
 use crate::codec::{Escritor, Lector};
@@ -264,6 +266,7 @@ impl Suceso {
     }
 
     pub fn leer(datos: &[u8]) -> Result<Suceso, Error> {
+        ULTIMO.store(medir::ahora(), Ordering::Relaxed);
         let mut l = Lector(datos);
         Ok(match l.u32()? {
             1 => Suceso::Tecla(Tecla::leer(&mut l)?),
@@ -282,6 +285,13 @@ impl Suceso {
         })
     }
 }
+
+/// Cuándo leyó este programa su último suceso, si se mide.
+static ULTIMO: AtomicI64 = AtomicI64::new(0);
+/// Lo que tarda en dibujar y en entregar sus ventanas.
+static DIBUJAR: Tabla<{ dibujar::TOTAL }> = Tabla::nueva(nota::DIBUJAR);
+/// Lo que se entrega después de esto no lo pidió el último suceso.
+const VIEJO_NS: u64 = 1_000_000_000;
 
 /// Una ventana de este programa.
 #[derive(Debug)]
@@ -346,11 +356,18 @@ impl Escritorio {
         for c in cambio {
             e.u32(c);
         }
-        match memoria {
+        if let Some(ns) = medir::desde(ULTIMO.swap(0, Ordering::Relaxed)).filter(|ns| *ns < VIEJO_NS) {
+            DIBUJAR.sumar(dibujar::DIBUJA, ns);
+        }
+        let desde = medir::ahora();
+        let r = match memoria {
             Some(m) => self.0.pedir(orden::PRESENTAR, &e, &[m]),
             None => self.0.pedir(orden::PRESENTAR, &e, &[]),
+        };
+        if let Some(ns) = medir::desde(desde) {
+            DIBUJAR.sumar(dibujar::ENTREGA, ns);
         }
-        .map(drop)
+        r.map(drop)
     }
 
     /// Una hija de `madre` en `(x, y)` desde la esquina de su contenido.

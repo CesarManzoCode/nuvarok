@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
-decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
+decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059, D-065]
 errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433, E-445, E-448]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
@@ -145,7 +145,12 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
 
-**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota los momentos de la entrada y, al apagar o reiniciar, ya desmontado todo, le pide a `inicio` por el canal `medicion` que guarde lo último; espera 90 s como mucho.
+**Mediciones** ([medicion](medicion.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real): anota los momentos de la entrada. El
+aplicador le pasa a [inicio](inicio.md) `medicion.activa` y `medicion.limite_mb` al guardarse; si falla se dice como cualquier
+clave. Con instalación recuerda la medición encendida en la variable UEFI `NuvarokMidiendo`, para que el
+[cargador](arranque.md) arranque ya midiendo. Al apagar, reiniciar o soltar los discos pide que se guarde lo último **antes** de
+desmontar; espera 90 s como mucho. La opción de arranque `medir` pone `medicion.activa = si` una sola vez por imagen (la huella
+queda en `/sistema/mediciones/pedida`): si después se apaga, apagada se queda.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 

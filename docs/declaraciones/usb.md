@@ -614,7 +614,7 @@ atiende, cada fallo de orden o de transferencia con el código exacto del
 controlador). Lo anotado con `error!` empieza con `ERROR ` y además sale por
 la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
 
-**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota cada orden de almacenamiento con su operación, bloque, tamaño y duración.
+**Mediciones** ([medicion](medicion.md)): anota cada orden de almacenamiento con su operación, bloque, tamaño y duración.
 
 Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 

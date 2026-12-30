@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
-decisiones: [D-009, D-029, D-033, D-035, D-063, D-064]
+decisiones: [D-009, D-029, D-033, D-035, D-063, D-064, D-065]
 errores: [E-236, E-261, E-288, E-452]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
@@ -86,6 +86,9 @@ Las explicaciones, recetas y claves del esquema.
 `evaluar` y `cambiar` de `servicio.rs` (ver arriba).
 
 ## Dónde tener más cuidado
+La sección `medicion` de `sistema.txt` ([D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real) viene apagada de fábrica y es la que manda: ni la
+imagen ni el instalador la encienden, salvo la opción de arranque `medir` ([sistema](sistema.md)).
+
 El servicio atiende en un solo hilo y llama a `ancla` y a `usuarios` dentro de
 una petición: `ancla` no puede esperar a `configuracion` mientras atiende un
 `VERIFICAR`. Quien entregue una conexión a un programa la identifica antes.

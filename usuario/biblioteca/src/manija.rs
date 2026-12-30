@@ -1634,6 +1634,11 @@ impl Recurso {
         llamada::mediciones_sistema(self.en_bruto())
     }
 
+    /// Enciende, apaga o suelta la grabación de mediciones (`comun::medicion::orden`).
+    pub fn medicion_encender(&self, que: u32) -> Result<u32, Error> {
+        llamada::medicion_encender(self.en_bruto(), que)
+    }
+
     /// Saca registros de la grabación de una CPU: bytes y registros perdidos.
     pub fn medicion_leer(&self, cpu: u32, destino: &mut [u8]) -> Result<(usize, u64), Error> {
         llamada::medicion_leer(self.en_bruto(), cpu, destino)

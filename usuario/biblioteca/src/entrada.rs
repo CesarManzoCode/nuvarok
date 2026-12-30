@@ -259,7 +259,7 @@ impl Inicio {
         self.arranque.banderas & datos_arranque::DEPURACION_RED != 0
     }
 
-    /// Si se arrancó con la opción `medir`.
+    /// Si se arrancó con la opción `medir`, que deja la medición encendida.
     pub fn con_medicion(&self) -> bool {
         self.arranque.banderas & datos_arranque::MEDIR != 0
     }

@@ -35,6 +35,15 @@ const C_MEMORIA: &[Clave] = &[
         &["respaldo = si"]),
 ];
 
+const C_MEDICION: &[Clave] = &[
+    clave("activa", SiNo, "no", "Medir la velocidad de todo lo que hace la máquina.",
+        "Con `si`, se anota en qué se va el tiempo: el procesador, los discos, los programas y cada cuadro del escritorio. Se enciende y se apaga al momento; al apagarla, o al apagar la máquina, se guarda lo último. Si queda en `si`, el siguiente arranque se mide desde el principio. Se guarda en `/sistema/mediciones`; sin instalación, en la memoria USB de arranque.",
+        &["activa = si"]),
+    clave("limite_mb", Entero(32, 65536), "256", "Megabytes que ocupan las mediciones guardadas, como mucho.",
+        "Lo nuevo no reemplaza lo anterior: se va sumando, y al llegar a este tamaño se borra lo más viejo.",
+        &["limite_mb = 1024"]),
+];
+
 const C_CUENTAS: &[Clave] = &[
     clave("intentos", Entero(1, 100), "5", "Contraseñas mal escritas antes de tener que esperar.",
         "Tras estos fallos seguidos desde el mismo lugar hay que esperar para volver a probar.",
@@ -329,7 +338,7 @@ const C_IMPRESION: &[Clave] = &[
         &["duplex = largo"]),
 ];
 
-const S_SISTEMA: &[Seccion] = &[Seccion::nueva("sistema", "La máquina y lo que pasa al entrar.", C_SISTEMA), Seccion::nueva("memoria", "La memoria.", C_MEMORIA), Seccion::nueva("cuentas", "Las reglas de las contraseñas.", C_CUENTAS), Seccion::nueva("linux", "Los programas de Linux.", C_LINUX)];
+const S_SISTEMA: &[Seccion] = &[Seccion::nueva("sistema", "La máquina y lo que pasa al entrar.", C_SISTEMA), Seccion::nueva("memoria", "La memoria.", C_MEMORIA), Seccion::nueva("medicion", "La medición de velocidad.", C_MEDICION), Seccion::nueva("cuentas", "Las reglas de las contraseñas.", C_CUENTAS), Seccion::nueva("linux", "Los programas de Linux.", C_LINUX)];
 const S_ANCLA: &[Seccion] = &[Seccion::nueva("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar).", C_ANCLA)];
 const S_RED: &[Seccion] = &[Seccion::nueva("red", "La conexión de red.", C_RED), Seccion::nueva("radios", "El modo avión.", C_RADIOS), Seccion::nueva("modem", "Los datos móviles.", C_MODEM)];
 const S_WIFI: &[Seccion] = &[Seccion::nueva("wifi", "La radio Wi-Fi.", C_WIFI)];

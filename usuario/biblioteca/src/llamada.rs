@@ -541,6 +541,13 @@ pub fn medicion_leer(recurso: u32, cpu: u32, destino: &mut [u8]) -> Result<(usiz
     Ok((usize::try_from(bytes).map_err(|_| Error::Interno)?, perdidos))
 }
 
+/// Enciende, apaga o suelta la grabación (`comun::medicion::orden`). Da su número, o 0
+/// si queda apagada.
+pub fn medicion_encender(recurso: u32, que: u32) -> Result<u32, Error> {
+    let sesion = sys!(Llamada::MedicionEncender, u64::from(recurso), u64::from(que)).valor()?;
+    u32::try_from(sesion).map_err(|_| Error::Interno)
+}
+
 /// Las cuentas del núcleo (`comun::medicion::cuenta`): veces y ns de cada lugar.
 pub fn medicion_llamadas(recurso: u32, destino: &mut [[u64; 2]]) -> Result<usize, Error> {
     sys!(Llamada::MedicionLlamadas, u64::from(recurso), destino.as_mut_ptr() as u64, destino.len() as u64).tamano()

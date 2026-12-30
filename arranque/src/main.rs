@@ -422,6 +422,17 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
         }
     }
 
+    // La medición quedó encendida: este arranque se mide desde el principio.
+    let g = comun::medicion::VARIABLE_GUID;
+    if firmware.hay_variable(utf16!(comun::medicion::VARIABLE), &uefi::Guid::nuevo(g.datos1, g.datos2, g.datos3, g.datos4)) {
+        paso!("Dejando encendida la medición");
+        if agregar_opcion(&mut opciones, comun::medicion::OPCION_SEGUIR) {
+            hecho!();
+        } else {
+            aviso!("la línea de opciones no tiene lugar; se medirá cuando entre Nuvarok");
+        }
+    }
+
     let mut programas = [Programa::VACIO; MAX_PROGRAMAS];
     let mut cantidad = 0;
     leer_carpeta(firmware, &raiz, "PROGRAMAS", utf16!("PROGRAMAS"), &mut programas, &mut cantidad)?;
@@ -491,6 +502,21 @@ fn leer_carpeta(
 fn texto_opciones(opciones: &[u8; LARGO_OPCIONES]) -> &str {
     let largo = opciones.iter().position(|&b| b == 0).unwrap_or(LARGO_OPCIONES);
     core::str::from_utf8(&opciones[..largo]).unwrap_or("")
+}
+
+/// Agrega una bandera a la línea de opciones; `false` si no cabe.
+fn agregar_opcion(opciones: &mut [u8; LARGO_OPCIONES], bandera: &str) -> bool {
+    let largo = opciones.iter().position(|&b| b == 0).unwrap_or(LARGO_OPCIONES);
+    let desde = if largo == 0 { 0 } else { largo + 1 };
+    // Queda al menos un 0 al final.
+    if desde + bandera.len() >= LARGO_OPCIONES {
+        return false;
+    }
+    if largo != 0 {
+        opciones[largo] = b' ';
+    }
+    opciones[desde..desde + bandera.len()].copy_from_slice(bandera.as_bytes());
+    true
 }
 
 /// Copia la primera línea del archivo de opciones, validada como UTF-8.

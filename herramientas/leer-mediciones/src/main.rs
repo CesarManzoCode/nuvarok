@@ -1,12 +1,14 @@
-//! Lee lo que grabó Nuvarok con la opción de arranque `medir` (formato en
+//! Lee lo que grabó Nuvarok con la medición encendida (formato en
 //! `comun::medicion`). Declaración: `docs/declaraciones/leer-mediciones.md`.
 //!
-//! - `sacar <partición NUVAROK-PRUEBAS> <carpeta>`: copia lo medido y los
-//!   símbolos de esa imagen, para que la carpeta se pueda leer siempre.
-//! - `informe <carpeta>`: escribe los informes en la carpeta y dice cuáles.
-//! - `comparar <carpeta antes> <carpeta después>`: qué cambió.
+//! - `sacar <de dónde> <carpeta>`: copia lo medido, una carpeta por sesión, con los
+//!   símbolos de su imagen para que se pueda leer siempre. De dónde: el sistema de
+//!   Nuvarok montado (o una carpeta de segmentos), o la partición NUVAROK-PRUEBAS.
+//! - `informe <carpeta>`: escribe los informes en cada sesión y dice cuáles.
+//! - `comparar <sesión antes> <sesión después>`: qué cambió.
 //! - `simbolos <paquete> <completos> <destino>`: lo usa `construir.sh`.
 
+mod escritorio;
 mod informe;
 mod lectura;
 mod nombres;
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
         ["informe", carpeta] => informe::escribir(Path::new(carpeta)),
         ["comparar", antes, despues] => informe::comparar(Path::new(antes), Path::new(despues)),
         ["simbolos", paquete, completos, destino] => simbolos::preparar(Path::new(paquete), Path::new(completos), Path::new(destino)),
-        _ => Err("uso: leer-mediciones sacar <partición> <carpeta> | informe <carpeta> | comparar <antes> <después>".into()),
+        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | comparar <antes> <después>".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

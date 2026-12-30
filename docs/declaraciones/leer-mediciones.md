@@ -4,29 +4,29 @@ tipo: declaracion
 capa: pieza
 codigo: herramientas/leer-mediciones
 depende_de: [comun, medicion, inicio]
-decisiones: [D-029, D-059]
+decisiones: [D-029, D-059, D-065]
 errores: []
 zonas_protegidas: []
 ---
 
 # leer-mediciones
 
-Herramienta **del lado de Arch**, en Rust con `std`: saca de la memoria USB lo que grabó la opción de
-arranque `medir` ([medicion](medicion.md), [inicio](inicio.md)), le pone nombre a cada función y lo
-ordena por peso. No entra a la imagen. La compila `construir.sh` en
-`target/herramientas/release/leer-mediciones`; necesita `llvm-addr2line`.
+Herramienta **del lado de Arch**, en Rust con `std`: saca lo que grabó la medición de Nuvarok
+([medicion](medicion.md), [inicio](inicio.md)), le pone nombre a cada función y lo ordena por peso. No entra a la imagen. La
+compila `construir.sh` en `target/herramientas/release/leer-mediciones`; necesita `llvm-addr2line`.
 
 ## Qué hace y qué promete
-- `sacar <partición NUVAROK-PRUEBAS> <carpeta>`: solo lee la partición. Deja en la carpeta
-  `medicion.bin` y los símbolos de la imagen medida, así que se puede leer aunque después se construya
-  otra. **Se corre antes de volver a construir**: `construir.sh` rehace `imagen/simbolos`.
-- `informe <carpeta>`: escribe en la carpeta `resumen.txt` (momentos, ventanas de tiempo, contadores de los servicios),
-  `procesador.txt` (por programa, función, línea y pila, con instrucciones por ciclo y fallos de caché,
-  TLB y saltos), `esperas.txt` (dónde se duerme, por motivo), `candados.txt`, `usb.txt` (órdenes por
-  tamaño, seguidas, repetidas y por tramo), `servicios.txt`, `llamadas.txt` (llamadas al núcleo, fallos de página,
-  interrupciones), `linux.txt`, `escritorio.txt` (cuadros y cuánto tarda en verse cada programa) y
-  `estadisticas.txt` (el último árbol del núcleo).
-- `comparar <antes> <después>`: lo que cuesta cada cosa cada vez, y el procesador por función y segundo.
+- `sacar <de dónde> <carpeta>`: solo lee. De dónde: el sistema de Nuvarok montado (toma `sistema/mediciones`), una carpeta con
+  segmentos o la partición `NUVAROK-PRUEBAS`. Hace una carpeta por sesión (de que se enciende a que se apaga), con la fecha de su
+  comienzo, sus `segmentos` y los símbolos de su imagen, así que se puede leer aunque después se construya otra.
+- `informe <carpeta>`: en esa sesión, o en cada una de las que tenga dentro, escribe:
+  - del escritorio: `cuadros.txt` (en qué se va cada cuadro, qué se pinta, cuánto y por qué se repinta), `fluidez.txt` (cuadros
+    tarde y perdidos, qué pasaba, los peores), `respuesta.txt`, `nucleos.txt` (el reparto entre hilos), `programas.txt` (dibujar,
+    entregar y abrir), `vueltas.txt` y `configuracion.txt` (lo que regía y los cuadros con cada cambio);
+  - `resumen.txt` (momentos, ventanas de tiempo, contadores de los servicios), `procesador.txt` (por programa, función, línea y
+    pila, con instrucciones por ciclo y fallos de caché, TLB y saltos), `esperas.txt` (dónde se duerme, por motivo),
+    `candados.txt`, `usb.txt`, `servicios.txt`, `llamadas.txt`, `linux.txt` y `estadisticas.txt` (el último árbol del núcleo).
+- `comparar <sesión antes> <sesión después>`: lo que cuesta cada cosa cada vez, y el procesador por función y segundo.
 - `simbolos <paquete> <completos> <destino>`: lo usa `construir.sh`. Guarda cada programa completo
   con la huella (FNV-1a de sus páginas enteras) del que va en la imagen.
 
@@ -37,6 +37,10 @@ Todo lo que no sea el formato, que vive en `comun::medicion`.
 Nada.
 
 ## Dónde tener más cuidado
+- `construir.sh` guarda en `imagen/simbolos-anteriores` los símbolos de las últimas 6 imágenes. Se usan los de la que tenga más
+  ejecutables de la sesión y, entre iguales, la última hecha antes de ella: si dos solo difieren en el núcleo y se midió la
+  más vieja, las funciones del núcleo pueden salir con otro nombre.
+- Lee la versión 2 del formato; las mediciones del 2026-12-23 son de la 1 y sus informes ya están escritos.
 - El tiempo de una muestra es el periodo entero: las cuentas chicas de `procesador.txt` son ruido.
 - Las cuentas del procesador de una muestra abarcan todo lo que corrió su CPU desde la anterior.
 - Del código de un programa de Linux solo se sabe la página, no la función.
@@ -46,3 +50,4 @@ Nada.
 ## Pruebas
 2026-12-23: leyó la primera medición de la máquina real (1088 s, 19 trozos, ningún registro perdido). El mismo
 día leyó la segunda (739 s, 13 trozos, ningún registro perdido) y `comparar` puso las dos lado a lado.
+Lo del 2026-12-29 (segmentos, sesiones y los informes del escritorio) no se ha usado con una medición real.

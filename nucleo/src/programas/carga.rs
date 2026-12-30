@@ -424,7 +424,7 @@ fn armar_entregas(
     if crate::opciones::opcion("depuracion_red").is_some() {
         banderas |= datos_arranque::DEPURACION_RED;
     }
-    if crate::medicion::muestreo::activa() {
+    if crate::opciones::bandera("medir") {
         banderas |= datos_arranque::MEDIR;
     }
     let datos = DatosArranque { banderas, particion: paquete.particion(), ..Default::default() };

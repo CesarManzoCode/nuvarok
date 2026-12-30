@@ -17,6 +17,7 @@ extern crate alloc;
 use biblioteca as nv;
 use nv::consola::color;
 use nv::tiempo::{Duracion, Instante};
+use alloc::boxed::Box;
 use alloc::format;
 use nv::{Inicio, print, println};
 
@@ -54,9 +55,11 @@ fn principal(mut inicio: Inicio) -> i64 {
         probar_y_entrar(inicio)
     }
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
-    let grabador = medir::empezar(&ctx, &inicio);
-    let encendidos = encender::encender(&ctx, &inicio);
-    entrar::entrar(&ctx, &inicio, &encendidos.vivos(), grabador.as_ref());
+    // De aquí no se vuelve: vive lo que el programa, y lo usan otros hilos.
+    let inicio: &'static Inicio = Box::leak(Box::new(inicio));
+    let grabador = medir::empezar(&ctx, inicio);
+    let encendidos = encender::encender(&ctx, inicio);
+    entrar::entrar(&ctx, inicio, &encendidos.vivos(), grabador.as_ref());
     vigilar(&ctx)
 }
 
@@ -72,6 +75,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     // Lo que dice el mensaje inicial se comprueba antes de tomar las manijas.
     pruebas::arranque::ejecutar(&mut informe, &inicio);
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
+    let inicio: &'static Inicio = Box::leak(Box::new(inicio));
 
     pruebas::manijas::ejecutar(&mut informe);
     pruebas::tiempo::ejecutar(&mut informe);
@@ -287,7 +291,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     pruebas::seguridad::fallo_a_proposito(&ctx);
     println!("\nEn {} segundos se entra a Nuvarok.", entrar::ESPERA_SEGUNDOS);
     entrar::esperar();
-    entrar::entrar(&ctx, &inicio, &vivos, medir::empezar(&ctx, &inicio).as_ref());
+    entrar::entrar(&ctx, &inicio, &vivos, medir::empezar(&ctx, inicio).as_ref());
     vigilar(&ctx)
 }
 

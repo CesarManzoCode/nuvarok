@@ -944,19 +944,24 @@ pub enum Llamada {
     /// texto (`NoEncontrado` sin pantalla). Cambian si cambia la pantalla.
     ConsolaInfo = 274,
 
-    // --- Grabación de mediciones (opción de arranque `medir`) -------------------------
+    // --- Grabación de mediciones ------------------------------------------------------
     // Los formatos están en `comun::medicion`.
     /// (clave, valor, *bytes, largo) -> 1 si se está grabando, 0 si no (y no hace
     /// nada). Cualquier programa puede anotar, hasta `medicion::MAX_NOTA` bytes.
     MedicionAnotar = 275,
     /// (recurso, cpu, *buf, largo) -> bytes de registros enteros de esa CPU, que
-    /// no se vuelven a entregar; rdx = los perdidos por falta de lugar desde el
-    /// arranque. `EstadoIncorrecto` si no se está grabando.
+    /// no se vuelven a entregar; rdx = los perdidos por falta de lugar desde
+    /// que se encendió. Apagada, entrega lo que quedó. `EstadoIncorrecto` si no hay
+    /// dónde se grabe.
     MedicionLeer = 276,
     /// (recurso, *[u64; 2], cantidad) -> cuántas escribió: por cada lugar de
-    /// `medicion::cuenta`, las veces y los ns en total, desde el arranque y entre
-    /// todas las CPU.
+    /// `medicion::cuenta`, las veces y los ns en total, desde que se encendió y
+    /// entre todas las CPU.
     MedicionLlamadas = 277,
+    /// (recurso, que) -> número de la grabación en curso, 0 si queda apagada. `que`
+    /// es una de `medicion::orden`. Repetir lo que ya está no cambia nada;
+    /// `Ocupado` si otro la está cambiando.
+    MedicionEncender = 299,
 
     // --- El procesador -------------------------------------------------------------
     /// (cpu, *InfoProcesador) -> 0. Qué es la CPU `cpu`: fabricante, modelo,
@@ -1059,7 +1064,7 @@ pub enum Llamada {
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 299;
+pub const CANTIDAD_LLAMADAS: usize = 300;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -2891,7 +2896,7 @@ pub mod datos_arranque {
     pub const PRUEBAS: u32 = 1;
     /// La opción de arranque `depuracion_red` está puesta.
     pub const DEPURACION_RED: u32 = 2;
-    /// La opción de arranque `medir`: se graban mediciones.
+    /// La opción de arranque `medir`: se miden desde el arranque y así se queda.
     pub const MEDIR: u32 = 4;
 }
 
@@ -2964,7 +2969,9 @@ pub struct PaginaTiempo {
     pub ns_base: u64,
     pub multiplicador: u64,
     pub desplazamiento: u32,
-    pub _relleno: u32,
+    /// Número de la grabación de mediciones en curso, 0 si está apagada. Se lee sin
+    /// mirar la secuencia.
+    pub medicion: u32,
     /// Hora de pared = monotónico + desplazamiento_pared_ns.
     pub desplazamiento_pared_ns: i64,
     pub frecuencia_tsc_hz: u64,

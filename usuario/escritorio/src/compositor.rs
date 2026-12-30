@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use aspecto::Fuente as DePintura;
+use biblioteca::medir::{parte, pintado};
 use aspecto::Pintura;
 use dibujo::borroso::{Cristal, Cristalero, Difusa};
 use dibujo::cuadrilla::{Prestado, por_tiras};
@@ -27,6 +28,7 @@ use crate::dano::Danos;
 use crate::efectos::{self, Cambio, Estado, Estados, Pinta};
 use crate::estilo::Estilo;
 use crate::gestor::{Contenido, Gestor, Item, Ventana};
+use crate::medida::{Cronometro, pintando};
 use crate::sombreador::{self, Programa};
 
 /// El alfa desde el que una ventana que aparece lleva su sombra.
@@ -340,6 +342,9 @@ pub struct Compositor {
     /// Lo que se muestra si a lo compuesto se le hace algo más (vacío si no).
     salida: Vec<u32>,
     rematado: (i32, (i64, i64), Option<Filtro>),
+    /// En qué se fue el último cuadro y los desenfoques que se rehicieron en él.
+    pub reloj: Cronometro,
+    pub desenfoques: u16,
 }
 
 fn pedir(n: usize) -> Option<Vec<u32>> {
@@ -375,6 +380,8 @@ impl Compositor {
             vidrio: Vec::new(),
             salida: Vec::new(),
             rematado: (65536, (0, 0), None),
+            reloj: Cronometro::default(),
+            desenfoques: 0,
         };
         c.vestir(estilo);
         Some(c)
@@ -432,6 +439,7 @@ impl Compositor {
     /// Antes de pintar: lo que se desenfoca sobre otras ventanas necesita que
     /// se rehaga entero si algo cambió en él.
     pub fn preparar(&mut self, escena: &Escena<'_>, danos: &mut Danos) {
+        (self.reloj, self.desenfoques) = (Cronometro::empezar(), 0);
         // Lo que deja de desenfocarse se olvida: lo de abajo puede cambiar.
         self.traseros.iter_mut().for_each(|t| t.usado = false);
         if escena.estilo.desenfoque && !escena.escondido() {
@@ -484,6 +492,7 @@ impl Compositor {
             }
         }
         self.traseros.retain(|t| t.usado);
+        self.reloj.parte(parte::PREPARAR);
     }
 
     fn preparar_capa(&mut self, escena: &Escena<'_>, p: &Puesta, con_variante: bool, nitido: bool, debajo: &[u64], danos: &mut Danos) {
@@ -528,8 +537,11 @@ impl Compositor {
         }
         let toca = |r: Rect| zonas.iter().any(|z| !z.cruzar(&r).vacio());
         self.vestir_vivos(escena, zonas);
+        self.reloj.parte(parte::DESENFOCAR);
         let mut pasos = self.pasos(escena, &toca);
+        self.reloj.parte(parte::PREPARAR);
         self.pintar_apartes(escena, &mut pasos);
+        self.reloj.parte(parte::APARTES);
 
         // Un desenfoque por rehacer necesita ver compuesto lo que tiene debajo: hasta él
         // se pinta de una vez, y así con el siguiente.
@@ -542,8 +554,10 @@ impl Compositor {
             }
             if let Some(k) = self.por_hacer(&pasos[desde]) {
                 self.rehacer(k, escena);
+                self.reloj.parte(parte::DESENFOCAR);
             }
             self.pintar_pasos(escena, zonas, &pendientes, &pasos, desde..hasta);
+            self.reloj.parte(parte::PINTAR);
             desde = hasta;
         }
     }
@@ -597,6 +611,7 @@ impl Compositor {
             t.reducida.clone_from(&self.nueva.pixeles);
             core::mem::swap(&mut t.base, &mut self.nueva);
             self.cristalero.desenfocar(&mut t.base, &self.cristal);
+            self.desenfoques += 1;
         } else if escena.estilo.efectos.desenfoque.variante == Variante::Ninguna {
             // Debajo no cambió nada que se note: vale lo de antes.
             return;
@@ -807,6 +822,11 @@ impl Compositor {
     /// un programa. Va después de `pintar`; deja en `danos` lo que cambió de lo que se
     /// muestra. Sin nada que hacer no cuesta nada.
     pub fn rematar(&mut self, r: &Remate<'_>, danos: &mut Danos) {
+        self.rematar_en(r, danos);
+        self.reloj.parte(parte::REMATAR);
+    }
+
+    fn rematar_en(&mut self, r: &Remate<'_>, danos: &mut Danos) {
         if r.nada() {
             if !self.salida.is_empty() {
                 self.salida = Vec::new();
@@ -1140,24 +1160,28 @@ fn pintar_cuerpo(l: &mut Lienzo<'_>, escena: &Escena<'_>, item: &Item, c: &Cara<
     let forma = Forma::nueva(r, [c.radio; 4], c.potencia);
     let interior = forma.interior([c.borde; 4]);
     let dentro = interior.r;
-    if c.titulo > 0 {
-        let barra = Rect::nuevo(dentro.x, dentro.y, dentro.ancho, c.titulo.min(dentro.alto));
-        let alfa = if v.aspecto.opaca == Some(true) { c.alfa } else { c.opacidad };
-        let puesto = Poner { c: &v.adorno, sin_alfa: false, estirar: item.estirar, relleno: escena.color_del_titulo(item) };
-        pintar_contenido(l, puesto, barra, &interior, alfa, suelta);
-    }
-    let sin_alfa = v.aspecto.transparencia == Some(false);
-    let puesto = Poner { c: &v.contenido, sin_alfa, estirar: item.estirar, relleno: estilo.fondo() };
-    pintar_contenido(l, puesto, escena.gestor.cliente(v, r), &interior, c.opacidad, suelta);
+    pintando(pintado::VENTANAS, || {
+        if c.titulo > 0 {
+            let barra = Rect::nuevo(dentro.x, dentro.y, dentro.ancho, c.titulo.min(dentro.alto));
+            let alfa = if v.aspecto.opaca == Some(true) { c.alfa } else { c.opacidad };
+            let puesto = Poner { c: &v.adorno, sin_alfa: false, estirar: item.estirar, relleno: escena.color_del_titulo(item) };
+            pintar_contenido(l, puesto, barra, &interior, alfa, suelta);
+        }
+        let sin_alfa = v.aspecto.transparencia == Some(false);
+        let puesto = Poner { c: &v.contenido, sin_alfa, estirar: item.estirar, relleno: estilo.fondo() };
+        pintar_contenido(l, puesto, escena.gestor.cliente(v, r), &interior, c.opacidad, suelta);
+    });
     if c.oscuro != 0 {
-        interior.llenar(l, &Tinta::Color(ef.oscurecer_color | 0xff00_0000), c.oscuro);
+        pintando(pintado::OSCURECER, || interior.llenar(l, &Tinta::Color(ef.oscurecer_color | 0xff00_0000), c.oscuro));
     }
     if let (Some(luz), Some(como)) = (luz, &ef.resplandor) {
         let giro = c.cambio.giros[2];
         let (inactiva, activa) = (como.pintas.inactiva.tinta(dentro, giro), como.pintas.activa.tinta(dentro, giro));
-        entre_tintas(&inactiva, &activa, c.cambio.resplandor, |t| luz.pintar_con(l, dentro, t, c.alfa));
+        pintando(pintado::RESPLANDOR, || {
+            entre_tintas(&inactiva, &activa, c.cambio.resplandor, |t| luz.pintar_con(l, dentro, t, c.alfa));
+        });
     }
-    pintar_borde(l, escena, c, &forma, suelta);
+    pintando(pintado::BORDES, || pintar_borde(l, escena, c, &forma, suelta));
 }
 
 /// Un color con ese alfa sobre todo lo que se está pintando.
@@ -1322,18 +1346,26 @@ impl Obra<'_, '_> {
         for p in &self.pasos[cuales] {
             match p {
                 Paso::Negro => l.poner(zona, 0xff00_0000),
-                Paso::Fondo => self.fondo_visto(l, zona, if ahorrar { 0 } else { self.escena.items.len() }),
-                Paso::Oscuro(donde, color, alfa) => oscurecer(l, *donde, *color, *alfa),
+                Paso::Fondo => {
+                    let desde = if ahorrar { 0 } else { self.escena.items.len() };
+                    pintando(pintado::FONDO, || self.fondo_visto(l, zona, desde));
+                }
+                Paso::Oscuro(donde, color, alfa) => pintando(pintado::OSCURECER, || oscurecer(l, *donde, *color, *alfa)),
                 Paso::Capa(p, detras) => {
                     let r = self.escena.aqui(p.visto);
                     if !r.cruzar(&zona).vacio() {
-                        pintar_capa(l, &p.capa.contenido, r, p.alfa, self.detras(*detras), p.regla.minimo);
+                        let que = match p.capa.nivel {
+                            Nivel::Fondo | Nivel::Abajo => pintado::WIDGETS,
+                            Nivel::Arriba => pintado::BARRAS,
+                            Nivel::Encima | Nivel::Bloqueo => pintado::PANELES,
+                        };
+                        pintando(que, || pintar_capa(l, &p.capa.contenido, r, p.alfa, self.detras(*detras), p.regla.minimo));
                     }
                 }
                 Paso::Hija(r, c, detras) => {
                     if !r.cruzar(&zona).vacio() {
                         let minimo = self.escena.estilo.efectos.desenfoque.hijas_minimo;
-                        pintar_capa(l, c, *r, 255, self.detras(*detras), minimo);
+                        pintando(pintado::HIJAS, || pintar_capa(l, c, *r, 255, self.detras(*detras), minimo));
                     }
                 }
                 Paso::Ventana(v) => {
@@ -1348,13 +1380,18 @@ impl Obra<'_, '_> {
                 }
                 Paso::Puntero(x, y, imagen) => {
                     let visto = Rect::nuevo(*x, *y, LADO as i32, LADO as i32).cruzar(&zona);
-                    for fila in visto.y..visto.abajo() {
-                        let Some((x0, p)) = l.renglon(fila, visto.x, visto.ancho) else { continue };
-                        let i = (fila - y) as usize * LADO + (x0 - x) as usize;
-                        for (d, o) in p.iter_mut().zip(&imagen[i..]) {
-                            *d = mezclar_opaco(*d, *o, 255);
-                        }
+                    if visto.vacio() {
+                        continue;
                     }
+                    pintando(pintado::PUNTERO, || {
+                        for fila in visto.y..visto.abajo() {
+                            let Some((x0, p)) = l.renglon(fila, visto.x, visto.ancho) else { continue };
+                            let i = (fila - y) as usize * LADO + (x0 - x) as usize;
+                            for (d, o) in p.iter_mut().zip(&imagen[i..]) {
+                                *d = mezclar_opaco(*d, *o, 255);
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -1406,21 +1443,32 @@ impl Obra<'_, '_> {
         let ef = &escena.estilo.efectos;
         if let Some(sombra) = &v.sombra {
             let s = &ef.sombra;
-            if negra(s).is_some() {
-                sombra.dibujar(l, r, s.y);
-            } else {
-                let (caja, giro) = (caja_de_sombra(s, r), c.cambio.giros[1]);
-                let (inactiva, activa) = (s.pintas.inactiva.tinta(caja, giro), s.pintas.activa.tinta(caja, giro));
-                entre_tintas(&inactiva, &activa, c.cambio.sombra, |t| sombra.pintar(l, r, caja, t, c.alfa));
-            }
+            pintando(pintado::SOMBRAS, || {
+                if negra(s).is_some() {
+                    sombra.dibujar(l, r, s.y);
+                } else {
+                    let (caja, giro) = (caja_de_sombra(s, r), c.cambio.giros[1]);
+                    let (inactiva, activa) = (s.pintas.inactiva.tinta(caja, giro), s.pintas.activa.tinta(caja, giro));
+                    entre_tintas(&inactiva, &activa, c.cambio.sombra, |t| sombra.pintar(l, r, caja, t, c.alfa));
+                }
+            });
         }
         if let Some(d) = self.detras(v.detras) {
-            pintar_forma(l, r, &Forma::nueva(r, [v.radio; 4], c.potencia), Fuente::Difuso(d), c.alfa_difuso, false);
+            pintando(pintado::DETRAS, || {
+                pintar_forma(l, r, &Forma::nueva(r, [v.radio; 4], c.potencia), Fuente::Difuso(d), c.alfa_difuso, false);
+            });
         }
         if !c.aparte {
             pintar_cuerpo(l, escena, item, c, item.rect, v.luz.as_deref(), false);
             return;
         }
+        pintando(pintado::VENTANAS, || self.copiar_aparte(l, v));
+    }
+
+    /// Copia en su lugar la ventana que se pintó en una hoja.
+    fn copiar_aparte(&self, l: &mut Lienzo<'_>, v: &Vestida<'_>) {
+        let (c, item, r) = (&v.c, &v.item, v.r);
+        let ef = &self.escena.estilo.efectos;
         let (ancho, alto) = v.medida();
         let Some(imagen) = Imagen::nueva(&self.apartes[v.aparte], ancho as u32, alto as u32, ancho as usize) else { return };
         // La estela: copias cada vez menos claras hacia donde estaba.

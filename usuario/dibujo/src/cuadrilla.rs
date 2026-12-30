@@ -3,16 +3,32 @@
 //! duermen; sin ellos, o si ya están ocupados, el trabajo lo hace quien llama.
 
 use alloc::boxed::Box;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use biblioteca::hilo;
+use biblioteca::medir::{self, Tabla, nota, reparto};
 use biblioteca::sinc::{Condvar, Mutex, Una};
 
 /// Los que hay, contando a quien reparte.
-const MAXIMO: usize = 16;
+const MAXIMO: usize = reparto::HILOS;
 /// Con menos elementos, despertar a los demás cuesta más que hacerlo.
 const POCOS: usize = 24 * 1024;
 const PILA: usize = 256 * 1024;
+
+/// Lo que hace cada hilo mientras se mide (`nota::REPARTO`).
+static REPARTO: Tabla<{ reparto::HILOS * reparto::LUGARES }> = Tabla::nueva(nota::REPARTO);
+/// ns que quien reparte ha esperado a los demás, desde la última pregunta.
+static ESPERADO: AtomicU64 = AtomicU64::new(0);
+
+fn anotar(hilo: usize, que: usize, valor: u64) {
+    REPARTO.sumar(hilo * reparto::LUGARES + que, valor);
+}
+
+/// Lo que se ha esperado a los demás hilos desde la última vez que se preguntó; solo
+/// se cuenta mientras se mide.
+pub fn esperado() -> u64 {
+    ESPERADO.swap(0, Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy)]
 struct Encargo(*const (dyn Fn(usize) + Sync));
@@ -23,6 +39,8 @@ unsafe impl Send for Encargo {}
 
 struct Estado {
     turno: u64,
+    /// Cuándo se repartió (0 = no se mide).
+    desde: i64,
     encargo: Option<Encargo>,
     partes: usize,
     /// Cuántos están en el encargo.
@@ -60,15 +78,15 @@ fn cuadrilla() -> Option<&'static Cuadrilla> {
             return None;
         }
         let c: &'static Cuadrilla = Box::leak(Box::new(Cuadrilla {
-            estado: Mutex::new(Estado { turno: 0, encargo: None, partes: 0, dentro: 0 }),
+            estado: Mutex::new(Estado { turno: 0, desde: 0, encargo: None, partes: 0, dentro: 0 }),
             hay: Condvar::new(),
             fin: Condvar::new(),
             siguiente: AtomicUsize::new(0),
             libre: Mutex::new(()),
         }));
         let mut hay = false;
-        for _ in 0..ayudantes {
-            let trabajar = Box::new(move || c.trabajar());
+        for n in 1..=ayudantes {
+            let trabajar = Box::new(move || c.trabajar(n));
             match hilo::crear("dibujo", PILA, trabajar) {
                 Ok(h) => {
                     h.desprender();
@@ -82,7 +100,7 @@ fn cuadrilla() -> Option<&'static Cuadrilla> {
 }
 
 impl Cuadrilla {
-    fn trabajar(&self) -> i64 {
+    fn trabajar(&self, yo: usize) -> i64 {
         let mut visto = 0;
         let mut e = self.estado.tomar();
         loop {
@@ -91,10 +109,14 @@ impl Cuadrilla {
                     visto = e.turno;
                     e.dentro += 1;
                     let partes = e.partes;
+                    let repartido = e.desde;
                     drop(e);
+                    if let Some(ns) = medir::desde(repartido) {
+                        anotar(yo, reparto::TARDA, ns);
+                    }
                     // SEGURIDAD: `dentro` cuenta a este hilo, así que `repartir`
                     // no ha vuelto y el encargo vive.
-                    self.hacer(partes, unsafe { &*encargo.0 });
+                    self.hacer(yo, partes, unsafe { &*encargo.0 });
                     e = self.estado.tomar();
                     e.dentro -= 1;
                     if e.dentro == 0 {
@@ -106,13 +128,20 @@ impl Cuadrilla {
         }
     }
 
-    fn hacer(&self, partes: usize, f: &(dyn Fn(usize) + Sync)) {
+    fn hacer(&self, yo: usize, partes: usize, f: &(dyn Fn(usize) + Sync)) {
+        let desde = medir::ahora();
+        let mut hechas = 0;
         loop {
             let i = self.siguiente.fetch_add(1, Ordering::Relaxed);
             if i >= partes {
-                return;
+                break;
             }
             f(i);
+            hechas += 1;
+        }
+        if let Some(ns) = medir::desde(desde) {
+            anotar(yo, reparto::TRABAJA, ns);
+            anotar(yo, reparto::TIRAS, hechas);
         }
     }
 }
@@ -133,15 +162,22 @@ pub fn repartir(partes: usize, f: &(dyn Fn(usize) + Sync)) {
         let mut e = c.estado.tomar();
         c.siguiente.store(0, Ordering::Relaxed);
         e.turno += 1;
+        e.desde = medir::ahora();
         (e.encargo, e.partes) = (Some(encargo), partes);
     }
     c.hay.avisar_todos();
-    c.hacer(partes, f);
+    c.hacer(0, partes, f);
+    let desde = medir::ahora();
     // Nadie más entra, y se espera a los que siguen en su parte.
     let mut e = c.estado.tomar();
     e.encargo = None;
     while e.dentro != 0 {
         e = c.fin.esperar(e);
+    }
+    drop(e);
+    if let Some(ns) = medir::desde(desde) {
+        ESPERADO.fetch_add(ns, Ordering::Relaxed);
+        anotar(0, reparto::ESPERA, ns);
     }
 }
 

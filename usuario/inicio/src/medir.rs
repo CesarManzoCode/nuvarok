@@ -1,15 +1,20 @@
-//! El grabador de mediciones (opción de arranque `medir`): saca de los anillos
-//! del núcleo lo que graba `nucleo/src/medicion/muestreo.rs`, lo junta en
-//! memoria y lo guarda en la zona `Uso::Medicion` de la partición
-//! NUVAROK-PRUEBAS, con el formato de `comun::medicion`. Lo lee
-//! `herramientas/leer-mediciones`.
+//! El grabador de mediciones: saca de los anillos del núcleo lo que graba
+//! `nucleo/src/medicion/muestreo.rs`, lo junta en memoria y lo guarda con el
+//! formato de `comun::medicion`. Lo lee `herramientas/leer-mediciones`.
 //!
-//! Corre con dos hilos desde que `inicio` empieza: uno junta y otro escribe, para
-//! que una escritura lenta en la USB no deje llenarse los anillos. Se escribe
-//! poco, para no estorbarle a lo que se mide: un trozo cada `CADA_TROZO` y el
-//! último cuando `sistema` lo pide, antes de apagar.
+//! Se enciende y se apaga con Nuvarok andando: lo pide `sistema` por un canal
+//! (`comun::medicion::grabador`), y apagado los hilos duermen. Si el núcleo arrancó
+//! midiendo se junta desde el principio, y lo juntado espera a que `sistema` diga
+//! dónde guardar: en la carpeta `CARPETA` del disco, o, sin instalación, en la zona
+//! `Uso::Medicion` de la memoria USB.
+//!
+//! Un hilo junta y otro escribe, para que una escritura lenta no deje llenarse los
+//! anillos. Se escribe poco, para no estorbarle a lo que se mide: un trozo cada
+//! `CADA_TROZO`, y el último al apagar la medición o la máquina.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::collections::BTreeSet;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -17,20 +22,21 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use biblioteca as nv;
 use comun::bloques::AparatoBloques;
 use comun::medicion::{
-    ALINEACION, BYTES_FILA, BYTES_REGISTRO, CABECERA, CabeceraTrozo, Meta, PALABRAS, PERIODO_NS, Procesador, SUMA_INICIAL, clase, cuenta, modo, nota,
-    seccion, sumar,
+    ALINEACION, BYTES_FILA, BYTES_REGISTRO, CABECERA, CARPETA, CabeceraTrozo, EXTENSION, Meta, PALABRAS, PERIODO_NS, Procesador, SEGMENTO,
+    SUMA_INICIAL, clase, cuenta, grabador, modo, nota, orden, seccion, sumar,
 };
+use entorno::codec::Lector;
+use nv::canal::ManijaRecibida;
 use nv::consola::color;
 use nv::estadisticas::Valor;
-use nv::interfaz::{MedicionesCpu, MedicionesSistema};
-use nv::sinc::Mutex;
+use nv::interfaz::{MedicionesCpu, MedicionesSistema, PLAZO_INFINITO};
+use nv::sinc::{Condvar, Mutex};
 use nv::tiempo::{Duracion, Instante, monotonico, pared};
-use nv::{Canal, Inicio, Memoria, Recurso, hilo, println};
+use nv::{Canal, Inicio, Recurso, hilo, println};
 use usb::BloquesUsb;
 
 use crate::ctx::Ctx;
@@ -42,98 +48,227 @@ const CADA_VUELTA: Duracion = Duracion::desde_ms(100);
 const CADA_TROZO: Duracion = Duracion::desde_s(60);
 /// Lo que se le pide a cada CPU de una vez.
 const LECTURA: usize = 1024 * BYTES_REGISTRO;
-/// Pilas distintas que se guardan; de las demás queda solo dónde estaban.
+/// Pilas distintas que se guardan por segmento; de las demás queda solo dónde estaban.
 const MAX_PILAS: usize = 400_000;
-/// Trozos que esperan a que aparezca la USB.
+/// Trozos que esperan a que se sepa dónde guardarlos.
 const MAX_TROZOS: usize = 16;
+/// Trozos que se sigue nombrando a un proceso que ya terminó: sus últimas notas pueden
+/// llegar por otra CPU después de su final.
+const TROZOS_TRAS_EL_FIN: u32 = 2;
+/// Lo que se supone que ocupan las secciones que no crecen, hasta saberlo.
+const LO_FIJO: usize = 512 * 1024;
 const PAGINA: u64 = 4096;
 /// Cuánto se espera a que el servicio USB reconozca la de arranque.
 const ESPERA_USB: Duracion = Duracion::desde_s(20);
+/// Lo que se guarda como mucho si nadie dijo otra cosa.
+const LIMITE: u64 = 256 << 20;
 
-struct Destino {
+struct EnUsb {
     cliente: usb::Cliente,
     zona: ZonaUsb,
 }
 
-#[derive(Default)]
-struct Compartido {
-    trozos: Mutex<VecDeque<Vec<u8>>>,
-    destino: Mutex<Option<Arc<Destino>>>,
-    /// Por donde `sistema` pide guardar antes de apagar.
-    pedidos: Mutex<Option<Canal>>,
-    /// Se pidió el último trozo, y ya está en `trozos`.
-    pedir: AtomicBool,
-    listo: AtomicBool,
-    /// Ya no hay dónde guardar.
-    acabado: AtomicBool,
+enum Lugar {
+    Disco(archivos::Cliente),
+    Usb(EnUsb),
 }
 
-pub struct Grabador(Arc<Compartido>);
+struct Trozo {
+    bytes: Vec<u8>,
+    /// Empieza un segmento.
+    nuevo: bool,
+}
+
+struct Estado {
+    /// Lo que se pidió.
+    activa: bool,
+    /// El hilo que junta está en una grabación.
+    grabando: bool,
+    /// El núcleo ya contestó que graba.
+    encendida: bool,
+    /// Se pide cerrar el trozo ya; se quita cuando está en `trozos`.
+    cortar: bool,
+    /// Lo que sigue va en otro segmento.
+    otro_segmento: bool,
+    lugar: Option<Arc<Lugar>>,
+    limite: u64,
+    /// Cambió el límite: hay que ver si sobra algo.
+    revisar: bool,
+    trozos: VecDeque<Trozo>,
+    escribiendo: bool,
+    /// Por qué dejó de medir solo.
+    fallo: Option<String>,
+}
+
+struct Comun {
+    estado: Mutex<Estado>,
+    cambio: Condvar,
+    inicio: &'static Inicio,
+    raiz: Recurso,
+    cpus: u32,
+    usb: Mutex<Option<usb::Cliente>>,
+}
+
+pub struct Grabador(Arc<Comun>);
 
 fn decir(texto: &str) {
     println!("{}medición: {}{}", color::ROJO_VIVO, texto, color::REINICIAR);
 }
 
-/// Empieza a juntar si se arrancó con `medir`.
-pub fn empezar(ctx: &Ctx, inicio: &Inicio) -> Option<Grabador> {
-    if !inicio.con_medicion() {
-        return None;
-    }
+fn fallo(que: &str, e: nv::Error) -> String {
+    format!("{}: {} ({:?})", que, e.nombre(), e)
+}
+
+/// Deja listo el grabador; si el núcleo arrancó midiendo, empieza a juntar.
+pub fn empezar(ctx: &Ctx, inicio: &'static Inicio) -> Option<Grabador> {
     match lanzar(ctx, inicio) {
         Ok(g) => Some(g),
         Err(t) => {
-            decir(&format!("no se graba: {}", t));
+            decir(&format!("no se podrá medir: {}", t));
             None
         }
     }
 }
 
-fn lanzar(ctx: &Ctx, inicio: &Inicio) -> Result<Grabador, String> {
-    let error = |que: &str, e: nv::Error| format!("{}: {} ({:?})", que, e.nombre(), e);
+fn lanzar(ctx: &Ctx, inicio: &'static Inicio) -> Result<Grabador, String> {
     let raiz = ctx.raiz().map_err(|f| format!("{}", f))?;
-    let raiz = Recurso::desde_manija(raiz.duplicar_igual().map_err(|e| error("duplicar el recurso raíz", e))?);
-    let mut programas = Vec::new();
-    for (nombre, memoria) in inicio.programas() {
-        if nombre.to_ascii_lowercase().ends_with(".elf") {
-            let copia = memoria.duplicar_igual().map_err(|e| error("duplicar un programa", e))?;
-            programas.push((String::from(nombre), Memoria::desde_manija(copia)));
-        }
-    }
-    let comun = Arc::new(Compartido::default());
+    let raiz = Recurso::desde_manija(raiz.duplicar_igual().map_err(|e| fallo("duplicar el recurso raíz", e))?);
+    let estado = Estado {
+        activa: nv::medir::activa(),
+        grabando: false,
+        encendida: false,
+        cortar: false,
+        otro_segmento: false,
+        lugar: None,
+        limite: LIMITE,
+        revisar: false,
+        trozos: VecDeque::new(),
+        escribiendo: false,
+        fallo: None,
+    };
+    let comun = Arc::new(Comun { estado: Mutex::new(estado), cambio: Condvar::new(), inicio, raiz, cpus: ctx.cpus, usb: Mutex::new(None) });
     let (junta, escribe) = (comun.clone(), comun.clone());
-    let cpus = ctx.cpus;
-    hilo::lanzar("medir", move || juntar(&junta, &raiz, cpus, programas)).map_err(|e| error("crear el hilo que junta", e))?.desprender();
-    hilo::lanzar("medir-guardar", move || escribir(&escribe)).map_err(|e| error("crear el hilo que guarda", e))?.desprender();
+    hilo::lanzar("medir", move || juntar(&junta)).map_err(|e| fallo("crear el hilo que junta", e))?.desprender();
+    hilo::lanzar("medir-guardar", move || escribir(&escribe)).map_err(|e| fallo("crear el hilo que guarda", e))?.desprender();
     Ok(Grabador(comun))
 }
 
 impl Grabador {
-    /// Ya hay servicio USB: busca dónde guardar.
-    pub fn guardar_en(&self, inicio: &Inicio, usb: Option<&Usb>) {
-        match destino(inicio, usb) {
-            Ok(d) => *self.0.destino.tomar() = Some(Arc::new(d)),
-            Err(t) => {
-                self.0.acabado.store(true, Ordering::Release);
-                decir(&format!("no hay dónde guardar: {}", t));
-            }
+    /// Ya hay servicio USB, por si no hay disco donde guardar.
+    pub fn con_usb(&self, usb: Option<&Usb>) {
+        let Some(usb) = usb else { return };
+        match usb.cliente().conectar() {
+            Ok(c) => *self.0.usb.tomar() = Some(c),
+            Err(e) => decir(&fallo("conectar con el servicio USB", e)),
         }
     }
 
-    /// El canal con el que `sistema` pide guardar lo último.
+    /// El canal con el que `sistema` pide (`comun::medicion::grabador`).
     pub fn canal(&self) -> Result<Canal, String> {
-        let (nuestro, suyo) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
-        *self.0.pedidos.tomar() = Some(nuestro);
+        let (nuestro, suyo) = Canal::crear().map_err(|e| fallo("CanalCrear", e))?;
+        let comun = self.0.clone();
+        hilo::lanzar("medir-pedidos", move || atender(&comun, &nuestro)).map_err(|e| fallo("crear el hilo que atiende", e))?.desprender();
         Ok(suyo)
     }
 }
 
-fn destino(inicio: &Inicio, usb: Option<&Usb>) -> Result<Destino, String> {
-    let usb = usb.ok_or_else(|| String::from("el servicio USB no corre"))?;
-    let cliente = usb.cliente().conectar().map_err(|e| format!("conectar con el servicio USB: {} ({:?})", e.nombre(), e))?;
+// --- Lo que pide `sistema` --------------------------------------------------------
+
+fn atender(c: &Comun, canal: &Canal) -> i64 {
+    // Se cierra cuando `sistema` termina; el siguiente trae otro.
+    while let Ok(p) = canal.esperar_peticion(PLAZO_INFINITO) {
+        let texto = match pedido(c, &p.datos, p.manijas) {
+            Ok(t) | Err(t) => t,
+        };
+        // Si ya no espera, no hay a quién decirle.
+        let _ = canal.responder(p.id, texto.as_bytes());
+    }
+    0
+}
+
+fn pedido(c: &Comun, datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<String, String> {
+    let malo = |e| fallo("un pedido de medición que no se entiende", e);
+    let mut l = Lector(datos);
+    match l.u32().map_err(malo)? {
+        grabador::AJUSTAR => {
+            let activa = l.u32().map_err(malo)? != 0;
+            let limite = l.u64().map_err(malo)?;
+            let disco = manijas.into_iter().next().map(|m| archivos::Cliente::nuevo(Canal::desde_manija(m.manija)));
+            ajustar(c, activa, limite, disco)?;
+        }
+        grabador::CERRAR => cerrar(c),
+        // Distinta en cada imagen: lo que miden sus programas.
+        grabador::PEDIDA if c.inicio.con_medicion() => {
+            let mut suma = SUMA_INICIAL;
+            for (nombre, memoria) in c.inicio.programas() {
+                suma = sumar(sumar(suma, nombre.as_bytes()), &memoria.tamano().unwrap_or(0).to_le_bytes());
+            }
+            return Ok(format!("{:016x}", suma));
+        }
+        grabador::PEDIDA => {}
+        otra => return Err(format!("no hay un pedido de medición {}", otra)),
+    }
+    Ok(String::new())
+}
+
+fn ajustar(c: &Comun, activa: bool, limite: u64, disco: Option<archivos::Cliente>) -> Result<(), String> {
+    let mut e = c.estado.tomar();
+    e.limite = limite;
+    let mut disco = disco.map(|d| Arc::new(Lugar::Disco(d)));
+    if activa && let Some(d) = disco.take() {
+        (e.lugar, e.otro_segmento) = (Some(d), true);
+    }
+    if activa && e.lugar.is_none() {
+        drop(e);
+        let hallada = en_la_usb(c);
+        e = c.estado.tomar();
+        match hallada {
+            Ok(u) => (e.lugar, e.otro_segmento) = (Some(Arc::new(Lugar::Usb(u))), true),
+            Err(t) => {
+                e.activa = false;
+                e.trozos.clear();
+                c.cambio.avisar_todos();
+                return Err(format!("no hay dónde guardar: {}", t));
+            }
+        }
+    }
+    e.activa = activa;
+    e.fallo = None;
+    c.cambio.avisar_todos();
+    if activa {
+        e = c.cambio.esperar_mientras(e, |e| e.activa && !e.encendida);
+    } else {
+        e = c.cambio.esperar_mientras(e, |e| e.grabando || (e.lugar.is_some() && (e.escribiendo || !e.trozos.is_empty())));
+        e.trozos.clear();
+        // Lo que el núcleo midió al arrancar sin que esté encendida no se guarda.
+        if let Some(d) = disco {
+            (e.lugar, e.otro_segmento) = (Some(d), true);
+        }
+    }
+    e.revisar = matches!(e.lugar.as_deref(), Some(Lugar::Disco(_)));
+    c.cambio.avisar_todos();
+    e.fallo.take().map_or(Ok(()), Err)
+}
+
+fn cerrar(c: &Comun) {
+    let mut e = c.estado.tomar();
+    e.cortar = e.grabando;
+    c.cambio.avisar_todos();
+    e = c.cambio.esperar_mientras(e, |e| (e.cortar && e.grabando) || (e.lugar.is_some() && (e.escribiendo || !e.trozos.is_empty())));
+    // El que escribe ya soltó la suya: con esta se cierra la conexión.
+    (e.lugar, e.otro_segmento) = (None, true);
+}
+
+fn en_la_usb(c: &Comun) -> Result<EnUsb, String> {
+    let cliente = {
+        let usb = c.usb.tomar();
+        let usb = usb.as_ref().ok_or_else(|| String::from("no hay instalación y el servicio USB no corre"))?;
+        usb.conectar().map_err(|e| fallo("conectar con el servicio USB", e))?
+    };
     let limite = Instante::ahora().mas(ESPERA_USB);
     loop {
-        match zona_usb::encontrar(&cliente, inicio) {
-            Ok((zona, _)) => return Ok(Destino { cliente, zona }),
+        match zona_usb::encontrar(&cliente, c.inicio) {
+            Ok((zona, _)) => return Ok(EnUsb { cliente, zona }),
             Err(f) if limite.vencido() => return Err(format!("{}", f)),
             Err(_) => hilo::dormir(Duracion::desde_ms(200)),
         }
@@ -142,54 +277,138 @@ fn destino(inicio: &Inicio, usb: Option<&Usb>) -> Result<Destino, String> {
 
 // --- Escribir ---------------------------------------------------------------------
 
-fn escribir(comun: &Compartido) -> i64 {
-    let mut desde = 0u64;
+/// El segmento en el que se va: el número de su archivo o su lugar en la USB, y los
+/// bytes que lleva.
+type Actual = Option<(u64, u64)>;
+
+fn escribir(c: &Comun) -> i64 {
+    let mut actual: Actual = None;
     loop {
-        hilo::dormir(CADA_VUELTA);
-        let pedido = comun.pedidos.tomar().as_ref().and_then(|c| c.leer_peticion().ok());
-        if pedido.is_some() && !comun.acabado.load(Ordering::Acquire) {
-            comun.pedir.store(true, Ordering::Release);
-            while !comun.listo.swap(false, Ordering::AcqRel) {
-                hilo::dormir(Duracion::desde_ms(20));
-            }
+        let mut e = c.cambio.esperar_mientras(c.estado.tomar(), |e| e.lugar.is_none() || (e.trozos.is_empty() && !e.revisar));
+        let Some(lugar) = e.lugar.clone() else { continue };
+        let (trozo, revisar, limite) = (e.trozos.pop_front(), core::mem::take(&mut e.revisar), e.limite);
+        e.escribiendo = true;
+        drop(e);
+        let hecho = match (&*lugar, &trozo) {
+            (Lugar::Disco(a), Some(t)) => en_disco(a, &mut actual, limite, t),
+            (Lugar::Usb(u), Some(t)) => en_usb(u, &mut actual, t),
+            _ => Ok(()),
+        };
+        if revisar && let Lugar::Disco(a) = &*lugar {
+            revisar_limite(a, limite);
         }
-        if !comun.acabado.load(Ordering::Acquire)
-            && let Some(d) = comun.destino.tomar().clone()
-        {
-            loop {
-                let Some(trozo) = comun.trozos.tomar().pop_front() else { break };
-                if let Err(t) = guardar(&d, desde, &trozo) {
-                    comun.acabado.store(true, Ordering::Release);
-                    decir(&t);
-                    break;
-                }
-                desde += trozo.len() as u64;
-            }
+        drop(lugar);
+        let mut e = c.estado.tomar();
+        e.escribiendo = false;
+        if let Err(t) = hecho {
+            actual = None;
+            let texto = format!("{}; se deja de medir", t);
+            decir(&texto);
+            (e.fallo, e.activa) = (Some(texto), false);
+            e.trozos.clear();
         }
-        if let Some(p) = pedido
-            && let Some(c) = comun.pedidos.tomar().as_ref()
-        {
-            // Si `sistema` ya no espera, no hay a quién decirle.
-            let _ = c.responder(p.id, &[]);
-        }
+        c.cambio.avisar_todos();
     }
 }
 
-fn guardar(d: &Destino, desde: u64, trozo: &[u8]) -> Result<(), String> {
-    let tam = u64::from(d.zona.tamano_bloque);
-    let (primero, bloques) = d.zona.rango(Uso::Medicion);
-    if desde + trozo.len() as u64 > bloques * tam {
-        return Err(format!("la zona de la USB se llenó ({} MiB guardados); no se guarda más", desde >> 20));
+fn ruta_de(numero: u64) -> String {
+    format!("{}/{:08}{}", CARPETA, numero, EXTENSION)
+}
+
+/// Los segmentos guardados, del más viejo al más nuevo, con lo que mide cada uno.
+fn guardados(a: &archivos::Cliente) -> Result<Vec<(u64, u64)>, String> {
+    let hay = a.directorio(CARPETA).map_err(|e| format!("ver {}: {}", CARPETA, e))?;
+    let mut v: Vec<(u64, u64)> = hay
+        .iter()
+        .filter_map(|x| x.nombre_texto().strip_suffix(EXTENSION).and_then(|n| n.parse::<u64>().ok()))
+        .map(|n| (n, a.atributos(&ruta_de(n)).map_or(0, |x| x.tamano)))
+        .collect();
+    v.sort_unstable();
+    Ok(v)
+}
+
+/// Borra los más viejos hasta que lo que quede no pase de `cabe`.
+fn recortar(a: &archivos::Cliente, hay: &[(u64, u64)], cabe: u64) -> Result<(), String> {
+    let mut total: u64 = hay.iter().map(|x| x.1).sum();
+    for (numero, mide) in hay {
+        if total <= cabe {
+            break;
+        }
+        a.borrar(&ruta_de(*numero)).map_err(|e| format!("borrar la medición más vieja: {}", e))?;
+        total -= mide;
     }
-    let mut b = BloquesUsb::nuevo(&d.cliente, d.zona.id, d.zona.tamano_bloque, primero, bloques, false);
-    let (cabeza, cuerpo) = trozo.split_at(ALINEACION);
+    Ok(())
+}
+
+fn revisar_limite(a: &archivos::Cliente, limite: u64) {
+    // Sin carpeta todavía no se ha medido nunca.
+    let Ok(hay) = guardados(a) else { return };
+    // El último puede ser el que se está escribiendo.
+    if let Some((ultimo, viejos)) = hay.split_last()
+        && let Err(t) = recortar(a, viejos, limite.saturating_sub(ultimo.1))
+    {
+        decir(&t);
+    }
+}
+
+fn en_disco(a: &archivos::Cliente, actual: &mut Actual, limite: u64, t: &Trozo) -> Result<(), String> {
+    if t.nuevo {
+        // Si ya estaba, falla; si falla por otra cosa, lo dice el siguiente paso.
+        let _ = a.crear_directorio(CARPETA, 0o700);
+        let hay = guardados(a)?;
+        recortar(a, &hay, limite.saturating_sub(SEGMENTO))?;
+        *actual = Some((hay.last().map_or(1, |x| x.0 + 1), 0));
+    }
+    let Some((numero, desde)) = *actual else { return Ok(()) };
+    let ruta = ruta_de(numero);
+    let malo = |e| format!("guardar en {}: {}", ruta, e);
+    let f = if desde == 0 { a.crear_nuevo(&ruta, 0o600) } else { a.abrir_escritura(&ruta) }.map_err(malo)?;
+    let (cabeza, cuerpo) = t.bytes.split_at(ALINEACION.min(t.bytes.len()));
     // La cabecera al final: un trozo a medias no se lee.
-    let r = b
-        .escribir((desde + ALINEACION as u64) / tam, cuerpo)
-        .and_then(|()| b.vaciar())
-        .and_then(|()| b.escribir(desde / tam, cabeza))
-        .and_then(|()| b.vaciar());
-    r.map_err(|e| format!("escribir en la USB: {:?}{}; no se guarda más", e, crate::guardar::detalle(&b)))
+    for (en, parte) in [(desde + ALINEACION as u64, cuerpo), (desde, cabeza)] {
+        let n = f.escribir_en(en, parte).map_err(malo)?;
+        if n < parte.len() {
+            return Err(format!("guardar en {}: solo cupieron {} de {} bytes", ruta, n, parte.len()));
+        }
+        f.vaciar().map_err(malo)?;
+    }
+    *actual = Some((numero, desde + t.bytes.len() as u64));
+    Ok(())
+}
+
+fn en_usb(u: &EnUsb, actual: &mut Actual, t: &Trozo) -> Result<(), String> {
+    let tam = u64::from(u.zona.tamano_bloque);
+    let (primero, bloques) = u.zona.rango(Uso::Medicion);
+    let mut b = BloquesUsb::nuevo(&u.cliente, u.zona.id, u.zona.tamano_bloque, primero, bloques, false);
+    if t.nuevo {
+        // El primero vacío o, si no hay, el más viejo.
+        let mut elegido = None;
+        let mut cabeza = vec![0u8; ALINEACION];
+        for lugar in 0..bloques * tam / SEGMENTO {
+            if let Err(e) = b.leer(lugar * SEGMENTO / tam, &mut cabeza) {
+                return Err(format!("leer la zona de la USB: {:?}{}", e, crate::guardar::detalle(&b)));
+            }
+            let edad = CabeceraTrozo::de(&cabeza).map(|c| (c.sesion, c.secuencia));
+            if elegido.is_none_or(|(menor, _)| edad < menor) {
+                elegido = Some((edad, lugar));
+            }
+        }
+        *actual = elegido.map(|x| (x.1, 0));
+    }
+    let Some((lugar, desde)) = *actual else { return Ok(()) };
+    let hasta = desde + t.bytes.len() as u64;
+    if hasta > SEGMENTO {
+        *actual = None;
+        decir("un trozo no cupo en su lugar de la USB y se perdió");
+        return Ok(());
+    }
+    let en = lugar * SEGMENTO + desde;
+    let (cabeza, cuerpo) = t.bytes.split_at(ALINEACION.min(t.bytes.len()));
+    let r = if cuerpo.is_empty() { Ok(()) } else { b.escribir((en + ALINEACION as u64) / tam, cuerpo) };
+    let r = r.and_then(|()| b.vaciar()).and_then(|()| b.escribir(en / tam, cabeza)).and_then(|()| b.vaciar());
+    r.map_err(|e| format!("escribir en la USB: {:?}{}", e, crate::guardar::detalle(&b)))?;
+    *actual = Some((lugar, hasta));
+    Ok(())
 }
 
 // --- Juntar -----------------------------------------------------------------------
@@ -201,9 +420,21 @@ struct Cuenta {
     valores: [u64; 5],
 }
 
+/// Algo que dejó de existir: el proceso o, si dice cuál, una ventana suya.
+struct Acabado {
+    proceso: u64,
+    ventana: Option<u64>,
+    faltan: u32,
+}
+
+#[derive(Default)]
 struct Juntado {
+    /// Las del segmento, con su número.
     pilas: BTreeMap<Vec<u64>, u32>,
     cuentas: Vec<Cuenta>,
+    /// Cuántas tienen algo desde el último trozo, y lo que ocupa definirlas.
+    activas: usize,
+    bytes_activas: usize,
     /// Las pilas nuevas desde el último trozo, ya escritas.
     pilas_nuevas: Vec<u8>,
     sin_lugar: u64,
@@ -211,7 +442,20 @@ struct Juntado {
     /// Por proceso, clave y lugar: veces, total y máximo.
     tablas: BTreeMap<(u64, u32, u16), (u32, u64, u64)>,
     contadores: BTreeMap<(u64, Vec<u8>), u64>,
-    programas: Vec<u8>,
+    /// Los que corren, por proceso y base: su nombre.
+    programas: BTreeMap<(u64, u64), Vec<u8>>,
+    /// Los que este segmento todavía no dice, ya escritos.
+    programas_nuevos: Vec<u8>,
+    /// Lo que sigue valiendo (`nota::queda`), por proceso, clave y de qué es.
+    fijas: BTreeMap<(u64, u32, Vec<u8>), (i64, u64, Vec<u8>)>,
+    acabados: Vec<Acabado>,
+}
+
+fn poner_programa(v: &mut Vec<u8>, proceso: u64, base: u64, nombre: &[u8]) {
+    v.extend_from_slice(&proceso.to_le_bytes());
+    v.extend_from_slice(&base.to_le_bytes());
+    v.extend_from_slice(&(nombre.len() as u32).to_le_bytes());
+    v.extend_from_slice(nombre);
 }
 
 fn poner_nota(v: &mut Vec<u8>, instante: i64, proceso: u64, clave: u32, valor: u64, bytes: &[u8]) {
@@ -235,11 +479,14 @@ impl Juntado {
         match meta.clase {
             clase::NOTA => self.nota(instante as i64, proceso, hilo as u32, valor, &bytes[datos]),
             clase::PROGRAMA => {
-                self.programas.extend_from_slice(&proceso.to_le_bytes());
-                self.programas.extend_from_slice(&valor.to_le_bytes());
-                self.programas.extend_from_slice(&u32::from(meta.largo).to_le_bytes());
-                self.programas.extend_from_slice(&bytes[datos]);
+                let nombre = Vec::from(&bytes[datos]);
+                // Al encender, el núcleo puede decir uno dos veces.
+                if self.programas.get(&(proceso, valor)) != Some(&nombre) {
+                    poner_programa(&mut self.programas_nuevos, proceso, valor, &nombre);
+                    self.programas.insert((proceso, valor), nombre);
+                }
             }
+            clase::FIN => self.acabados.push(Acabado { proceso, ventana: None, faltan: TROZOS_TRAS_EL_FIN }),
             clase::MUESTRA | clase::ESPERA | clase::CANDADO => {
                 let fin = (CABECERA + usize::from(meta.nucleo) + usize::from(meta.usuario)).min(PALABRAS);
                 let cadena = &mut p[CABECERA..fin];
@@ -274,23 +521,16 @@ impl Juntado {
             let nucleo = meta.nucleo.min(1);
             llave[0] = Meta { cpu: 0, largo: 0, nucleo, usuario: meta.usuario.min(1 - nucleo), ..meta }.palabra();
         }
+        let ocupa = llave.len() * 8;
         let n = match self.pilas.get(&llave) {
             Some(n) => *n,
-            None => {
-                let n = self.cuentas.len() as u32;
-                let m = Meta::de(llave[0]);
-                let v = &mut self.pilas_nuevas;
-                v.extend_from_slice(&n.to_le_bytes());
-                v.extend_from_slice(&[m.clase, m.modo, m.nucleo, m.usuario]);
-                for palabra in &llave[1..] {
-                    v.extend_from_slice(&palabra.to_le_bytes());
-                }
-                self.cuentas.push(Cuenta::default());
-                self.pilas.insert(llave, n);
-                n
-            }
+            None => self.definir(llave, Cuenta::default()),
         };
         let c = &mut self.cuentas[n as usize];
+        if c.veces == 0 {
+            self.activas += 1;
+            self.bytes_activas += ocupa;
+        }
         c.veces += 1;
         if meta.clase == clase::MUESTRA {
             for (total, v) in c.valores.iter_mut().zip(valores) {
@@ -302,13 +542,94 @@ impl Juntado {
         }
     }
 
+    /// Le da número a una pila y la escribe para el trozo que viene.
+    fn definir(&mut self, llave: Vec<u64>, c: Cuenta) -> u32 {
+        let n = self.cuentas.len() as u32;
+        let m = Meta::de(llave[0]);
+        let v = &mut self.pilas_nuevas;
+        v.extend_from_slice(&n.to_le_bytes());
+        v.extend_from_slice(&[m.clase, m.modo, m.nucleo, m.usuario]);
+        for palabra in &llave[1..] {
+            v.extend_from_slice(&palabra.to_le_bytes());
+        }
+        self.cuentas.push(c);
+        self.pilas.insert(llave, n);
+        n
+    }
+
+    /// Lo que ocuparía cerrar ahora el trozo, sin las secciones que no crecen; en un
+    /// segmento nuevo, que tiene que definirlo todo otra vez, o en el mismo.
+    fn ocupa(&self, segmento_nuevo: bool) -> usize {
+        let suelto = self.activas * (8 + size_of::<Cuenta>()) + self.notas.len() + self.tablas.len() * (BYTES_FILA + 8) + self.contadores.len() * 64;
+        let definido = if segmento_nuevo {
+            let fijas: usize = self.fijas.values().map(|f| f.2.len() + 32).sum();
+            self.bytes_activas + fijas + self.programas.values().map(|n| n.len() + 20).sum::<usize>()
+        } else {
+            self.pilas_nuevas.len() + self.programas_nuevos.len()
+        };
+        suelto + definido
+    }
+
+    /// Empieza un segmento, que se lee solo: numera otra vez las pilas que tengan algo,
+    /// olvida las demás y vuelve a decir los programas.
+    fn reempezar(&mut self) {
+        let pilas = core::mem::take(&mut self.pilas);
+        let cuentas = core::mem::take(&mut self.cuentas);
+        self.pilas_nuevas.clear();
+        for (llave, n) in pilas {
+            let c = cuentas[n as usize];
+            if c.veces != 0 {
+                self.definir(llave, c);
+            }
+        }
+        self.programas_nuevos.clear();
+        for ((proceso, base), nombre) in &self.programas {
+            poner_programa(&mut self.programas_nuevos, *proceso, *base, nombre);
+        }
+    }
+
+    /// Lo que sigue valiendo de los segmentos anteriores.
+    fn fijas(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        for ((proceso, clave, _), (instante, valor, bytes)) in &self.fijas {
+            poner_nota(&mut v, *instante, *proceso, *clave, *valor, bytes);
+        }
+        v
+    }
+
+    /// Deja de nombrar lo que terminó hace unos trozos.
+    fn olvidar(&mut self) {
+        let mut procesos = BTreeSet::new();
+        let mut ventanas = Vec::new();
+        self.acabados.retain_mut(|a| {
+            if a.faltan > 0 {
+                a.faltan -= 1;
+                return true;
+            }
+            match a.ventana {
+                Some(v) => ventanas.push((a.proceso, nota::VENTANA, Vec::from(v.to_le_bytes()))),
+                None => {
+                    procesos.insert(a.proceso);
+                }
+            }
+            false
+        });
+        for v in &ventanas {
+            self.fijas.remove(v);
+        }
+        if !procesos.is_empty() {
+            self.programas.retain(|k, _| !procesos.contains(&k.0));
+            self.fijas.retain(|k, _| !procesos.contains(&k.0));
+        }
+    }
+
     fn nota(&mut self, instante: i64, proceso: u64, clave: u32, valor: u64, bytes: &[u8]) {
         let mut fila = |lugar: u16, veces: u32, total: u64, maximo: u64| {
             let f = self.tablas.entry((proceso, clave, lugar)).or_default();
             *f = (f.0.saturating_add(veces), f.1.saturating_add(total), f.2.max(maximo));
         };
         match clave {
-            nota::SERVICIO | nota::LINUX => {
+            _ if nota::es_tabla(clave) => {
                 for b in bytes.chunks_exact(BYTES_FILA) {
                     let u64_en = |i: usize| b[i..].first_chunk::<8>().map_or(0, |t| u64::from_le_bytes(*t));
                     let veces = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
@@ -319,13 +640,24 @@ impl Juntado {
             nota::CONTADOR => {
                 self.contadores.insert((proceso, Vec::from(bytes)), valor);
             }
-            _ => poner_nota(&mut self.notas, instante, proceso, clave, valor, bytes),
+            _ => {
+                poner_nota(&mut self.notas, instante, proceso, clave, valor, bytes);
+                if nota::queda(clave) {
+                    let de_que = match bytes.windows(3).position(|t| t == b" = ") {
+                        Some(n) if clave == nota::CONFIGURACION => Vec::from(&bytes[..n]),
+                        _ => Vec::from(valor.to_le_bytes()),
+                    };
+                    self.fijas.insert((proceso, clave, de_que), (instante, valor, Vec::from(bytes)));
+                } else if clave == nota::VENTANA_FIN {
+                    self.acabados.push(Acabado { proceso, ventana: Some(valor), faltan: TROZOS_TRAS_EL_FIN });
+                }
+            }
         }
     }
 
     /// Las secciones de lo juntado desde el último trozo.
     fn sacar(&mut self, t: &mut Vec<u8>, ahora: i64) {
-        poner(t, seccion::PROGRAMAS, &core::mem::take(&mut self.programas));
+        poner(t, seccion::PROGRAMAS, &core::mem::take(&mut self.programas_nuevos));
         poner(t, seccion::PILAS, &core::mem::take(&mut self.pilas_nuevas));
         let mut v = Vec::new();
         for (n, c) in self.cuentas.iter_mut().enumerate().filter(|(_, c)| c.veces != 0) {
@@ -336,6 +668,7 @@ impl Juntado {
             }
             *c = Cuenta::default();
         }
+        (self.activas, self.bytes_activas) = (0, 0);
         poner(t, seccion::CUENTAS, &v);
         let mut notas = core::mem::take(&mut self.notas);
         let mut filas: Vec<u8> = Vec::new();
@@ -354,6 +687,7 @@ impl Juntado {
             poner_nota(&mut notas, ahora, proceso, nota::CONTADOR, valor, &nombre);
         }
         poner(t, seccion::NOTAS, &notas);
+        self.olvidar();
     }
 }
 
@@ -389,22 +723,37 @@ fn vaciar(raiz: &Recurso, cpus: u32, bufer: &mut [u8], j: &mut Juntado) -> u64 {
     perdidos
 }
 
-fn sesion(cpus: u32, programas: Vec<(String, Memoria)>) -> Vec<u8> {
+/// Los programas del paquete de arranque: su suma, que dice de qué compilación son, y
+/// su nombre.
+fn huellas(inicio: &Inicio) -> Vec<u8> {
+    let mut v = Vec::new();
+    let mut bufer = vec![0u8; 1 << 20];
+    'programas: for (nombre, memoria) in inicio.programas() {
+        let Some(mut falta) = memoria.tamano().ok().filter(|_| nombre.to_ascii_lowercase().ends_with(".elf")) else { continue };
+        let (mut suma, mut desde) = (SUMA_INICIAL, 0);
+        while falta > 0 {
+            let n = falta.min(bufer.len() as u64) as usize;
+            if memoria.leer(desde, &mut bufer[..n]).is_err() {
+                continue 'programas;
+            }
+            suma = sumar(suma, &bufer[..n]);
+            (falta, desde) = (falta - n as u64, desde + n as u64);
+        }
+        let nombre = &nombre.as_bytes()[..nombre.len().min(255)];
+        v.extend_from_slice(&suma.to_le_bytes());
+        v.push(nombre.len() as u8);
+        v.extend_from_slice(nombre);
+    }
+    v
+}
+
+fn sesion(cpus: u32, huellas: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&pared().to_le_bytes());
     v.extend_from_slice(&monotonico().to_le_bytes());
     v.extend_from_slice(&cpus.to_le_bytes());
     v.extend_from_slice(&PERIODO_NS.to_le_bytes());
-    for (nombre, memoria) in programas {
-        let Ok(tamano) = memoria.tamano() else { continue };
-        let mut bytes = vec![0u8; tamano as usize];
-        if memoria.leer(0, &mut bytes).is_err() {
-            continue;
-        }
-        v.extend_from_slice(&sumar(SUMA_INICIAL, &bytes).to_le_bytes());
-        v.push(nombre.len().min(255) as u8);
-        v.extend_from_slice(&nombre.as_bytes()[..nombre.len().min(255)]);
-    }
+    v.extend_from_slice(huellas);
     v
 }
 
@@ -438,73 +787,76 @@ fn arbol(raiz: &Recurso, ruta: &str, t: &mut String) {
     }
 }
 
-fn juntar(comun: &Compartido, raiz: &Recurso, cpus: u32, programas: Vec<(String, Memoria)>) -> i64 {
-    let mut j = Juntado {
-        pilas: BTreeMap::new(),
-        cuentas: Vec::new(),
-        pilas_nuevas: Vec::new(),
-        sin_lugar: 0,
-        notas: Vec::new(),
-        tablas: BTreeMap::new(),
-        contadores: BTreeMap::new(),
-        programas: Vec::new(),
-    };
-    let mut bufer = vec![0u8; LECTURA];
-    let mut primera = Some(sesion(cpus, programas));
+fn juntar(c: &Comun) -> i64 {
+    let mut programas: Option<Vec<u8>> = None;
+    loop {
+        let mut e = c.cambio.esperar_mientras(c.estado.tomar(), |e| !e.activa);
+        e.grabando = true;
+        drop(e);
+        let hecho = grabar(c, &mut programas);
+        let mut e = c.estado.tomar();
+        (e.grabando, e.encendida, e.cortar) = (false, false, false);
+        if let Err(t) = hecho {
+            (e.fallo, e.activa) = (Some(t), false);
+        }
+        c.cambio.avisar_todos();
+    }
+}
+
+/// Una grabación, desde que se enciende hasta que se apaga.
+fn grabar(c: &Comun, programas: &mut Option<Vec<u8>>) -> Result<(), String> {
+    // Si el núcleo arrancó midiendo, es la misma.
+    c.raiz.medicion_encender(orden::ENCENDER).map_err(|e| fallo("el núcleo no empezó a medir", e))?;
+    c.estado.tomar().encendida = true;
+    c.cambio.avisar_todos();
+    let programas = programas.get_or_insert_with(|| huellas(c.inicio));
     let id = pared() as u64;
+    let mut j = Box::<Juntado>::default();
+    let mut bufer = vec![0u8; LECTURA];
+    // Lo que lleva el segmento: lleno, para que el primer trozo empiece uno.
+    let mut usado = SEGMENTO as usize;
+    let mut lo_fijo = LO_FIJO;
     let mut dicha_la_zona = false;
     let mut secuencia = 0u32;
     let mut desde = monotonico();
     let mut proximo = Instante::ahora().mas(CADA_TROZO);
     loop {
-        hilo::dormir(CADA_VUELTA);
-        if comun.acabado.load(Ordering::Acquire) {
-            // Quien esperaba el último trozo no se queda esperando.
-            if comun.pedir.swap(false, Ordering::AcqRel) {
-                comun.listo.store(true, Ordering::Release);
-            }
-            continue;
+        let (e, _) = c.cambio.esperar_durante(c.estado.tomar(), CADA_VUELTA);
+        let (sigue, cortar) = (e.activa, e.cortar);
+        drop(e);
+        if !sigue {
+            c.raiz.medicion_encender(orden::APAGAR).map_err(|e| fallo("el núcleo no dejó de medir", e))?;
         }
-        let perdidos = vaciar(raiz, cpus, &mut bufer, &mut j);
-        let pedido = comun.pedir.swap(false, Ordering::AcqRel);
-        if !pedido && !proximo.vencido() {
+        let perdidos = vaciar(&c.raiz, c.cpus, &mut bufer, &mut j);
+        // Antes de tiempo, si lo juntado ya no cabría con holgura en un segmento.
+        if sigue && !cortar && !proximo.vencido() && j.ocupa(true) < SEGMENTO as usize / 2 {
             continue;
         }
         proximo = Instante::ahora().mas(CADA_TROZO);
         let hasta = monotonico();
+        let mut e = c.estado.tomar();
+        let nuevo = core::mem::take(&mut e.otro_segmento) || usado + lo_fijo + j.ocupa(false) > SEGMENTO as usize;
+        let lugar = e.lugar.clone();
+        drop(e);
         let mut t = vec![0u8; CabeceraTrozo::BYTES];
-        if let Some(s) = primera.take() {
-            poner(&mut t, seccion::SESION, &s);
+        if nuevo {
+            j.reempezar();
+            (usado, dicha_la_zona) = (0, false);
+            poner(&mut t, seccion::SESION, &sesion(c.cpus, programas));
+            poner(&mut t, seccion::FIJAS, &j.fijas());
         }
-        if !dicha_la_zona && let Some(d) = comun.destino.tomar().as_ref() {
-            let (primero, bloques) = d.zona.rango(Uso::Medicion);
-            let mut v = Vec::from(d.zona.id.to_le_bytes());
+        if !dicha_la_zona && let Some(Lugar::Usb(u)) = lugar.as_deref() {
+            let (primero, bloques) = u.zona.rango(Uso::Medicion);
+            let mut v = Vec::from(u.zona.id.to_le_bytes());
             v.extend_from_slice(&primero.to_le_bytes());
             v.extend_from_slice(&bloques.to_le_bytes());
             poner(&mut t, seccion::ZONA, &v);
             dicha_la_zona = true;
         }
-        let mut v = Vec::new();
-        for n in [desde as u64, hasta as u64, perdidos, j.sin_lugar] {
-            v.extend_from_slice(&n.to_le_bytes());
-        }
-        v.extend_from_slice(bytes_de::<MedicionesSistema>(&raiz.mediciones_sistema().unwrap_or_default()));
-        for cpu in 0..cpus {
-            v.extend_from_slice(bytes_de::<MedicionesCpu>(&raiz.mediciones_cpu(cpu).unwrap_or_default()));
-        }
-        poner(&mut t, seccion::VENTANA, &v);
-        let mut cuentas = vec![[0u64; 2]; cuenta::TOTAL];
-        let escritas = raiz.medicion_llamadas(&mut cuentas).unwrap_or(0);
-        v.clear();
-        for (n, [veces, ns]) in cuentas[..escritas].iter().enumerate().filter(|(_, c)| c[0] != 0) {
-            v.extend_from_slice(&(n as u32).to_le_bytes());
-            v.extend_from_slice(&veces.to_le_bytes());
-            v.extend_from_slice(&ns.to_le_bytes());
-        }
-        poner(&mut t, seccion::LLAMADAS, &v);
-        let mut texto = String::new();
-        arbol(raiz, "", &mut texto);
-        poner(&mut t, seccion::ESTADISTICAS, texto.as_bytes());
+        drop(lugar);
+        let antes = t.len();
+        poner_cuentas(&mut t, c, [desde as u64, hasta as u64, perdidos, j.sin_lugar]);
+        lo_fijo = t.len() - antes + ALINEACION;
         j.sacar(&mut t, hasta);
         desde = hasta;
         let cuerpo = &t[CabeceraTrozo::BYTES..];
@@ -512,13 +864,49 @@ fn juntar(comun: &Compartido, raiz: &Recurso, cpus: u32, programas: Vec<(String,
         t[..CabeceraTrozo::BYTES].copy_from_slice(&cabecera.en_bytes());
         t.resize(cabecera.ocupa() as usize, 0);
         secuencia += 1;
-        let mut trozos = comun.trozos.tomar();
-        if trozos.len() < MAX_TROZOS {
-            trozos.push_back(t);
+        usado += t.len();
+        let mut e = c.estado.tomar();
+        if e.trozos.len() < MAX_TROZOS {
+            e.trozos.push_back(Trozo { bytes: t, nuevo });
+        } else {
+            // Se pierde, y con él lo que definía: lo que siga no puede apoyarse en él.
+            e.otro_segmento = true;
         }
-        drop(trozos);
-        if pedido {
-            comun.listo.store(true, Ordering::Release);
+        if cortar {
+            e.cortar = false;
+        }
+        c.cambio.avisar_todos();
+        drop(e);
+        if !sigue {
+            if let Err(e) = c.raiz.medicion_encender(orden::SOLTAR) {
+                decir(&fallo("el núcleo no devolvió la memoria de la medición", e));
+            }
+            return Ok(());
         }
     }
+}
+
+/// Lo que se lee del sistema al cerrar cada trozo.
+fn poner_cuentas(t: &mut Vec<u8>, c: &Comun, ventana: [u64; 4]) {
+    let mut v = Vec::new();
+    for n in ventana {
+        v.extend_from_slice(&n.to_le_bytes());
+    }
+    v.extend_from_slice(bytes_de::<MedicionesSistema>(&c.raiz.mediciones_sistema().unwrap_or_default()));
+    for cpu in 0..c.cpus {
+        v.extend_from_slice(bytes_de::<MedicionesCpu>(&c.raiz.mediciones_cpu(cpu).unwrap_or_default()));
+    }
+    poner(t, seccion::VENTANA, &v);
+    let mut cuentas = vec![[0u64; 2]; cuenta::TOTAL];
+    let escritas = c.raiz.medicion_llamadas(&mut cuentas).unwrap_or(0);
+    v.clear();
+    for (n, [veces, ns]) in cuentas[..escritas].iter().enumerate().filter(|(_, c)| c[0] != 0) {
+        v.extend_from_slice(&(n as u32).to_le_bytes());
+        v.extend_from_slice(&veces.to_le_bytes());
+        v.extend_from_slice(&ns.to_le_bytes());
+    }
+    poner(t, seccion::LLAMADAS, &v);
+    let mut texto = String::new();
+    arbol(&c.raiz, "", &mut texto);
+    poner(t, seccion::ESTADISTICAS, texto.as_bytes());
 }

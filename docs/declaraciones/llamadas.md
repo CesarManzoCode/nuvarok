@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
 depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas, errores, aparatos, seguridad, pila-sombra, volcado, nucleo-ancla]
-decisiones: [D-016, D-029, D-031, D-035, D-045, D-059]
+decisiones: [D-016, D-029, D-031, D-035, D-045, D-059, D-065]
 errores: [E-024, E-031]
 zonas_protegidas:
   - ruta: nucleo/src/llamadas/despacho.rs
@@ -154,8 +154,8 @@ su código ([D-035](../decisiones/D-035.md)).
   `MsrEscribir` están en `PRIVILEGIADAS`. Ver [nucleo-ancla](nucleo-ancla.md).
 - `EnergiaMediciones` (290, en `energia.rs`; no está en `PRIVILEGIADAS` porque también lee: el cambio de un límite lo
   registra energía) y `MemoriaPolitica` (291, en `memoria.rs`).
-- `MedicionAnotar` (275, sin recurso), `MedicionLeer` (276) y `MedicionLlamadas` (277), en `medicion.rs`: la
-  grabación de la opción `medir` ([medicion](medicion.md)). `despachar` cuenta ahí cada llamada.
+- `MedicionAnotar` (275, sin recurso), `MedicionLeer` (276), `MedicionLlamadas` (277) y `MedicionEncender` (299), en
+  `medicion.rs`: la grabación ([medicion](medicion.md)). `despachar` cuenta ahí cada llamada.
 - `ConsolaInfo` (274, en `objetos.rs`, sin recurso): `rax` = columnas y `rdx` =
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.

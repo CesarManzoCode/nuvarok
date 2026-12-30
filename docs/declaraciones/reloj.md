@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/reloj/
 depende_de: [nucleo, acpi, memoria, sinc]
-decisiones: [D-029, D-035, D-045]
+decisiones: [D-029, D-035, D-045, D-065]
 errores: []
 zonas_protegidas:
   - ruta: nucleo/src/reloj/pagina_tiempo.rs
@@ -147,7 +147,8 @@ pasa de 24 horas. El bit RTC_EN de PM1 es de energía.
   ventanas de 10 ms, mediana) en la primera CPU y las demás la reutilizan.
 
 ### Página de tiempo (`reloj::pagina_tiempo`)
-Una página en ceros (`reservar_pagina_cero`) con `comun::llamadas::PaginaTiempo`.
+Una página en ceros (`reservar_pagina_cero`) con `comun::llamadas::PaginaTiempo`. Su campo `medicion` lo escribe
+[medicion](medicion.md): el número de la grabación en curso, 0 si no se mide.
 Secuencia impar mientras se escribe y par al terminar, con barreras. Se escribe
 al calibrar, al cambiar el desplazamiento de pared, al consolidar la corrección
 de velocidad (una vez por segundo mientras haya una) y cuando cambia la

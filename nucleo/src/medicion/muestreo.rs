@@ -1,7 +1,13 @@
-//! Grabación de mediciones (opción de arranque `medir`): en qué función está
+//! Grabación de mediciones: en qué función está
 //! cada CPU y cómo rinde el procesador ahí, dónde duerme cada hilo y cuánto, qué
 //! candados se disputan, cuánto tardan llamadas, fallos de página e
-//! interrupciones, y lo que anotan los programas. Sin la opción, cada punto cuesta una lectura atómica.
+//! interrupciones, y lo que anotan los programas. Apagada, cada punto cuesta una
+//! lectura atómica.
+//!
+//! Se enciende y se apaga con la máquina andando (`encender`, `apagar`), o corre
+//! desde el arranque con las opciones `medir` o `seguir_midiendo`. Cada encendido es
+//! una grabación con su número, que los programas ven en la página de tiempo. Al
+//! apagarla lo grabado se puede seguir sacando hasta `soltar`.
 //!
 //! Cada CPU tiene un anillo de registros de `comun::medicion::BYTES_REGISTRO`
 //! bytes que solo ella escribe, con interrupciones apagadas, y un solo lector
@@ -19,12 +25,12 @@
 //! de páginas y el mapa directo: nunca provoca un fallo de página, así que sirve
 //! dentro de una interrupción.
 
-use alloc::alloc::{Layout, alloc_zeroed};
+use alloc::alloc::{Layout, alloc_zeroed, dealloc};
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::mem::size_of;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use comun::arranque::InfoArranque;
 use comun::llamadas::Error;
@@ -35,12 +41,12 @@ use super::pmu;
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::gdt::SELECTOR_CODIGO_USUARIO;
 use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
-use crate::cpu::registros;
+use crate::cpu::{ipi, registros};
 use crate::cpu::usuario::rango_de_usuario;
 use crate::fallos::es_texto_nucleo;
 use crate::memoria::{self, DirFisica, DirVirtual, paginas};
-use crate::reloj::{self, Temporizador};
-use crate::tareas::{self, Hilo};
+use crate::reloj::{self, Temporizador, pagina_tiempo};
+use crate::tareas::{self, Hilo, Proceso};
 
 const PERIODO_NS: i64 = comun::medicion::PERIODO_NS as i64;
 /// Las esperas más cortas no se graban.
@@ -95,8 +101,10 @@ impl Anillo {
         if base.is_null() {
             return None;
         }
-        // SEGURIDAD: `base` apunta a `REGISTROS` registros en cero que nunca se
-        // liberan (los pone `iniciar_cpu`) y el índice es menor; son atómicos.
+        // SEGURIDAD: `base` apunta a `REGISTROS` registros que empezaron en cero (los
+        // pone `reservar`) y el índice es menor; son atómicos. `soltar` no los libera
+        // mientras alguien los usa: quien escribe corre sin interrupciones y quien lee
+        // tiene `leyendo`.
         Some(unsafe { &*base.add((numero % REGISTROS as u64) as usize) })
     }
 
@@ -107,6 +115,10 @@ impl Anillo {
 }
 
 static ACTIVA: AtomicBool = AtomicBool::new(false);
+/// El número de la última grabación.
+static SESION: AtomicU32 = AtomicU32::new(0);
+/// Alguien la está encendiendo, apagando o soltando.
+static CAMBIANDO: AtomicBool = AtomicBool::new(false);
 static ANILLOS: PorCpu<Anillo> = PorCpu([const { Anillo::NUEVO }; MAX_CPUS]);
 static TEMPORIZADORES: PorCpu<Temporizador> = PorCpu([const { Temporizador::new() }; MAX_CPUS]);
 static BASE_NUCLEO: AtomicU64 = AtomicU64::new(0);
@@ -117,10 +129,24 @@ pub fn activa() -> bool {
     ACTIVA.load(Ordering::Relaxed)
 }
 
-/// Lee la opción `medir`.
+/// Lee las opciones `medir` y `seguir_midiendo` (la que agrega el cargador si la
+/// máquina se apagó midiendo).
 pub fn iniciar(info: &InfoArranque) {
     BASE_NUCLEO.store(info.nucleo_virtual, Ordering::Relaxed);
-    ACTIVA.store(crate::opciones::bandera("medir"), Ordering::Relaxed);
+    if crate::opciones::bandera("medir") || crate::opciones::bandera("seguir_midiendo") {
+        pmu::tomar();
+        anunciar();
+    }
+}
+
+/// Empieza una grabación: desde aquí todos los puntos graban.
+fn anunciar() -> u32 {
+    // Nunca 0, que es «apagada».
+    let sesion = SESION.load(Ordering::Relaxed).wrapping_add(1).max(1);
+    SESION.store(sesion, Ordering::Relaxed);
+    ACTIVA.store(true, Ordering::Release);
+    pagina_tiempo::publicar_medicion(sesion);
+    sesion
 }
 
 fn en_cero<T>(cuantos: usize) -> *mut T {
@@ -130,31 +156,158 @@ fn en_cero<T>(cuantos: usize) -> *mut T {
     unsafe { alloc_zeroed(disposicion) }.cast()
 }
 
-/// Reserva el anillo de la CPU que ejecuta y arma su temporizador.
+/// Deja listo y vacío el anillo de una CPU que no está grabando.
+fn reservar(anillo: &Anillo) -> Result<(), Error> {
+    if anillo.cuentas.load(Ordering::Relaxed).is_null() {
+        let cuentas = en_cero::<Cuentas>(1);
+        if cuentas.is_null() {
+            return Err(Error::SinMemoria);
+        }
+        anillo.cuentas.store(cuentas, Ordering::Release);
+    }
+    if anillo.base.load(Ordering::Relaxed).is_null() {
+        let base = en_cero::<Registro>(REGISTROS);
+        if base.is_null() {
+            return Err(Error::SinMemoria);
+        }
+        anillo.base.store(base, Ordering::Release);
+    }
+    if anillo.leyendo.swap(true, Ordering::Acquire) {
+        return Err(Error::Ocupado);
+    }
+    anillo.cola.store(anillo.cabeza.load(Ordering::Acquire), Ordering::Release);
+    anillo.perdidos.store(0, Ordering::Relaxed);
+    anillo.leyendo.store(false, Ordering::Release);
+    for celda in anillo.cuentas().into_iter().flatten().flatten() {
+        celda.store(0, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Al arrancar: si ya se graba, prepara la CPU que ejecuta.
 pub fn iniciar_cpu() {
     if !activa() {
         return;
     }
     let cpu = percpu::indice();
-    let anillo = &ANILLOS.0[cpu];
-    let base = en_cero::<Registro>(REGISTROS);
-    if base.is_null() {
-        crate::aviso!("medicion: sin memoria para grabar la CPU {}", cpu);
+    if let Err(e) = reservar(&ANILLOS.0[cpu]) {
+        crate::aviso!("medicion: no se graba la CPU {}: {}", cpu, e.nombre());
         return;
     }
-    anillo.cuentas.store(en_cero::<Cuentas>(1), Ordering::Release);
-    anillo.base.store(base, Ordering::Release);
     if cpu == 0 {
         programa(0, "nucleo", BASE_NUCLEO.load(Ordering::Relaxed));
     }
+    empezar_cpu(0);
+}
+
+/// Pone a medir la CPU que ejecuta. Con interrupciones apagadas.
+fn empezar_cpu(_: usize) {
+    let cpu = percpu::indice();
+    let anillo = &ANILLOS.0[cpu];
     pmu::tomar_cpu();
+    for (antes, valor) in anillo.contado.iter().zip(pmu::leer_cpu()) {
+        antes.store(valor, Ordering::Relaxed);
+    }
+    anillo.toca.store(false, Ordering::Relaxed);
     // Repartidas en el periodo, para que no interrumpan todas a la vez.
     let primera = reloj::monotonico() + PERIODO_NS + PERIODO_NS * (cpu as i64 % 16) / 16;
     anillo.proxima.store(primera, Ordering::Relaxed);
     TEMPORIZADORES.0[cpu].armar(primera, 0, tic, cpu);
 }
 
+fn parar_cpu(_: usize) {
+    TEMPORIZADORES.0[percpu::indice()].cancelar();
+    pmu::soltar_cpu();
+}
+
+/// Corre `f` si nadie más está cambiando la grabación.
+fn cambiar(f: impl FnOnce() -> Result<u32, Error>) -> Result<u32, Error> {
+    if CAMBIANDO.swap(true, Ordering::Acquire) {
+        return Err(Error::Ocupado);
+    }
+    let r = f();
+    CAMBIANDO.store(false, Ordering::Release);
+    r
+}
+
+/// Empieza a grabar en todas las CPU. Devuelve el número de la grabación.
+pub fn encender() -> Result<u32, Error> {
+    cambiar(|| {
+        if activa() {
+            return Ok(SESION.load(Ordering::Relaxed));
+        }
+        for cpu in 0..percpu::cantidad() {
+            reservar(&ANILLOS.0[cpu])?;
+        }
+        // Antes de empezar: sin memoria para la lista no se queda a medias.
+        let vivos = tareas::grupo_raiz().procesos_de_todo()?;
+        pmu::tomar();
+        let sesion = anunciar();
+        ipi::llamar_en_todas(empezar_cpu, 0, true);
+        programa(0, "nucleo", BASE_NUCLEO.load(Ordering::Relaxed));
+        for p in vivos {
+            decir_programa(&p);
+        }
+        // Los que nacieron entre la lista y el anuncio.
+        for p in tareas::grupo_raiz().procesos_de_todo().unwrap_or_default() {
+            decir_programa(&p);
+        }
+        Ok(sesion)
+    })
+}
+
+fn decir_programa(p: &Proceso) {
+    let base = p.simbolos().lock().as_ref().map(|s| s.base);
+    if let Some(base) = base.filter(|_| !p.es_del_nucleo()) {
+        programa(p.id(), p.nombre(), base);
+    }
+}
+
+/// Deja de grabar. Lo que haya en los anillos se queda ahí.
+pub fn apagar() -> Result<u32, Error> {
+    cambiar(|| {
+        if activa() {
+            pagina_tiempo::publicar_medicion(0);
+            ACTIVA.store(false, Ordering::Release);
+            // Al volver, ninguna CPU sigue escribiendo un registro.
+            ipi::llamar_en_todas(parar_cpu, 0, true);
+            pmu::soltar();
+        }
+        Ok(0)
+    })
+}
+
+/// Apagada, devuelve la memoria de los anillos con lo que tengan.
+pub fn soltar() -> Result<u32, Error> {
+    cambiar(|| {
+        if activa() {
+            return Err(Error::EstadoIncorrecto);
+        }
+        let disposicion = Layout::array::<Registro>(REGISTROS).map_err(|_| Error::Interno)?;
+        for cpu in 0..percpu::cantidad() {
+            let anillo = &ANILLOS.0[cpu];
+            if anillo.leyendo.swap(true, Ordering::Acquire) {
+                return Err(Error::Ocupado);
+            }
+            let base = anillo.base.swap(null_mut(), Ordering::AcqRel);
+            // Una nota pudo pasar la pregunta antes de que se apagara: se escribe sin
+            // interrupciones, así que cuando todas contestan ya terminó.
+            ipi::llamar_en_todas(|_| {}, 0, true);
+            if !base.is_null() {
+                // SEGURIDAD: es la reserva de `reservar`, con su disposición; ya no
+                // está publicada y nadie la lee (`leyendo`) ni la escribe.
+                unsafe { dealloc(base.cast(), disposicion) };
+            }
+            anillo.leyendo.store(false, Ordering::Release);
+        }
+        Ok(0)
+    })
+}
+
 fn tic(cpu: usize) {
+    if !activa() {
+        return;
+    }
     let anillo = &ANILLOS.0[cpu];
     anillo.toca.store(true, Ordering::Relaxed);
     let ahora = reloj::monotonico();
@@ -204,6 +357,14 @@ pub fn nota(proceso: u64, clave: u32, valor: u64, bytes: &[u8]) {
 pub fn programa(proceso: u64, nombre: &str, base: u64) {
     if activa() {
         escribir_bytes(Meta { clase: clase::PROGRAMA, ..Meta::default() }, proceso, 0, base, nombre.as_bytes());
+    }
+}
+
+/// Un proceso terminó: después de esto no hay más registros suyos que los que ya
+/// estén en otra CPU.
+pub fn termino(proceso: u64) {
+    if activa() {
+        escribir_bytes(Meta { clase: clase::FIN, ..Meta::default() }, proceso, 0, 0, &[]);
     }
 }
 
@@ -445,14 +606,15 @@ fn sumar(lugar: usize, desde: u64) {
 // --- Lectura ------------------------------------------------------------------------
 
 /// Saca registros de la CPU `cpu` a `destino`, hasta `largo` bytes. Devuelve
-/// los perdidos desde el arranque.
+/// los perdidos desde que se encendió.
 pub fn leer(cpu: usize, largo: usize, destino: &mut Vec<u8>) -> Result<u64, Error> {
-    if !activa() {
-        return Err(Error::EstadoIncorrecto);
-    }
     let anillo = ANILLOS.de(cpu).ok_or(Error::FueraDeRango)?;
     if anillo.leyendo.swap(true, Ordering::Acquire) {
         return Err(Error::Ocupado);
+    }
+    if anillo.base.load(Ordering::Acquire).is_null() {
+        anillo.leyendo.store(false, Ordering::Release);
+        return Err(Error::EstadoIncorrecto);
     }
     let cabeza = anillo.cabeza.load(Ordering::Acquire);
     let mut cola = anillo.cola.load(Ordering::Relaxed);

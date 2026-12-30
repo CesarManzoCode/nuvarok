@@ -244,14 +244,16 @@ const _: () = {
 /// `LocateHandleBuffer` por protocolo.
 pub const BUSCAR_POR_PROTOCOLO: u32 = 2;
 
-/// Servicios de ejecución (solo hasta `SetVirtualAddressMap`, lo único que usa
-/// el cargador). La función se guarda como número: se comprueba que caiga en
+/// Servicios de ejecución (hasta `GetVariable`, lo último que usa el cargador).
+/// `SetVirtualAddressMap` se guarda como número: se comprueba que caiga en
 /// código de servicios de ejecución antes de llamarla.
 #[repr(C)]
 pub struct ServiciosEjecucion {
     pub cabecera: CabeceraTabla,
     _hora: [usize; 4],
     pub fijar_mapa_virtual: usize,
+    _convertir: usize,
+    pub leer_variable: unsafe extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut c_void) -> Estado,
 }
 
 /// `ResetSystem(ResetType, ResetStatus, DataSize, ResetData)`: desplazamiento
@@ -264,6 +266,7 @@ pub type FijarMapaVirtual = unsafe extern "efiapi" fn(usize, usize, u32, *mut De
 
 const _: () = {
     assert!(offset_of!(ServiciosEjecucion, fijar_mapa_virtual) == 56);
+    assert!(offset_of!(ServiciosEjecucion, leer_variable) == 72);
 };
 
 /// Cabecera de EFI_MEMORY_ATTRIBUTES_TABLE; le siguen `cantidad` descriptores
@@ -481,6 +484,21 @@ impl Firmware {
         // SEGURIDAD: `servicios` lo entregó el firmware y sigue válido hasta
         // `salir_de_servicios`, que consume `self`.
         unsafe { &*self.servicios }
+    }
+
+    /// Si existe esa variable de UEFI y ocupa como mucho 8 bytes. `nombre` acaba en 0.
+    pub fn hay_variable(&self, nombre: &[u16], guid: &Guid) -> bool {
+        // SEGURIDAD: `sistema` lo entregó el firmware y se comprobó en `nuevo`.
+        let ejecucion = unsafe { (*self.sistema).servicios_ejecucion };
+        if ejecucion.is_null() || nombre.last() != Some(&0) {
+            return false;
+        }
+        let mut datos = [0u8; 8];
+        let mut largo = datos.len();
+        // SEGURIDAD: la tabla no es nula y sigue válida hasta salir de los servicios de
+        // arranque; el nombre acaba en 0 y `largo` dice lo que cabe en `datos`.
+        let e = unsafe { ((*ejecucion).leer_variable)(nombre.as_ptr(), guid, core::ptr::null_mut(), &mut largo, datos.as_mut_ptr().cast()) };
+        resultado(e).is_ok()
     }
 
     /// Desactiva el temporizador de vigilancia del firmware.

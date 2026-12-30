@@ -180,7 +180,7 @@ pub fn esperar() {
 pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>, grabador: Option<&Grabador>) {
     nv::medir::hito("servicios encendidos");
     if let Some(g) = grabador {
-        g.guardar_en(inicio, vivos.usb);
+        g.con_usb(vivos.usb);
     }
     let hora = match lanzar_hora(ctx, inicio, vivos.red) {
         Ok(c) => Some(c),

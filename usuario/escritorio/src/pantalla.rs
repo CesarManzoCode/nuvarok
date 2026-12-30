@@ -562,6 +562,11 @@ impl Pantalla {
         self.en_vuelo.is_some() || self.aviso.is_some()
     }
 
+    /// ns entre dos cuadros de la principal.
+    pub fn periodo_ns(&self) -> u64 {
+        1_000_000_000_000 / u64::from(self.modo.milihertz().max(1_000))
+    }
+
     /// Si el servicio está esperando el vsync y no atendería nada más.
     pub fn ocupado(&self) -> bool {
         self.en_vuelo.is_some()
