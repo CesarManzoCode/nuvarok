@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266, E-286, E-287, E-291]
+errores: [E-238, E-241, E-266, E-286, E-287, E-291, E-461]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -88,6 +88,7 @@ en bytes).
   agotó. Listas por CPU de páginas de orden 0 que se reponen y devuelven de a
   32. Reserva de emergencia de 1024 páginas (o 1/64 de lo libre) que solo
   entrega `reservar_pagina_emergencia`, y que se rellena con lo que se libera.
+- Una cabeza deja `Libre` con el candado de su zona tomado: es lo que miran sus compañeros ([E-461](../errores/E-461.md)).
 - Nunca se entregan la página 0 ni nada bajo 1 MiB. Liberar no pone a cero.
 - API: `reservar(orden, Zona)`, `reservar_pagina()`, `reservar_pagina_cero()`,
   `reservar_pagina_emergencia()`, `reservar_contiguas(paginas, Zona,

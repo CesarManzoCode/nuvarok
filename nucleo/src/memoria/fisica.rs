@@ -640,8 +640,18 @@ fn nodo_actual() -> usize {
     if nodos::varios() { nodos::de_cpu(cpu_actual()) } else { 0 }
 }
 
+/// Una cabeza que se acaba de sacar de su lista deja de parecer libre antes de soltar el
+/// candado de la zona. Si no, quien devuelva a su compañero mientras el llamador la marca
+/// la tomaría por libre (E-461).
+fn dejar_de_ser_libre(indice: u32) {
+    let m = marco_de_indice(indice);
+    m.estado.store(EstadoMarco::CacheCpu as u8, Ordering::Release);
+    m.orden.store(ORDEN_INTERIOR, Ordering::Relaxed);
+}
+
 /// Saca un bloque de `orden` de la zona, partiendo uno mayor si hace falta.
-/// Devuelve el índice de su cabeza; el llamador la marca.
+/// Devuelve el índice de su cabeza, que queda en `CacheCpu` hasta que el llamador la
+/// marque.
 fn tomar(l: &mut ListasZona, orden: u32) -> Option<u32> {
     for o in orden..=MAX_ORDEN {
         if let Some(indice) = l.listas[o as usize].sacar_frente_indice() {
@@ -656,6 +666,7 @@ fn tomar(l: &mut ListasZona, orden: u32) -> Option<u32> {
                 l.listas[actual as usize].poner_frente_indice(mitad);
             }
             l.libres -= 1 << orden;
+            dejar_de_ser_libre(indice);
             return Some(indice);
         }
     }
@@ -1156,6 +1167,7 @@ fn tomar_rango(l: &mut ListasZona, a: u64, b: u64) {
         let indice = indice_de_pfn(cabeza).expect("memoria: bloque libre sin metadatos");
         l.listas[o as usize].quitar_indice(indice);
         l.libres -= 1 << o;
+        dejar_de_ser_libre(indice);
         if cabeza < a {
             izquierda = Some(cabeza);
         }
