@@ -33,6 +33,11 @@ impl Rejilla {
         self.hay(modo::RATON)
     }
 
+    /// Si la rueda va al programa en vez de mover lo pasado.
+    pub fn rueda_es_del_programa(&self) -> bool {
+        self.hay(modo::RATON) || (self.hay(modo::ALTERNA) && self.hay(modo::RUEDA_ALTERNA))
+    }
+
     /// El ratón en una celda: `apretado` es el botón (`boton::*`) que se acaba
     /// de apretar o soltar (`None`, si solo se movió). Lo que el programa no
     /// pidió no se manda.

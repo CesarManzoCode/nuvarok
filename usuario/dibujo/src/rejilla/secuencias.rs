@@ -3,12 +3,14 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::celdas::{Color, atributo};
 use super::{Rejilla, modo};
 
 const PARAMETROS: usize = 32;
-const TITULO_MAXIMO: usize = 512;
+const ORDEN_MAXIMA: usize = 8192;
+const TITULOS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Estado {
@@ -20,7 +22,8 @@ pub(super) enum Estado {
     Secuencia,
     /// `ESC ]`: se junta.
     Orden,
-    /// `ESC P`, `ESC _`, `ESC ^` y `ESC X`: se tragan.
+    /// `ESC P`, `ESC _`, `ESC ^` y `ESC X`: se juntan las de imágenes y las
+    /// demás se tragan.
     Cadena,
 }
 
@@ -35,7 +38,10 @@ pub(super) struct Analizador {
     prefijo: char,
     intermedio: char,
     mala: bool,
-    orden: String,
+    pub(super) orden: String,
+    /// Lo de una cadena de imágenes, y con qué empezó.
+    cadena: Vec<u8>,
+    introductor: char,
     /// Dentro de una cadena llegó `ESC`: falta la `\`.
     cierre: bool,
 }
@@ -94,6 +100,8 @@ impl Rejilla {
             'P' | '_' | '^' | 'X' => {
                 self.analizador.estado = Estado::Cadena;
                 self.analizador.cierre = false;
+                self.analizador.introductor = c;
+                self.analizador.cadena.clear();
             }
             ' '..='/' => self.analizador.estado = Estado::Intermedio(c),
             '7' => self.salvar(),
@@ -162,6 +170,8 @@ impl Rejilla {
             if c == '\\' {
                 if era == Estado::Orden {
                     self.orden_del_sistema();
+                } else {
+                    self.fin_de_cadena();
                 }
             } else {
                 // La cadena quedó cortada por otra secuencia.
@@ -177,27 +187,32 @@ impl Rejilla {
                 a.estado = Estado::Normal;
                 self.orden_del_sistema();
             }
-            c if a.estado == Estado::Orden && a.orden.len() < TITULO_MAXIMO => a.orden.push(c),
+            c if a.estado == Estado::Orden => {
+                // Solo lo del portapapeles puede ser largo.
+                let tope = if a.orden.starts_with("52;") { self.capacidades.portapapeles_maximo.saturating_mul(2) } else { 0 };
+                if a.orden.len() < tope.max(ORDEN_MAXIMA) {
+                    a.orden.push(c);
+                }
+            }
+            c if c.is_ascii() => {
+                let sirve = match a.introductor {
+                    '_' => self.capacidades.imagenes.is_some(),
+                    'P' => self.capacidades.sixel,
+                    _ => false,
+                };
+                if sirve && a.cadena.len() < self.capacidades.memoria_de_fotos.saturating_mul(2) {
+                    a.cadena.push(c as u8);
+                }
+            }
             _ => {}
         }
     }
 
-    /// `OSC`: título y consulta de los colores de siempre.
-    fn orden_del_sistema(&mut self) {
-        let orden = core::mem::take(&mut self.analizador.orden);
-        let Some((numero, texto)) = orden.split_once(';') else { return };
-        match (numero, texto) {
-            ("0" | "2", t) => {
-                self.titulo.clear();
-                self.titulo.extend(t.chars().filter(|c| !c.is_control()));
-                self.titulo_nuevo = true;
-            }
-            ("10" | "11", "?") => {
-                let color = if numero == "10" { self.propio_frente } else { self.propio_fondo };
-                let [_, r, g, b] = color.to_be_bytes();
-                let s = format!("\x1b]{};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\", numero);
-                self.responder(&s);
-            }
+    fn fin_de_cadena(&mut self) {
+        let datos = core::mem::take(&mut self.analizador.cadena);
+        match self.analizador.introductor {
+            '_' => self.orden_de_grafico(&datos),
+            'P' => self.orden_de_sixel(&datos),
             _ => {}
         }
     }
@@ -209,6 +224,7 @@ impl Rejilla {
         let veces = primero.max(1);
         match (prefijo, intermedio, orden) {
             ('\0', '\0', _) => {}
+            ('>' | '<' | '=' | '?', '\0', 'u') => return self.orden_de_teclado(prefijo, primero, p[1]),
             ('?', '\0', 'h' | 'l') => {
                 for &m in &p[..cuantos] {
                     self.modo_privado(m, orden == 'h');
@@ -262,7 +278,9 @@ impl Rejilla {
             'X' => self.vaciar_caracteres(veces),
             'Z' => (0..veces.min(self.columnas)).for_each(|_| self.tabular_atras()),
             'b' => (0..veces.min(65535)).for_each(|_| self.imprimir_tal_cual(self.ultimo)),
-            'c' if primero == 0 => self.responder("\x1b[?62;22c"),
+            'c' if primero == 0 => {
+                self.responder(if self.capacidades.sixel { "\x1b[?62;4;22c" } else { "\x1b[?62;22c" });
+            }
             'd' => self.a_fila(veces - 1),
             'g' => self.quitar_paradas(primero),
             'h' | 'l' => {
@@ -301,15 +319,31 @@ impl Rejilla {
     }
 
     fn de_ventana(&mut self, que: u32) {
+        let (cw, ch) = self.celda_px;
         match que {
             14 => {
-                let s = format!("\x1b[4;{};{}t", self.filas * 16, self.columnas * 8);
+                let s = format!("\x1b[4;{};{}t", self.filas * ch, self.columnas * cw);
                 self.responder(&s);
             }
-            16 => self.responder("\x1b[6;16;8t"),
+            16 => {
+                let s = format!("\x1b[6;{};{}t", ch, cw);
+                self.responder(&s);
+            }
             18 => {
                 let s = format!("\x1b[8;{};{}t", self.filas, self.columnas);
                 self.responder(&s);
+            }
+            22 => {
+                if self.titulos.len() >= TITULOS {
+                    self.titulos.remove(0);
+                }
+                self.titulos.push(self.titulo.clone());
+            }
+            23 => {
+                if let Some(t) = self.titulos.pop() {
+                    self.titulo = t;
+                    self.titulo_nuevo = true;
+                }
             }
             _ => {}
         }
@@ -335,7 +369,7 @@ impl Rejilla {
                     match n {
                         38 => self.pluma.frente = c,
                         48 => self.pluma.fondo = c,
-                        // El color del subrayado no se distingue.
+                        58 => self.pluma.color_subrayado = c,
                         _ => {}
                     }
                 }
@@ -350,15 +384,22 @@ impl Rejilla {
         let p = &mut self.pluma;
         let poner = |a: &mut u16, bits: u16, si: bool| if si { *a |= bits } else { *a &= !bits };
         match n {
-            0 => *p = Default::default(),
+            // El enlace no es un atributo: lo cierra su propia orden.
+            0 => *p = super::celdas::Pluma { enlace: p.enlace, ..Default::default() },
             1 => p.atributos |= atributo::NEGRITA,
             2 => p.atributos |= atributo::TENUE,
             3 => p.atributos |= atributo::CURSIVA,
-            4 => poner(&mut p.atributos, atributo::SUBRAYADO, sub != Some(0)),
+            4 => {
+                poner(&mut p.atributos, atributo::SUBRAYADO, sub != Some(0));
+                p.trazo = sub.map_or(1, |s| s.min(5) as u8);
+            }
             7 => p.atributos |= atributo::INVERTIDA,
             8 => p.atributos |= atributo::OCULTA,
             9 => p.atributos |= atributo::TACHADO,
-            21 => p.atributos |= atributo::SUBRAYADO,
+            21 => {
+                p.atributos |= atributo::SUBRAYADO;
+                p.trazo = super::celdas::trazo::DOBLE;
+            }
             22 => p.atributos &= !(atributo::NEGRITA | atributo::TENUE),
             23 => p.atributos &= !atributo::CURSIVA,
             24 => p.atributos &= !atributo::SUBRAYADO,
@@ -369,6 +410,7 @@ impl Rejilla {
             39 => p.frente = Color::Propio,
             40..=47 => p.fondo = Color::Indice((n - 40) as u8),
             49 => p.fondo = Color::Propio,
+            59 => p.color_subrayado = Color::Propio,
             90..=97 => p.frente = Color::Indice((n - 90) as u8 + 8),
             100..=107 => p.fondo = Color::Indice((n - 100) as u8 + 8),
             _ => {}

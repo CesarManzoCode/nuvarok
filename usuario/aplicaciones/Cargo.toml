@@ -35,3 +35,4 @@ usuarios = { path = "../usuarios" }
 impresion = { path = "../impresion" }
 bluetooth = { path = "../bluetooth" }
 bluetooth-pila = { path = "../bluetooth-pila" }
+compresion = { path = "../compresion" }

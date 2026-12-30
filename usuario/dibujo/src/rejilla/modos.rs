@@ -38,6 +38,7 @@ impl Rejilla {
                 self.fijar(modo::CURSOR_OCULTO, !si);
                 self.eco(if si { "\x1b[?25h" } else { "\x1b[?25l" });
             }
+            12 => self.parpadeo = Some(si),
             47 | 1047 => self.alterna(si),
             1048 => {
                 if si {
@@ -101,10 +102,12 @@ impl Rejilla {
 
     pub(super) fn fijar_forma(&mut self, n: u32) {
         self.forma = match n {
-            3 | 4 => FormaCursor::Subrayado,
-            5 | 6 => FormaCursor::Barra,
-            _ => FormaCursor::Bloque,
+            1 | 2 => Some(FormaCursor::Bloque),
+            3 | 4 => Some(FormaCursor::Subrayado),
+            5 | 6 => Some(FormaCursor::Barra),
+            _ => None,
         };
+        self.parpadeo = (1..=6).contains(&n).then_some(n % 2 == 1);
     }
 
     pub(super) fn salvar(&mut self) {
@@ -138,6 +141,7 @@ impl Rejilla {
             self.atras = 0;
         } else if let Some(p) = self.principal.take() {
             self.pantalla = p;
+            self.quitar_fotos(|c| c.alterna);
         }
         self.fijar(modo::ALTERNA, si);
         (self.arriba, self.abajo) = (0, self.filas - 1);
@@ -156,7 +160,7 @@ impl Rejilla {
         (self.arriba, self.abajo) = (0, self.filas - 1);
         (self.graficos, self.juego) = ([false; 2], 0);
         self.guardado = [Guardado::default(); 2];
-        self.forma = FormaCursor::Bloque;
+        (self.forma, self.parpadeo) = (None, None);
         self.boton = None;
     }
 
@@ -165,6 +169,9 @@ impl Rejilla {
         self.alterna(false);
         self.reinicio_suave();
         self.modos = modo::DE_FABRICA;
+        self.teclado = Default::default();
+        self.titulos.clear();
+        self.quitar_fotos(|_| true);
         self.paradas = paradas(self.columnas);
         self.borrar_pantalla(2);
         self.ir(0, 0);

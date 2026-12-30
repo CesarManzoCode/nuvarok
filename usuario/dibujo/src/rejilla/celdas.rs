@@ -3,6 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::colores::{Tintas, contrastar, mezcla_por_ciento};
 use crate::{Lienzo, Rect};
 
 /// Adornos de una `Celda` que el color no dice.
@@ -13,6 +14,16 @@ pub mod adorno {
     pub const TACHADO: u8 = 1 << 3;
     /// Ocupa también la columna siguiente.
     pub const ANCHA: u8 = 1 << 4;
+}
+
+/// El trazo de `Celda::subrayado` (`SGR 4:n`).
+pub mod trazo {
+    pub const NINGUNO: u8 = 0;
+    pub const RECTO: u8 = 1;
+    pub const DOBLE: u8 = 2;
+    pub const ONDULADO: u8 = 3;
+    pub const PUNTOS: u8 = 4;
+    pub const RAYAS: u8 = 5;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +44,12 @@ pub struct Celda {
     /// Lo que se combina con él, o `'\0'`.
     pub marca: char,
     pub adornos: u8,
+    /// `trazo::*`.
+    pub subrayado: u8,
+    /// El color del subrayado; 0 = el del texto.
+    pub color_subrayado: u32,
+    /// El enlace de `OSC 8` (`Rejilla::enlace`); 0 = ninguno.
+    pub enlace: u16,
 }
 
 /// Los 16 colores ANSI (los de la consola del núcleo).
@@ -51,6 +68,15 @@ pub(super) enum Color {
 }
 
 impl Color {
+    /// Con la paleta que rija.
+    pub(super) fn en(self, paleta: &[u32; 256], propio: u32) -> u32 {
+        match self {
+            Color::Indice(i) => paleta[usize::from(i)],
+            c => c.argb(propio),
+        }
+    }
+
+    /// Con la paleta de fábrica.
     pub(super) fn argb(self, propio: u32) -> u32 {
         let junto = |r: u8, g: u8, b: u8| 0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
         match self {
@@ -88,6 +114,10 @@ pub(super) struct Pluma {
     pub frente: Color,
     pub fondo: Color,
     pub atributos: u16,
+    /// `trazo::*`, con `atributo::SUBRAYADO` puesto.
+    pub trazo: u8,
+    pub color_subrayado: Color,
+    pub enlace: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,26 +127,36 @@ pub(super) struct Guardada {
     pub pluma: Pluma,
 }
 
-pub(super) const VACIA: Guardada =
-    Guardada { c: ' ', marca: '\0', pluma: Pluma { frente: Color::Propio, fondo: Color::Propio, atributos: 0 } };
+pub(super) const VACIA: Guardada = Guardada {
+    c: ' ',
+    marca: '\0',
+    pluma: Pluma { frente: Color::Propio, fondo: Color::Propio, atributos: 0, trazo: 0, color_subrayado: Color::Propio, enlace: 0 },
+};
 
 impl Guardada {
     pub(super) fn tiene(&self, a: u16) -> bool {
         self.pluma.atributos & a != 0
     }
 
-    pub(super) fn a_la_vista(&self, propio_frente: u32, propio_fondo: u32, inversa: bool) -> Celda {
+    pub(super) fn a_la_vista(&self, t: &Tintas, propio_frente: u32, propio_fondo: u32, inversa: bool) -> Celda {
         let negrita = self.tiene(atributo::NEGRITA);
         let color = match self.pluma.frente {
-            Color::Indice(i @ 0..8) if negrita => Color::Indice(i + 8),
+            Color::Indice(i @ 0..8) if negrita && t.negrita_brillante => Color::Indice(i + 8),
             c => c,
         };
-        let (mut frente, mut fondo) = (color.argb(propio_frente), self.pluma.fondo.argb(propio_fondo));
+        let (mut frente, mut fondo) = (color.en(&t.paleta, propio_frente), self.pluma.fondo.en(&t.paleta, propio_fondo));
         if self.tiene(atributo::INVERTIDA) != inversa {
             core::mem::swap(&mut frente, &mut fondo);
         }
         if self.tiene(atributo::TENUE) {
-            frente = 0xff00_0000 | ((frente & 0x00fe_fefe) >> 1).wrapping_add((fondo & 0x00fe_fefe) >> 1);
+            frente = if t.tenue == 50 {
+                0xff00_0000 | ((frente & 0x00fe_fefe) >> 1).wrapping_add((fondo & 0x00fe_fefe) >> 1)
+            } else {
+                mezcla_por_ciento(fondo, frente, t.tenue)
+            };
+        }
+        if t.contraste > 100 {
+            frente = contrastar(frente, fondo, t.contraste);
         }
         if self.tiene(atributo::OCULTA) {
             frente = fondo;
@@ -130,7 +170,12 @@ impl Guardada {
         ];
         let adornos = pares.iter().filter(|p| self.tiene(p.0)).fold(0, |a, p| a | p.1);
         let c = if self.tiene(atributo::CONTINUACION) { '\0' } else { self.c };
-        Celda { c, frente, fondo, marca: self.marca, adornos }
+        let subrayado = if self.tiene(atributo::SUBRAYADO) { self.pluma.trazo.max(trazo::RECTO) } else { trazo::NINGUNO };
+        let color_subrayado = match self.pluma.color_subrayado {
+            Color::Propio => 0,
+            c => c.en(&t.paleta, propio_frente),
+        };
+        Celda { c, frente, fondo, marca: self.marca, adornos, subrayado, color_subrayado, enlace: self.pluma.enlace }
     }
 
     /// Su texto, para copiarlo.
@@ -149,6 +194,8 @@ pub(super) struct Renglon {
     pub celdas: Vec<Guardada>,
     /// Sigue al de arriba porque el texto no cupo en él.
     pub seguido: bool,
+    /// Lo que la shell marcó en él con `OSC 133` (`marca::*`).
+    pub marca: u8,
 }
 
 impl Renglon {
@@ -173,7 +220,7 @@ impl Renglon {
 }
 
 pub(super) fn renglon(columnas: u32, hueco: Guardada) -> Renglon {
-    Renglon { celdas: alloc::vec![hueco; columnas as usize], seguido: false }
+    Renglon { celdas: alloc::vec![hueco; columnas as usize], seguido: false, marca: 0 }
 }
 
 /// Dibuja el carácter de una celda y sus adornos con la esquina en (`x`, `y`);
@@ -206,7 +253,8 @@ pub fn pintar_celda(l: &mut Lienzo<'_>, x: i32, y: i32, celda: &Celda, escala: i
     }
     let ancho = if celda.adornos & adorno::ANCHA != 0 { 2 * w } else { w };
     if celda.adornos & adorno::SUBRAYADO != 0 {
-        l.llenar(Rect::nuevo(x, y + h - 2 * escala, ancho, escala), celda.frente);
+        let color = if celda.color_subrayado == 0 { celda.frente } else { celda.color_subrayado };
+        super::pintado::linea(l, x, y + h - 2 * escala, ancho, escala, celda.subrayado, color, false, false);
     }
     if celda.adornos & adorno::TACHADO != 0 {
         l.llenar(Rect::nuevo(x, y + 8 * escala, ancho, escala), celda.frente);

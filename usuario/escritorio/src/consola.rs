@@ -5,8 +5,10 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 
 use biblioteca as nv;
-use dibujo::rejilla::{FormaCursor, Rejilla, pintar_celda};
+use dibujo::rejilla::{Apariencia, Capacidades, FormaCursor, Rejilla, pintar_celda};
 use dibujo::{Lienzo, Rect};
+use entorno::ajustes::Ajustes;
+use entorno::configuracion::color;
 use entorno::terminal::{Entrada, Tecla};
 use nv::{Canal, Error};
 
@@ -31,13 +33,62 @@ pub struct Consola {
     escala: i32,
     /// Lo que no cupo en el canal, en el orden en que se produjo.
     pendientes: VecDeque<Entrada>,
+    /// Falta aplicarle lo de `[terminal]`.
+    pub por_vestir: bool,
+    vestido: Vestido,
+}
+
+/// Lo de `[terminal]` que la consola usa además de la rejilla.
+#[derive(Default)]
+struct Vestido {
+    frente: Option<u32>,
+    fondo: Option<u32>,
+    cursor: Option<u32>,
+    cursor_texto: Option<u32>,
+    grosor_barra: i32,
+    grosor_subrayado: i32,
+    rueda: i32,
+    opacidad: u32,
 }
 
 impl Consola {
     pub fn nueva(canal: Canal, nombre: String, aparte: bool) -> Consola {
-        let mut c = Consola { canal, nombre, rejilla: Rejilla::nueva(80, 25), ventana: None, aparte, por_mostrar: false, escrita: false, cerrada: false, escala: 1, pendientes: VecDeque::new() };
+        let mut rejilla = Rejilla::nueva(80, 25);
+        rejilla.habilitar(Capacidades { teclado: true, colores: true, titulo: true, ..Capacidades::default() });
+        let vestido = Vestido { grosor_barra: 2, grosor_subrayado: 2, rueda: 1, opacidad: 100, ..Vestido::default() };
+        let mut c = Consola { canal, nombre, rejilla, ventana: None, aparte, por_mostrar: false, escrita: false, cerrada: false, escala: 1, pendientes: VecDeque::new(), por_vestir: true, vestido };
         c.mandar(Entrada::Tamano(80, 25));
         c
+    }
+
+    /// Aplica `[terminal]` si hace falta; `true` si lo hizo y hay que repintar.
+    pub fn vestir(&mut self, a: &Ajustes) -> bool {
+        if !core::mem::take(&mut self.por_vestir) {
+            return false;
+        }
+        let ap = Apariencia::de(a, "");
+        ap.aplicar(&mut self.rejilla);
+        let o = a.objeto("terminal", "", "");
+        self.rejilla.habilitar(Capacidades {
+            teclado: o.si("teclado_kitty", true),
+            colores: o.si("colores_programas", true),
+            titulo: o.si("titulo_programa", true),
+            ..Capacidades::default()
+        });
+        let tinta = |k: &str| o.texto(k).and_then(color);
+        let n = |k: &str, f: i64| o.entero(k, f).clamp(1, 100) as i32;
+        self.vestido = Vestido {
+            frente: ap.frente,
+            fondo: ap.fondo,
+            // El de fábrica es el acento heredado: la consola sigue invirtiendo.
+            cursor: tinta("cursor_color").filter(|c| Some(*c) != a.texto("colores.acento").and_then(color)),
+            cursor_texto: tinta("cursor_texto"),
+            grosor_barra: n("cursor_grosor_barra", 2),
+            grosor_subrayado: n("cursor_grosor_subrayado", 2),
+            rueda: n("rueda_renglones", 1),
+            opacidad: o.entero("fondo_opacidad", 100).clamp(0, 100) as u32,
+        };
+        true
     }
 
     fn mandar(&mut self, e: Entrada) {
@@ -86,6 +137,7 @@ impl Consola {
 
     pub fn rueda(&mut self, x: i32, y: i32, pasos: i32) {
         let (c, f) = self.celda_en(x, y);
+        let pasos = if self.rejilla.rueda_es_del_programa() { pasos } else { pasos.saturating_mul(self.vestido.rueda) };
         let v = self.rejilla.rueda(pasos, c, f);
         self.mandar_todas(v);
     }
@@ -125,11 +177,12 @@ impl Consola {
     }
 
     pub fn tecla(&mut self, t: Tecla) {
+        let Some(e) = self.rejilla.tecla(t) else { return };
         if t.presionada && !t.es_modificador() {
             let atras = self.rejilla.atras() as i32;
             self.rejilla.desplazar(-atras);
-            self.mandar(Entrada::Tecla(t));
         }
+        self.mandar(e);
     }
 
     /// Ajusta la rejilla a un contenido de `ancho`×`alto` píxeles.
@@ -154,11 +207,17 @@ impl Consola {
             }
             contenido.pixeles.resize(n, fondo);
         }
-        (contenido.ancho, contenido.alto, contenido.translucido) = (ancho, alto, false);
+        let v = &self.vestido;
+        let (texto, fondo) = (v.frente.unwrap_or(texto), v.fondo.unwrap_or(fondo));
+        (contenido.ancho, contenido.alto, contenido.translucido) = (ancho, alto, v.opacidad < 100);
         self.escala = escala;
         self.rejilla.colores(texto, fondo);
+        // Lo que un programa haya puesto manda sobre lo configurado.
+        let (texto, fondo) = self.rejilla.frente_y_fondo();
+        let puesto = self.rejilla.colores_puestos().0.or(v.cursor);
+        let fondo_visto = (fondo & 0x00ff_ffff) | ((fondo >> 24) * v.opacidad / 100) << 24;
         let Some(mut l) = Lienzo::nuevo(&mut contenido.pixeles, ancho as u32, alto as u32, ancho as usize) else { return };
-        l.poner(l.todo(), fondo);
+        l.poner(l.todo(), fondo_visto);
         let (columnas, filas) = self.rejilla.tamano();
         let cursor = self.rejilla.cursor();
         let forma = self.rejilla.forma_cursor();
@@ -170,7 +229,13 @@ impl Consola {
                     let mut celda = self.rejilla.celda(c, f);
                     let (x, y) = (c as i32 * w, f as i32 * h);
                     if cursor == Some((c, f)) && forma == FormaCursor::Bloque {
-                        core::mem::swap(&mut celda.frente, &mut celda.fondo);
+                        match puesto {
+                            Some(k) => (celda.frente, celda.fondo) = (v.cursor_texto.unwrap_or(celda.fondo), k),
+                            None => {
+                                core::mem::swap(&mut celda.frente, &mut celda.fondo);
+                                celda.frente = v.cursor_texto.unwrap_or(celda.frente);
+                            }
+                        }
                     }
                     if pasada == 1 {
                         pintar_celda(&mut l, x, y, &celda, escala);
@@ -184,8 +249,11 @@ impl Consola {
             let (x, y) = (c as i32 * w, f as i32 * h);
             match forma {
                 FormaCursor::Bloque => {}
-                FormaCursor::Subrayado => l.poner(Rect::nuevo(x, y + h - 2 * escala, w, 2 * escala), texto),
-                FormaCursor::Barra => l.poner(Rect::nuevo(x, y, 2 * escala, h), texto),
+                FormaCursor::Subrayado => {
+                    let g = v.grosor_subrayado * escala;
+                    l.poner(Rect::nuevo(x, y + h - g, w, g), puesto.unwrap_or(texto));
+                }
+                FormaCursor::Barra => l.poner(Rect::nuevo(x, y, v.grosor_barra * escala, h), puesto.unwrap_or(texto)),
             }
         }
     }

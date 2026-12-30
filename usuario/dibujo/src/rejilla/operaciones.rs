@@ -1,6 +1,6 @@
 //! Escribir, mover el cursor, borrar y desplazar.
 
-use super::anchos::ancho;
+use super::ordenes::Suceso;
 use super::celdas::{Guardada, Pluma, VACIA, atributo, renglon};
 use super::{Rejilla, modo};
 
@@ -59,6 +59,8 @@ impl Rejilla {
                 if self.atras > 0 {
                     self.atras = (self.atras + 1).min(self.pasados.len());
                 }
+            } else if !self.graficos.colocadas.is_empty() {
+                self.correr_fotos(desde, hasta, 1);
             }
             let nuevo = renglon(self.columnas, self.hueco());
             self.pantalla.insert(hasta as usize, nuevo);
@@ -67,6 +69,9 @@ impl Rejilla {
 
     fn correr_abajo(&mut self, desde: u32, hasta: u32, n: u32) {
         for _ in 0..n.min(hasta - desde + 1) {
+            if !self.graficos.colocadas.is_empty() {
+                self.correr_fotos(desde, hasta, -1);
+            }
             self.pantalla.remove(hasta as usize);
             let nuevo = renglon(self.columnas, self.hueco());
             self.pantalla.insert(desde as usize, nuevo);
@@ -78,7 +83,7 @@ impl Rejilla {
     }
 
     /// Baja una fila, desplazando la región si está en su última.
-    fn avanzar(&mut self) {
+    pub(super) fn avanzar(&mut self) {
         if self.fila == self.abajo {
             self.correr_arriba(self.arriba, self.abajo, 1, self.pasan());
         } else if self.fila + 1 < self.filas {
@@ -146,6 +151,7 @@ impl Rejilla {
                 }
             }
             '\x08' => self.atras_una(),
+            '\x07' => self.avisar_de(Suceso::Campana),
             '\x0e' => self.juego = 1,
             '\x0f' => self.juego = 0,
             _ => {}
@@ -180,7 +186,7 @@ impl Rejilla {
     }
 
     pub(super) fn imprimir_tal_cual(&mut self, c: char) {
-        let n = ancho(c).min(self.columnas);
+        let n = self.ancho_de(c).min(self.columnas);
         if n == 0 {
             return self.combinar(c);
         }
@@ -346,6 +352,18 @@ impl Rejilla {
     }
 
     pub(super) fn borrar_pantalla(&mut self, que: u32) {
+        let desde = match que {
+            0 => Some(if self.columna == 0 { self.fila } else { self.fila + 1 }),
+            2 => Some(0),
+            _ => None,
+        };
+        if let Some(f) = desde {
+            self.pantalla.iter_mut().skip(f as usize).for_each(|r| r.marca = 0);
+        }
+        if que == 2 && !self.graficos.colocadas.is_empty() {
+            let (arriba, alterna) = (self.pasaron, self.hay(modo::ALTERNA));
+            self.quitar_fotos(|c| c.alterna == alterna && c.linea + u64::from(c.filas) > arriba);
+        }
         match que {
             0 => {
                 self.rellenar(self.fila, self.desde_columna(), self.columnas);
@@ -367,10 +385,7 @@ impl Rejilla {
                     self.eco_ir();
                 }
             }
-            3 => {
-                self.pasados.clear();
-                self.atras = 0;
-            }
+            3 => self.olvidar_historial(),
             _ => {}
         }
     }

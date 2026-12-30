@@ -1,403 +1,561 @@
-//! La terminal: muestra la rejilla y lleva al intérprete, o a una orden de
-//! Linux, lo que se teclea.
+//! La terminal: pestañas y divisiones, cada una con su programa (el intérprete,
+//! otro de Nuvarok o una orden de Linux), todo según `[terminal]`.
 
-use alloc::collections::VecDeque;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
 use dibujo::Rect;
-use dibujo::rejilla::{Celda, FormaCursor, Rejilla};
-use entorno::linux::{EnMarcha, Final};
-use entorno::sesion::{self, Sesion};
+use dibujo::rejilla::Suceso as DeRejilla;
+use entorno::ajustes::Ajustes;
+use entorno::sesion::Sesion;
 use entorno::terminal::{Entrada, Tecla, tecla};
-use entorno::ventanas::{Escritorio, Suceso};
+use entorno::ventanas::{Escritorio, Suceso, cursor};
 use nv::interfaz::{PLAZO_INFINITO, modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, Proceso, Puerto};
+use nv::{Error, Puerto};
 
-use crate::base::{App, Pieza};
-use crate::controles::{IZQUIERDO, Raton, ancho_barra};
+use crate::base::App;
 
-const INTERPRETE: &str = "interprete.elf";
+#[path = "terminal/acciones.rs"]
+mod acciones;
+#[path = "terminal/acomodos.rs"]
+mod acomodos;
+#[path = "terminal/config.rs"]
+mod config;
+#[path = "terminal/disposicion.rs"]
+mod disposicion;
+#[path = "terminal/extras.rs"]
+mod extras;
+#[path = "terminal/lamina.rs"]
+mod lamina;
+#[path = "terminal/modal.rs"]
+mod modal;
+#[path = "terminal/panel.rs"]
+mod panel;
+#[path = "terminal/pintar.rs"]
+mod pintar;
+#[path = "terminal/raton.rs"]
+mod raton;
+#[path = "terminal/teclas.rs"]
+mod teclas;
+#[path = "terminal/trazo.rs"]
+mod trazo;
+
+use config::{Opciones, texto};
+use disposicion::Pestana;
+use lamina::Lamina;
+use modal::Modal;
+use panel::{Corre, Panel};
+use teclas::{Atajo, Atajos};
+use trazo::Tipografia;
+
 /// Entre un dibujo y el siguiente.
 const CUADRO: Duracion = Duracion::desde_ms(16);
-/// Columna y número de renglón (`Rejilla::linea`): lo elegido sigue en su texto
-/// aunque la pantalla suba.
-type Punto = (u32, u64);
+const PANELES: usize = 64;
+const PUERTO_VENTANA: u64 = 1;
+const PUERTO_CAMBIOS: u64 = 2;
 
-struct Vista {
-    rejilla: Rejilla,
-    columnas: u32,
-    filas: u32,
-    /// Los colores de una celda sin color propio, para poner los del tema.
-    base: (u32, u32),
-    seleccion: Option<(Punto, Punto)>,
-    seleccionando: bool,
-    /// Mayús está apretada: con ella el ratón elige texto aunque lo pida el programa.
-    mayus: bool,
-    pendientes: VecDeque<Vec<u8>>,
+/// Milisegundos del reloj que no retrocede.
+fn ahora() -> u64 {
+    (Instante::ahora().como_ns() / 1_000_000).max(0) as u64
 }
 
-fn margen(e: i32) -> i32 {
-    4 * e
+struct Terminal<'s> {
+    s: &'s Sesion,
+    app: App,
+    /// Todas las claves que rigen, para las secciones abiertas.
+    pares: Vec<(String, String)>,
+    atajos: Atajos,
+    opciones: Vec<(String, Rc<Opciones>)>,
+    tipografias: Vec<(String, Tipografia)>,
+    paneles: Vec<Panel>,
+    pestanas: Vec<Pestana>,
+    actual: usize,
+    /// Los identificadores de las pestañas ya usadas, la última al final.
+    usadas: Vec<u32>,
+    siguiente: u32,
+    /// Puntos que se suman a la letra.
+    aumento: i32,
+    opacidad: Option<u32>,
+    lamina: Option<Lamina>,
+    /// Dónde va la barra de pestañas.
+    barra_en: Rect,
+    /// Lo que hay que rehacer.
+    medir: bool,
+    repintar: bool,
+    sucia: bool,
+    modal: Option<Modal>,
+    /// Ctrl, alt y mayús apretadas.
+    mods: [bool; 3],
+    raton: raton::Estado,
+    /// Portapapeles propios con nombre.
+    bufs: Vec<(String, String)>,
+    ultima_tecla: u64,
+    /// (división, hasta cuándo).
+    destello: Option<(u32, u64)>,
+    sonando: Option<extras::Sonando>,
+    /// Los canales de las órdenes que corren sin mostrarse.
+    sueltos: Vec<nv::Canal>,
+    /// La opacidad con que se dibujó el cursor.
+    latido: u32,
+    fondo: pintar::Fondo,
+    puerto: Puerto,
+    completa: bool,
+    salir: bool,
 }
 
-fn medidas(app: &App) -> (u32, u32) {
-    let e = app.tema.escala.clamp(1, 4) as i32;
-    let ancho = app.v.ancho as i32 - 2 * margen(e) - ancho_barra(e) / 2;
-    let alto = app.v.alto as i32 - 2 * margen(e);
-    ((ancho / (8 * e)).max(1) as u32, (alto / (16 * e)).max(1) as u32)
-}
-
-impl Vista {
-    fn mandar(&mut self, e: Entrada) {
-        self.pendientes.push_back(e.bytes());
+impl<'s> Terminal<'s> {
+    fn opciones_de(&mut self, perfil: &str) -> Rc<Opciones> {
+        if let Some((_, o)) = self.opciones.iter().find(|x| x.0 == perfil) {
+            return o.clone();
+        }
+        let o = Rc::new(Opciones::de(&self.app.ajustes, perfil));
+        self.opciones.push((String::from(perfil), o.clone()));
+        o
     }
 
-    fn mandar_todas(&mut self, v: impl IntoIterator<Item = Entrada>) {
-        for e in v {
-            self.mandar(e);
+    /// La letra del perfil, hecha una sola vez.
+    fn tipografia(&mut self, perfil: &str) -> usize {
+        if let Some(i) = self.tipografias.iter().position(|x| x.0 == perfil) {
+            return i;
+        }
+        let o = self.opciones_de(perfil);
+        let t = Tipografia::nueva(&o.letras, self.app.estilos.escala, self.aumento, &mut self.app.recursos);
+        self.tipografias.push((String::from(perfil), t));
+        self.tipografias.len() - 1
+    }
+
+    fn indice(&self, id: u32) -> Option<usize> {
+        self.paneles.iter().position(|p| p.id == id)
+    }
+
+    fn activo(&self) -> u32 {
+        self.pestanas.get(self.actual).map_or(0, |p| p.activo)
+    }
+
+    fn panel(&mut self) -> Option<&mut Panel> {
+        let id = self.activo();
+        self.paneles.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Las opciones de la división activa.
+    fn op(&mut self) -> Rc<Opciones> {
+        match self.panel() {
+            Some(p) => p.op.clone(),
+            None => self.opciones_de(""),
         }
     }
 
-    fn pegar(&mut self, texto: &str) {
-        let v = self.rejilla.pegado(texto);
-        self.mandar_todas(v);
+    fn toda_de_nuevo(&mut self) {
+        (self.repintar, self.sucia) = (true, true);
     }
 
-    fn elegido(&self) -> Option<(Punto, Punto)> {
-        let (a, b) = self.seleccion?;
-        if a == b {
+    /// Abre una división con `orden` (vacía = la del perfil) sin colocarla.
+    fn crear_panel(&mut self, perfil: &str, orden: Vec<String>, directorio: &str) -> Option<u32> {
+        if self.paneles.len() >= PANELES {
             return None;
         }
-        Some(if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) })
+        let op = self.opciones_de(perfil);
+        let id = self.siguiente;
+        self.siguiente += 1;
+        let mut p = Panel::nuevo(id, perfil, op.clone());
+        // Nace con el tamaño de la activa; al colocarla se ajusta.
+        let tamano = self.panel().map_or((80, 24), |a| (a.columnas, a.filas));
+        p.medir(tamano.0, tamano.1, (8, 16));
+        let orden = if orden.is_empty() { op.programa.split_whitespace().map(String::from).collect() } else { orden };
+        match panel::lanzar(self.s, &self.app.esc, &orden, tamano) {
+            Ok((canal, corre)) => {
+                let cuando = senales::LEGIBLE | senales::PAR_CERRADO;
+                if let Err(e) = self.puerto.observar(canal.manija(), 10 + 2 * u64::from(id), cuando, modo_espera::NIVEL) {
+                    p.decir(&format!("no se pudo esperar: {}", e.nombre()));
+                }
+                let (fin, senal) = corre.final_en();
+                if let Err(e) = self.puerto.observar(fin, 11 + 2 * u64::from(id), senal, modo_espera::UNA_VEZ) {
+                    p.decir(&format!("no se pudo esperar: {}", e.nombre()));
+                }
+                (p.canal, p.corre) = (Some(canal), Some(corre));
+                p.mandar(Entrada::Tamano(tamano.0, tamano.1));
+                // El intérprete empieza en la carpeta de siempre: se le pide la otra.
+                if !directorio.is_empty() && orden.is_empty() && !directorio.contains('\'') {
+                    for c in format!("ir '{}'", directorio).chars() {
+                        let t = Tecla { codigo: 0, caracter: Some(c), ctrl: false, alt: false, mayus: false, superior: false, presionada: true };
+                        p.mandar(Entrada::Tecla(t));
+                    }
+                    let entrar = Tecla { codigo: tecla::ENTRAR, caracter: None, ctrl: false, alt: false, mayus: false, superior: false, presionada: true };
+                    p.mandar(Entrada::Tecla(entrar));
+                }
+            }
+            // La división se queda abierta con el fallo entero a la vista.
+            Err(e) => p.rejilla.escribir(&format!("{}\r\n", e.replace('\n', "\r\n"))),
+        }
+        self.paneles.push(p);
+        Some(id)
     }
 
-    fn texto_elegido(&self) -> Option<String> {
-        let (a, b) = self.elegido()?;
-        let mut s = String::new();
-        for n in a.1..=b.1 {
-            let desde = if n == a.1 { a.0 } else { 0 };
-            let hasta = if n == b.1 { b.0 + 1 } else { self.columnas };
-            let linea = self.rejilla.texto_en(n, desde, hasta.min(self.columnas));
-            if n > a.1 {
-                s.push('\n');
-            }
-            s.push_str(linea.trim_end_matches([' ', '\0']));
-        }
-        Some(s)
-    }
-
-    /// Escribe lo del programa. Lo elegido se suelta solo si cambió su texto.
-    fn escribir(&mut self, texto: &str) {
-        let antes = self.texto_elegido();
-        self.rejilla.escribir(texto);
-        if antes.is_some() && self.texto_elegido() != antes {
-            self.seleccion = None;
-        }
-    }
-
-    fn tecla(&mut self, t: Tecla, app: &App) {
-        self.mayus = if matches!(t.codigo, tecla::MAYUS_IZQ | tecla::MAYUS_DER) { t.presionada } else { t.mayus };
-        // Apretar ctrl o mayús para un atajo no es escribirle al programa: su
-        // eco soltaría lo elegido antes de copiarlo (E-445).
-        if !t.presionada || t.es_modificador() {
-            return;
-        }
-        if t.es_ctrl('c') && t.mayus {
-            if let Some(s) = self.texto_elegido()
-                && let Err(f) = app.esc.copiar(&s)
-            {
-                self.rejilla.escribir(&format!("\r\n[no se pudo copiar: {}]\r\n", f));
-            }
-        } else if t.es_ctrl('v') && t.mayus {
-            self.rejilla.desplazar(-1_000_000);
-            match app.esc.pegar() {
-                Ok(s) => self.pegar(&s),
-                Err(f) => self.rejilla.escribir(&format!("\r\n[no se pudo pegar: {}]\r\n", f)),
-            }
-        } else if t.mayus && (t.codigo == tecla::RE_PAG || t.codigo == tecla::AV_PAG) {
-            let n = self.filas.saturating_sub(1).max(1) as i32;
-            self.rejilla.desplazar(if t.codigo == tecla::RE_PAG { n } else { -n });
-        } else {
-            self.rejilla.desplazar(-1_000_000);
-            self.mandar(Entrada::Tecla(t));
-        }
-    }
-
-    fn raton(&mut self, m: Raton, e: i32) {
-        let columna = ((m.x - margen(e)).max(0) / (8 * e)) as u32;
-        let fila = ((m.y - margen(e)).max(0) / (16 * e)) as u32;
-        let (columna, fila) = (columna.min(self.columnas - 1), fila.min(self.filas - 1));
-        let p = (columna, self.rejilla.linea(fila));
-        // Con el programa pidiendo el ratón, es suyo, menos con mayús.
-        if self.rejilla.quiere_raton() && self.rejilla.atras() == 0 && !self.mayus && !self.seleccionando {
-            if m.cambiados != 0 {
-                self.seleccion = None;
-            }
-            let v = self.rejilla.raton_de_bits(m.botones, m.cambiados, columna, fila);
-            self.mandar_todas(v);
-        } else if m.pulsado(IZQUIERDO) {
-            self.seleccion = Some((p, p));
-            self.seleccionando = true;
-        } else if self.seleccionando && m.botones & IZQUIERDO != 0 {
-            if let Some((_, b)) = &mut self.seleccion {
-                *b = p;
-            }
-        } else {
-            self.seleccionando = false;
-        }
-    }
-
-    fn dibujar(&self, app: &mut App) {
-        let mut escena = app.escena();
-        let (e, t) = (escena.e, escena.tema);
-        let elegido = self.elegido();
-        let cursor = self.rejilla.cursor();
-        let forma = self.rejilla.forma_cursor();
-        for f in 0..self.filas {
-            let n = self.rejilla.linea(f);
-            let celdas = (0..self.columnas)
-                .map(|c| {
-                    let celda = self.rejilla.celda(c, f);
-                    // Los colores propios, también intercambiados (texto
-                    // invertido), son los del tema.
-                    let mut frente = match celda.frente {
-                        c if c == self.base.0 => t.texto,
-                        c if c == self.base.1 => t.fondo,
-                        c => c,
+    /// Lo que la rejilla de `id` pide de fuera.
+    fn atender(&mut self, id: u32) {
+        let Some(i) = self.indice(id) else { return };
+        for s in self.paneles[i].rejilla.sucesos() {
+            // Una acción de las anteriores pudo cerrar divisiones.
+            let Some(i) = self.indice(id) else { return };
+            let op = self.paneles[i].op.clone();
+            match s {
+                DeRejilla::Campana => self.campana(id),
+                DeRejilla::Copiar(t) => {
+                    if let Err(f) = self.app.esc.copiar(&t) {
+                        self.paneles[i].decir(&format!("no se pudo copiar: {}", f));
+                    }
+                }
+                DeRejilla::PedirPortapapeles(c) => {
+                    let t = self.app.esc.pegar().unwrap_or_default();
+                    let p = &mut self.paneles[i];
+                    p.rejilla.contestar_portapapeles(c, &t);
+                    let v = p.rejilla.respuestas();
+                    p.mandar_todas(v);
+                }
+                DeRejilla::Aviso { titulo, cuerpo } => {
+                    let f = &op.avisos_filtro;
+                    if f.is_empty() || !(titulo.contains(f.as_str()) || cuerpo.contains(f.as_str())) {
+                        let titulo = if titulo.is_empty() { String::from(self.paneles[i].titulo()) } else { titulo };
+                        self.avisar(&titulo, &cuerpo);
+                    }
+                }
+                DeRejilla::Progreso(estado, valor) => {
+                    self.paneles[i].progreso = (estado, valor);
+                    self.sucia = true;
+                }
+                DeRejilla::EmpezoOrden => self.paneles[i].orden_desde = Some(Instante::ahora()),
+                DeRejilla::TerminoOrden(codigo) => self.termino_orden(id, codigo),
+                DeRejilla::Accion { clave, accion } => {
+                    let o = self.app.ajustes.objeto("terminal", &self.paneles[i].perfil, "");
+                    let permitido = match o.texto("control") {
+                        Some("si") => true,
+                        Some("clave") => {
+                            let suya = texto(&o, "control_clave", "");
+                            !suya.is_empty() && suya == clave
+                        }
+                        _ => false,
                     };
-                    let mut fondo = match celda.fondo {
-                        c if c == self.base.1 => 0,
-                        c if c == self.base.0 => t.texto,
-                        c => c,
-                    };
-                    if elegido.is_some_and(|(a, b)| (n, c) >= (a.1, a.0) && (n, c) <= (b.1, b.0)) {
-                        fondo = t.realce;
+                    if permitido {
+                        self.ejecutar_en(id, &accion);
                     }
-                    if app.foco && forma == FormaCursor::Bloque && cursor == Some((c, f)) {
-                        (frente, fondo) = (t.fondo, t.acento);
-                    }
-                    Celda { frente, fondo, ..celda }
-                })
-                .collect();
-            let r = Rect::nuevo(margen(e), margen(e) + f as i32 * 16 * e, self.columnas as i32 * 8 * e, 16 * e);
-            escena.poner(r, Pieza::Terminal(celdas));
-        }
-        if let Some((c, f)) = cursor {
-            let (x, y) = (margen(e) + c as i32 * 8 * e, margen(e) + f as i32 * 16 * e);
-            if !app.foco {
-                escena.poner(Rect::nuevo(x, y, 8 * e, 16 * e), Pieza::Marco { radio: 0, grueso: e, color: t.acento });
-            } else if forma == FormaCursor::Subrayado {
-                escena.fondo(Rect::nuevo(x, y + 14 * e, 8 * e, 2 * e), t.acento);
-            } else if forma == FormaCursor::Barra {
-                escena.fondo(Rect::nuevo(x, y, 2 * e, 16 * e), t.acento);
-            }
-        }
-        app.mostrar(escena);
-    }
-
-    fn escribir_pendientes(&mut self, canal: &Canal) {
-        while let Some(m) = self.pendientes.front() {
-            match canal.escribir(m) {
-                Ok(()) => drop(self.pendientes.pop_front()),
-                // Sin nadie al otro lado no hay a quién mandarlo.
-                Err(Error::ParCerrado) => self.pendientes.clear(),
-                Err(_) => break,
+                }
             }
         }
     }
-}
 
-/// Lo que corre en la terminal.
-enum Corre {
-    Interprete(Proceso),
-    Linux(EnMarcha),
-}
-
-impl Corre {
-    fn final_en(&self) -> (&nv::Manija, u32) {
-        match self {
-            Corre::Interprete(p) => (p.manija(), senales::TERMINADO),
-            Corre::Linux(e) => (e.0.manija(), senales::LEGIBLE | senales::PAR_CERRADO),
+    fn avisar(&mut self, titulo: &str, cuerpo: &str) {
+        if let Err(f) = self.app.esc.avisar(titulo, cuerpo) {
+            nv::eprintln!("terminal: el aviso no salió: {}", f);
         }
     }
-}
 
-/// `linux`: la distribución y la orden; vacío = el intérprete.
-fn lanzar(s: &Sesion, app: &App, linux: &[String], tamano: (u32, u32)) -> Result<(Canal, Corre), String> {
-    let (nuestro, suyo) = Canal::crear().map_err(|e| format!("no se pudo crear el canal de la terminal: {}", e.nombre()))?;
-    if !linux.is_empty() {
-        let en_marcha = crate::linux::empezar(s, &app.esc, linux, &suyo, tamano)?;
-        return Ok((nuestro, Corre::Linux(en_marcha)));
-    }
-    let escritorio = app.esc.0.conectar_canal().map_err(|f| format!("no hay otra conexión con el escritorio: {}", f))?;
-    let proceso = s
-        .sistema
-        .lanzar(INTERPRETE, &[], &[(sesion::TERMINAL, &suyo), (sesion::ESCRITORIO, &escritorio)])
-        .map_err(|f| format!("no se pudo lanzar {}: {}", INTERPRETE, f))?;
-    Ok((nuestro, Corre::Interprete(proceso)))
-}
-
-pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
-    let mut app = App::nueva(esc, "Terminal", 720, 440)?;
-    let (columnas, filas) = medidas(&app);
-    let rejilla = Rejilla::nueva(columnas, filas);
-    let limpia = rejilla.celda(0, 0);
-    let mut vista = Vista {
-        rejilla,
-        columnas,
-        filas,
-        base: (limpia.frente, limpia.fondo),
-        seleccion: None,
-        seleccionando: false,
-        mayus: false,
-        pendientes: VecDeque::new(),
-    };
-    vista.mandar(Entrada::Tamano(columnas, filas));
-    let de_linux = s.argumentos.get(1..).unwrap_or_default();
-    let (mut canal, mut corre) = match lanzar(s, &app, de_linux, (columnas, filas)) {
-        Ok((c, p)) => (Some(c), Some(p)),
-        // La ventana se queda abierta con el fallo entero a la vista.
-        Err(texto) => {
-            vista.rejilla.escribir(&format!("{}\r\n", texto.replace('\n', "\r\n")));
-            (None, None)
-        }
-    };
-    let puerto = Puerto::crear().map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
-    let observar = |r: Result<(), Error>| r.map_err(|e| format!("no se pudo esperar: {}", e.nombre()));
-    observar(puerto.observar(app.v.sucesos.manija(), 1, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL))?;
-    if let (Some(c), Some(p)) = (&canal, &corre) {
-        observar(puerto.observar(c.manija(), 2, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL))?;
-        let (fin, cuando) = p.final_en();
-        observar(puerto.observar(fin, 3, cuando, modo_espera::UNA_VEZ))?;
-    }
-    let mut ultimo = Instante::desde_ns(0);
-    let mut sucia = true;
-    loop {
-        let plazo = if sucia {
-            ultimo.mas(CUADRO).plazo()
-        } else if !vista.pendientes.is_empty() {
-            Instante::ahora().mas(CUADRO).plazo()
-        } else {
-            PLAZO_INFINITO
-        };
-        match puerto.esperar_uno(plazo) {
-            Ok(_) | Err(Error::PlazoVencido) => {}
-            Err(e) => return Err(format!("al esperar: {}", e.nombre())),
-        }
-        let sucesos = match app.pendientes() {
-            Ok(l) => l,
-            Err(e) => return Err(format!("se perdió la ventana: {}", e.nombre())),
-        };
-        for suceso in &sucesos {
-            // Mover el ratón por encima solo cambia lo que se ve si elige texto.
-            let antes = vista.seleccion;
-            let de_paso = matches!(suceso, Suceso::Raton { .. } | Suceso::Fuera);
-            sucia |= !de_paso;
-            match *suceso {
-                Suceso::Tecla(t) => vista.tecla(t, &app),
-                Suceso::Raton { .. } => {
-                    if let Some(m) = Raton::de(suceso) {
-                        vista.raton(m, app.tema.escala.clamp(1, 4) as i32);
-                    }
-                    sucia |= vista.seleccion != antes;
-                }
-                Suceso::Rueda { x, y, pasos } => {
-                    let e = app.tema.escala.clamp(1, 4) as i32;
-                    let columna = (((x - margen(e)).max(0) / (8 * e)) as u32).min(vista.columnas - 1);
-                    let fila = (((y - margen(e)).max(0) / (16 * e)) as u32).min(vista.filas - 1);
-                    let v = vista.rejilla.rueda(pasos, columna, fila);
-                    vista.mandar_todas(v);
-                }
-                Suceso::Foco(tiene) => {
-                    // Lo que se suelte sin el foco no llega.
-                    vista.mayus &= tiene;
-                    let v = vista.rejilla.foco(tiene);
-                    vista.mandar_todas(v);
-                }
-                Suceso::Cerrar => {
-                    app.cerrar();
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        let medida = medidas(&app);
-        if medida != (vista.columnas, vista.filas) {
-            (vista.columnas, vista.filas) = medida;
-            vista.rejilla.cambiar_tamano(medida.0, medida.1);
-            vista.seleccion = None;
-            vista.mandar(Entrada::Tamano(medida.0, medida.1));
-            sucia = true;
-        }
-        let terminado = corre.as_ref().is_some_and(|p| {
-            let (fin, cuando) = p.final_en();
-            fin.esperar(cuando, Instante::ahora().plazo()).is_ok()
-        });
-        let mut leido = true;
-        let mut cerrado = false;
-        if let Some(c) = &canal {
-            // Se junta lo que haya, con un tope para no dejar de dibujar.
-            let hasta = Instante::ahora().mas(CUADRO);
+    /// Lee lo que hayan escrito los programas y cierra lo que terminó.
+    fn leer(&mut self) {
+        // Se junta lo que haya, con un tope para no dejar de dibujar.
+        let hasta = Instante::ahora().mas(CUADRO);
+        let ids: Vec<u32> = self.paneles.iter().filter(|p| p.corre.is_some() || p.canal.is_some()).map(|p| p.id).collect();
+        for id in ids {
+            let Some(i) = self.indice(id) else { continue };
+            let a_la_vista = self.pestanas.get(self.actual).is_some_and(|t| t.ids.contains(&id));
+            let activo = self.activo() == id;
+            let p = &mut self.paneles[i];
+            let terminado = p.corre.as_ref().is_some_and(|c| {
+                let (fin, cuando) = c.final_en();
+                fin.esperar(cuando, Instante::ahora().plazo()).is_ok()
+            });
             let mut junto = String::new();
-            while junto.len() < 256 * 1024 && !hasta.vencido() {
-                match c.leer() {
-                    Ok(m) => junto.push_str(&String::from_utf8_lossy(&m.datos)),
-                    Err(Error::DebeEsperar) => break,
-                    Err(_) => {
-                        cerrado = true;
-                        break;
+            let mut cerrado = false;
+            if let Some(c) = &p.canal {
+                while junto.len() < 256 * 1024 && !hasta.vencido() {
+                    match c.leer() {
+                        Ok(m) => junto.push_str(&String::from_utf8_lossy(&m.datos)),
+                        Err(Error::DebeEsperar) => break,
+                        Err(_) => {
+                            cerrado = true;
+                            break;
+                        }
                     }
                 }
             }
             if !junto.is_empty() {
-                vista.escribir(&junto);
-                let v = vista.rejilla.respuestas();
-                vista.mandar_todas(v);
-                if let Some(titulo) = vista.rejilla.titulo_nuevo() {
-                    app.titular(String::from(titulo));
+                p.escribir(&junto);
+                if let Some(t) = p.rejilla.titulo_nuevo() {
+                    p.titulo = String::from(if t.is_empty() { "Terminal" } else { t });
                 }
-                sucia = true;
+                p.actividad |= !activo;
+                self.sucia |= a_la_vista || p.actividad;
+                self.atender(id);
             }
-            leido = junto.is_empty();
-            if matches!(corre, Some(Corre::Interprete(_))) && (cerrado || (terminado && junto.is_empty())) {
-                app.cerrar();
-                return Ok(());
+            let Some(i) = self.indice(id) else { continue };
+            let p = &mut self.paneles[i];
+            if cerrado {
+                let _ = self.puerto.cancelar_espera(10 + 2 * u64::from(id));
+                p.canal = None;
             }
-            if terminado {
+            let interprete = matches!(p.corre, Some(Corre::Programa(_)));
+            let acabo = (interprete && (cerrado || (terminado && junto.is_empty()))) || (!interprete && terminado && junto.is_empty());
+            if terminado && !acabo {
                 // Queda texto por leer: se vuelve enseguida.
-                let _ = puerto.encolar_usuario(4, [0; 4]);
+                let _ = self.puerto.encolar_usuario(3, [0; 4]);
             }
-            vista.escribir_pendientes(c);
-        } else {
-            vista.pendientes.clear();
-        }
-        if cerrado {
-            let _ = puerto.cancelar_espera(2);
-            canal = None;
-        }
-        // Una orden de Linux que salió bien cierra la ventana; si no, se queda
-        // con lo que dijo a la vista.
-        if terminado && leido && let Some(Corre::Linux(e)) = &corre {
-            let como = e.esperar_hasta(Instante::ahora().plazo());
-            if como == Ok(Final::Codigo(0)) {
-                app.cerrar();
-                return Ok(());
+            if !acabo {
+                continue;
             }
-            vista.rejilla.escribir(&match como {
-                Ok(f) => format!("\r\n[terminó con código {}]\r\n", f.como_codigo()),
-                Err(e) => format!("\r\n[linux se fue: {}]\r\n", e.nombre()),
-            });
-            let _ = puerto.cancelar_espera(2);
-            (canal, corre, sucia) = (None, None, true);
-        }
-        if sucia && ultimo.mas(CUADRO).vencido() {
-            vista.dibujar(&mut app);
-            ultimo = Instante::ahora();
-            sucia = false;
+            let como = if interprete { None } else { p.final_de() };
+            let _ = self.puerto.cancelar_espera(10 + 2 * u64::from(id));
+            let _ = self.puerto.cancelar_espera(11 + 2 * u64::from(id));
+            (p.canal, p.corre) = (None, None);
+            // Una orden de Linux que salió mal deja lo que dijo a la vista.
+            let mal = match como {
+                Some(Ok(0)) | None => false,
+                Some(Ok(c)) => {
+                    p.decir(&format!("terminó con código {}", c));
+                    true
+                }
+                Some(Err(e)) => {
+                    p.decir(&format!("linux se fue: {}", e.nombre()));
+                    true
+                }
+            };
+            self.sucia = true;
+            if !mal && p.op.cerrar_al_terminar {
+                self.cerrar_panel(id);
+            }
         }
     }
+
+    fn vaciar(&mut self) -> bool {
+        self.paneles.iter_mut().fold(false, |queda, p| p.vaciar() | queda)
+    }
+
+    fn recargar(&mut self) {
+        if let Ok(p) = self.s.configuracion.todo() {
+            self.pares = p;
+        }
+        let modo = core::mem::take(&mut self.atajos.modo);
+        self.atajos = Atajos::leer(&self.app.ajustes, &self.pares);
+        self.atajos.modo = modo;
+        self.opciones.clear();
+        self.tipografias.clear();
+        for i in 0..self.paneles.len() {
+            let perfil = self.paneles[i].perfil.clone();
+            let op = self.opciones_de(&perfil);
+            self.paneles[i].vestir(op);
+        }
+        self.fondo.olvidar();
+        self.medir = true;
+        self.toda_de_nuevo();
+    }
+
+    fn tecla(&mut self, t: Tecla) {
+        match t.codigo {
+            tecla::MAYUS_IZQ | tecla::MAYUS_DER => self.mods[2] = t.presionada,
+            0xe0 | 0xe4 => self.mods[0] = t.presionada,
+            0xe2 | 0xe6 => self.mods[1] = t.presionada,
+            _ => self.mods = [t.ctrl, t.alt, t.mayus],
+        }
+        if t.presionada && !t.es_modificador() {
+            self.ultima_tecla = ahora();
+            self.ocultar_al_escribir();
+            if self.modal.is_some() {
+                self.sucia = true;
+                return self.tecla_en_modal(t);
+            }
+            match self.atajos.tecla(&t, ahora()) {
+                Atajo::Accion(a) => {
+                    self.sucia = true;
+                    return self.ejecutar(&a);
+                }
+                Atajo::Espera => {
+                    self.sucia = true;
+                    return;
+                }
+                Atajo::Nada => {}
+            }
+        } else if self.modal.is_some() {
+            return;
+        }
+        let Some(p) = self.panel() else { return };
+        if let Some(e) = p.rejilla.tecla(t) {
+            if t.presionada && !t.es_modificador() {
+                p.al_final();
+                p.campana = false;
+                self.sucia = true;
+            }
+            if let Some(p) = self.panel() {
+                p.mandar(e);
+            }
+        }
+    }
+
+    fn suceso(&mut self, s: &Suceso) {
+        match *s {
+            Suceso::Tecla(t) => self.tecla(t),
+            Suceso::Raton { x, y, botones, cambiados } => self.mover_raton(x, y, botones, cambiados),
+            Suceso::Rueda { x, y, pasos } => self.rueda(x, y, pasos),
+            Suceso::Fuera => self.fuera(),
+            Suceso::Foco(tiene) => {
+                // Lo que se suelte sin el foco no llega.
+                if !tiene {
+                    self.mods = [false; 3];
+                }
+                if let Some(p) = self.panel() {
+                    let v = p.rejilla.foco(tiene);
+                    p.mandar_todas(v);
+                }
+                self.sucia = true;
+            }
+            Suceso::Tema => self.recargar(),
+            Suceso::Tamano { .. } => {
+                self.medir = true;
+                self.toda_de_nuevo();
+            }
+            Suceso::Cerrar => self.pedir_salir(),
+            _ => self.sucia = true,
+        }
+    }
+
+    /// Hasta cuándo se puede dormir.
+    fn plazo(&self, pendiente: bool, ultimo: Instante) -> nv::interfaz::Instante {
+        if self.sucia {
+            return ultimo.mas(CUADRO).plazo();
+        }
+        let mut en: Option<u64> = pendiente.then_some(16);
+        let mut antes = |ms: u64| en = Some(en.map_or(ms, |e| e.min(ms)));
+        if let Some(d) = self.destello {
+            antes(d.1.saturating_sub(ahora()));
+        }
+        if let Some(ms) = self.parpadeo_en() {
+            antes(ms);
+        }
+        if let Some(ms) = self.puntero_en() {
+            antes(ms);
+        }
+        if self.sonando.is_some() {
+            antes(500);
+        }
+        en.map_or(PLAZO_INFINITO, |ms| Instante::ahora().mas(Duracion::desde_ms(ms.max(1))).plazo())
+    }
+
+    fn correr(&mut self) -> Result<(), String> {
+        let mut ultimo = Instante::desde_ns(0);
+        loop {
+            let pendiente = self.vaciar();
+            match self.puerto.esperar_uno(self.plazo(pendiente, ultimo)) {
+                Ok(_) | Err(Error::PlazoVencido) => {}
+                Err(e) => return Err(format!("al esperar: {}", e.nombre())),
+            }
+            let sucesos = match self.app.pendientes() {
+                Ok(l) => l,
+                Err(e) => return Err(format!("se perdió la ventana: {}", e.nombre())),
+            };
+            for s in &sucesos {
+                self.suceso(s);
+            }
+            self.leer();
+            if self.salir || self.pestanas.is_empty() {
+                return Ok(());
+            }
+            self.vencer();
+            if self.medir {
+                self.acomodar();
+            }
+            if self.sucia && ultimo.mas(CUADRO).vencido() {
+                let titulo = self.panel().map(|p| String::from(p.titulo()));
+                if let Some(t) = titulo {
+                    self.app.titular(t);
+                }
+                self.sucia = false;
+                self.dibujar();
+                ultimo = Instante::ahora();
+            }
+        }
+    }
+}
+
+/// El tamaño de la ventana al abrirse: `720` en puntos o `80c` en celdas.
+fn inicial(t: &str, celda: i32, relleno: i32, fabrica: u32) -> u32 {
+    let n = match t.strip_suffix('c') {
+        Some(c) => c.trim().parse::<i32>().ok().map(|c| c.clamp(1, 1000) * celda + relleno),
+        None => t.trim().parse().ok(),
+    };
+    n.map_or(fabrica, |n| n.clamp(100, 16384) as u32)
+}
+
+pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
+    // `terminal [--perfil NOMBRE] [distribución orden…]`.
+    let mut argumentos = s.argumentos.get(1..).unwrap_or_default();
+    let ajustes = Ajustes::leer(&s.configuracion).unwrap_or_default();
+    let mut perfil = String::from(ajustes.texto("terminal.perfil").unwrap_or(""));
+    if let [a, n, resto @ ..] = argumentos
+        && a == "--perfil"
+    {
+        (perfil, argumentos) = (n.clone(), resto);
+    }
+    let o = ajustes.objeto("terminal", &perfil, "");
+    // Las celdas pedidas, con la letra escrita (sin ella, 8×16).
+    let tamano = o.milesimas("letra_tamano", 0) / 1000;
+    let (cw, ch) = if tamano > 0 { ((tamano / 2).max(1) as i32, tamano as i32) } else { (8, 16) };
+    let ancho = inicial(&texto(&o, "ancho_inicial", "720"), cw, 13, 720);
+    let alto = inicial(&texto(&o, "alto_inicial", "440"), ch, 8, 440);
+    let app = App::nueva(esc, "Terminal", ancho, alto)?;
+    let puerto = Puerto::crear().map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
+    let observar = |r: Result<(), Error>| r.map_err(|e| format!("no se pudo esperar: {}", e.nombre()));
+    observar(puerto.observar(app.v.sucesos.manija(), PUERTO_VENTANA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL))?;
+    observar(app.observar(&puerto, PUERTO_CAMBIOS))?;
+    let pares = s.configuracion.todo().unwrap_or_default();
+    let atajos = Atajos::leer(&app.ajustes, &pares);
+    let mut t = Terminal {
+        s,
+        app,
+        pares,
+        atajos,
+        opciones: Vec::new(),
+        tipografias: Vec::new(),
+        paneles: Vec::new(),
+        pestanas: Vec::new(),
+        actual: 0,
+        usadas: Vec::new(),
+        siguiente: 1,
+        aumento: 0,
+        opacidad: None,
+        lamina: None,
+        barra_en: Rect::default(),
+        medir: true,
+        repintar: true,
+        sucia: true,
+        modal: None,
+        mods: [false; 3],
+        raton: raton::Estado::default(),
+        bufs: Vec::new(),
+        ultima_tecla: ahora(),
+        destello: None,
+        sonando: None,
+        sueltos: Vec::new(),
+        latido: 255,
+        fondo: pintar::Fondo::default(),
+        puerto,
+        completa: false,
+        salir: false,
+    };
+    let sesion = String::from(t.app.ajustes.objeto("terminal", &perfil, "").texto("sesion").unwrap_or(""));
+    if !argumentos.is_empty() {
+        let mut orden = alloc::vec![String::from("linux")];
+        orden.extend_from_slice(argumentos);
+        t.pestana_nueva(&perfil, orden, "");
+    } else if sesion.is_empty() || !t.abrir_sesion(&sesion) {
+        t.pestana_nueva(&perfil, Vec::new(), "");
+    }
+    // Sin ninguna división (no se pudo leer la sesión) queda la de siempre.
+    if t.pestanas.is_empty() {
+        t.pestana_nueva(&perfil, Vec::new(), "");
+    }
+    let _ = t.app.esc.cursor(t.app.v.id, cursor::FLECHA);
+    let fin = t.correr();
+    t.app.cerrar();
+    fin
 }
