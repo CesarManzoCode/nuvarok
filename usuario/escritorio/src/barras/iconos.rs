@@ -35,7 +35,7 @@ pub fn programas(lado: u32, color: u32) -> Dibujo {
     let lado = lado.clamp(14, 128) as i32;
     dibujar(14, lado, |l| {
         for i in -1..=1 {
-            l.llenar(Rect::nuevo(0, lado / 2 - 1 + i * 5, 14, 2), color);
+            l.redondo(Rect::nuevo(0, lado / 2 - 1 + i * 5, 14, 2), 1, color);
         }
     })
 }
@@ -44,17 +44,12 @@ pub fn programas(lado: u32, color: u32) -> Dibujo {
 pub fn apagar(lado: u32, color: u32) -> Dibujo {
     let lado = lado.clamp(18, 128) as i32;
     dibujar(18, lado, |l| {
-        let (cx, cy) = (9, lado / 2 + 1);
-        for y in cy - 8..=cy + 8 {
-            for x in cx - 8..=cx + 8 {
-                let (dx, dy) = (x - cx, y - cy);
-                let d = dx * dx + dy * dy;
-                if (30..=56).contains(&d) && !(dy < 0 && dx.abs() <= 3) {
-                    l.llenar(Rect::nuevo(x, y, 1, 1), color);
-                }
-            }
-        }
-        l.llenar(Rect::nuevo(cx - 1, cy - 8, 2, 8), color);
+        let (cx, cy) = (9, lado / 2);
+        let aro = Rect::nuevo(cx - 7, cy - 6, 14, 14);
+        l.marco(aro, 7, 2, color);
+        // El hueco de arriba deja ver la barra.
+        l.poner(Rect::nuevo(cx - 3, aro.y - 1, 6, 5), 0);
+        l.redondo(Rect::nuevo(cx - 1, cy - 8, 2, 8), 1, color);
     })
 }
 
@@ -71,10 +66,10 @@ pub fn wifi(lado: u32, senal: Senal, colores: [u32; 3]) -> Dibujo {
         };
         for i in 0..4 {
             let alto = (i + 1) * 3 + 2;
-            l.llenar(Rect::nuevo(i * 4, base - alto, 3, alto), if i < llenas { color } else { tenue });
+            l.redondo(Rect::nuevo(i * 4, base - alto, 3, alto), 1, if i < llenas { color } else { tenue });
         }
         if senal == Senal::SinTarjeta {
-            l.llenar(Rect::nuevo(0, lado / 2, 15, 2), error);
+            l.redondo(Rect::nuevo(0, lado / 2, 15, 2), 1, error);
         }
     })
 }

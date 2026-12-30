@@ -182,7 +182,7 @@ impl Conducta {
                 .map(|n| BotonDeTitulo {
                     nombre: String::from(n),
                     a_la_derecha,
-                    ancho: a.objeto("boton", n, "").entero("ancho", 0).clamp(0, 400) as i32 * m.escala,
+                    ancho: a.objeto("boton_de_titulo", n, "").entero("ancho", 0).clamp(0, 400) as i32 * m.escala,
                 })
                 .collect()
         };

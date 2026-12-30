@@ -178,7 +178,7 @@ impl Escritorio {
                     "encima" => Nivel::Encima,
                     _ => Nivel::Abajo,
                 };
-                let area = if vista == 0 && nivel <= Nivel::Abajo { self.gestor.medidas.area() } else { self.gestor.pantalla_de(vista) };
+                let area = if vista == 0 && nivel <= Nivel::Abajo { self.gestor.area_principal() } else { self.gestor.pantalla_de(vista) };
                 let previo = antes.iter().position(|p| p.nombre == w.nombre && p.vista == vista).map(|p| antes.swap_remove(p));
                 let mut p = previo.unwrap_or_else(|| WidgetPuesto {
                     nombre: w.nombre.clone(),

@@ -650,7 +650,11 @@ impl Barras {
         }
         let Some(n) = self.barras.iter().position(|b| b.id == id) else { return (e, false) };
         let b = &mut self.barras[n];
-        let clave = b.vista.golpe(x, y).filter(|k| *k >= 1 << 32).unwrap_or(0);
+        let pulsable = |x, y| b.vista.golpe(x, y).filter(|k| *k >= 1 << 32);
+        // Un módulo se alcanza en todo el grueso de la barra: en el borde de la
+        // pantalla se apunta sin mirar.
+        let (cx, cy) = if b.lado.vertical() { (b.rect.ancho / 2, y) } else { (x, b.rect.alto / 2) };
+        let clave = pulsable(x, y).or_else(|| pulsable(cx, cy)).unwrap_or(0);
         let modulo = (clave >> 32).checked_sub(1).map(|i| i as usize).filter(|i| *i < self.modulos.len());
         let mut cambio = false;
         match s {

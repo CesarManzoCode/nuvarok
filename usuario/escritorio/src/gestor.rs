@@ -275,11 +275,6 @@ impl Medidas {
             Barra::No => Rect::default(),
         }
     }
-
-    /// La pantalla sin su margen. Lo que toman las barras lo dice `Gestor::reservar`.
-    pub fn area(&self) -> Rect {
-        self.pantalla.encoger(self.margen)
-    }
 }
 
 pub fn alto_de_titulo(escala: i32) -> i32 {

@@ -82,6 +82,11 @@ impl Gestor {
         con_lados(self.vistas[self.vista_para(n)].libre(), margen)
     }
 
+    /// Lo que las barras dejan libre en la pantalla principal, con su margen.
+    pub fn area_principal(&self) -> Rect {
+        con_lados(self.vistas[0].libre(), self.conducta.margen)
+    }
+
     /// El de las que flotan.
     pub(super) fn area_para_flotar(&self, n: usize) -> Rect {
         let margen = self.del_espacio(n).and_then(|e| e.margen_flotantes).unwrap_or(self.conducta.margen_flotantes);

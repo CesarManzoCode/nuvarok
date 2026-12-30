@@ -205,7 +205,7 @@ fn ventanas() -> R {
     let dos = g.crear("dos", (600, 400), false, 0);
     let marco = |g: &Gestor, id| g.ventana(id).map(|v| v.marco).unwrap_or_default();
     let (a, b) = (marco(&g, uno), marco(&g, dos));
-    let area = g.medidas.area();
+    let area = g.area_principal();
     exigir(a.cruzar(&b).vacio() && a.x < b.x && a.cruzar(&area) == a && b.cruzar(&area) == b, || format!("{:?} {:?}", a, b))?;
     exigir(g.foco() == Some(dos), || format!("foco {:?}", g.foco()))?;
     g.foco_hacia(Direccion::Izquierda, 0);

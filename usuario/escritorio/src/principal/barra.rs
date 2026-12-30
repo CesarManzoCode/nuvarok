@@ -481,7 +481,8 @@ impl Escritorio {
                         rect: b.rect,
                         contenido,
                         opacidad: 255,
-                        desenfoque: o.entero("desenfoque", 0) > 0,
+                        // Sin escribir, la barra se difumina con lo demás (`desenfoque.poner`).
+                        desenfoque: o.texto("desenfoque").is_none_or(|v| !matches!(v.split_whitespace().next(), Some("0" | "no"))),
                         entrada: b.entrada,
                     };
                     self.capas.poner(capa, &mut self.danos, momento);

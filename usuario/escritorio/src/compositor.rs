@@ -436,7 +436,10 @@ impl Compositor {
                 }
             }
             for p in escena.capas(Nivel::Arriba, Nivel::Arriba).filter(|p| escena.difumina_capa(p)) {
-                self.preparar_capa(escena, p, con_variante, danos);
+                // Sin ventanas debajo, como la barra casi siempre, vale el del fondo.
+                if con_variante || escena.hay_debajo(escena.items.len(), escena.aqui(p.visto)) {
+                    self.preparar_capa(escena, p, con_variante, danos);
+                }
             }
             if escena.estilo.efectos.desenfoque.hijas {
                 for (n, (r, _)) in escena.hijas.iter().enumerate().filter(|(_, h)| h.1.translucido) {

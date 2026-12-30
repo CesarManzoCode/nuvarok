@@ -616,7 +616,7 @@ pub fn texto(m: &Modulo, c: &Contexto<'_>, v: &mut Valor) -> String {
 
 /// El texto emergente ya armado (vacío: no hay).
 pub fn emergente(m: &Modulo, c: &Contexto<'_>) -> String {
-    if !c.ajustes.objeto("modulo", &m.nombre, "").si("emergente", true) {
+    if !c.ajustes.objeto("modulo", &m.nombre, "").si("emergente", false) {
         return String::new();
     }
     let Some(mut v) = valor(m, c) else { return String::new() };

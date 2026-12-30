@@ -217,12 +217,12 @@ fn componer(texto: &str, c: &Caja, ancho: i32, alto: i32, recursos: &mut Recurso
         while ini < trozo.fin {
             let resto = &texto[ini..trozo.fin];
             // Por palabras si se ajusta; si no, de una vez.
-            let fin = match resto.find(' ') {
+            let mut fin = match resto.find(' ') {
                 Some(e) if c.ajustar => ini + e + 1,
                 _ => trozo.fin,
             };
             let palabra = &texto[ini..fin];
-            let w = fuente.medir(palabra);
+            let mut w = fuente.medir(palabra);
             if c.ajustar && r.ancho > 0 && r.ancho + fuente.medir(palabra.trim_end()) > ancho {
                 t.renglones.push(r);
                 if t.renglones.len() >= maximo {
@@ -230,6 +230,14 @@ fn componer(texto: &str, c: &Caja, ancho: i32, alto: i32, recursos: &mut Recurso
                     break 'todo;
                 }
                 r = nuevo(t.piezas.len());
+            }
+            // Una palabra más larga que el renglón se parte.
+            if c.ajustar && r.ancho == 0 && fuente.medir(palabra.trim_end()) > ancho {
+                let (bytes, mide) = caben(&mut fuente, palabra, ancho);
+                if bytes > 0 {
+                    fin = ini + bytes;
+                    w = mide;
+                }
             }
             t.piezas.push(Trozo { ini, fin, x: r.ancho, ancho: w, ..trozo });
             r.hasta = t.piezas.len();
@@ -264,7 +272,23 @@ fn componer(texto: &str, c: &Caja, ancho: i32, alto: i32, recursos: &mut Recurso
     t.renglones.truncate(van);
     let ultimo = t.renglones.len().saturating_sub(1);
     for n in 0..t.renglones.len() {
-        let r = t.renglones[n];
+        let mut r = t.renglones[n];
+        // El espacio donde se partió no ocupa: no pide puntos suspensivos.
+        while c.ajustar && r.ancho > ancho && r.hasta > r.desde {
+            let p = t.piezas[r.hasta - 1];
+            let visto = texto[p.ini..p.fin].trim_end_matches(' ');
+            if visto.len() == p.fin - p.ini {
+                break;
+            }
+            let mide = letra(c, &p.estilo, recursos, &mut t.variantes).borrow_mut().medir(visto);
+            r.ancho = p.x + mide;
+            if visto.is_empty() {
+                r.hasta -= 1;
+            } else {
+                t.piezas[r.hasta - 1] = Trozo { fin: p.ini + visto.len(), ancho: mide, ..p };
+            }
+        }
+        t.renglones[n] = r;
         if r.ancho <= ancho && !(sobra && n == ultimo) {
             continue;
         }

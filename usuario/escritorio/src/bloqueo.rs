@@ -150,10 +150,11 @@ impl Pantalla {
                 vista.pintar(&mut s, r);
             }
             let dentro = vista.rect_de(1).unwrap_or(Rect::nuevo(0, 0, pw, ph));
+            // Un tercio de lo que dejan libre la barra y los márgenes de fábrica.
             let y_fabrica = match p.as_str() {
-                CAMPO => format!("33.333% {}", (16 * escala_c / 100 + 8) * 100 / escala_c.max(1)),
-                "mensaje" => format!("33.333% {}", 2 * (16 * escala_c / 100 + 8) * 100 / escala_c.max(1)),
-                "titulo" => String::from("33.333%"),
+                CAMPO => format!("33.333% 26 {}", (16 * escala_c / 100 + 8) * 100 / escala_c.max(1)),
+                "mensaje" => format!("33.333% 26 {}", 2 * (16 * escala_c / 100 + 8) * 100 / escala_c.max(1)),
+                "titulo" => String::from("33.333% 26"),
                 _ => String::from("0"),
             };
             let lugar = propio(a, p, "lugar", "arriba").and_then(lamina::lugar).unwrap_or(lamina::Lugar { h: 1, v: 0 });

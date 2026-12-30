@@ -490,13 +490,18 @@ impl Avisos {
         };
         let (titulo, cuerpo) = self.formato(a, hora);
         let mut textos = alloc::vec![estados(Nodo::texto(0, "avisos", "titulo", &titulo))];
+        let icono = icono.filter(|_| self.config.iconos);
         if !cuerpo.is_empty() {
-            textos.push(estados(Nodo::texto(0, "avisos", "cuerpo", &cuerpo)));
+            let mut n = estados(Nodo::texto(0, "avisos", "cuerpo", &cuerpo));
+            if icono.is_some() && self.config.icono_lado != "arriba" {
+                n.estados.push(String::from("con_icono"));
+            }
+            textos.push(n);
         }
         let mut columna = Nodo::caja("avisos", "textos", textos);
         (columna.vertical, columna.crece) = (true, true);
         let mut fila = Nodo::caja("avisos", "fila", alloc::vec![columna]);
-        if let Some(ruta) = icono.filter(|_| self.config.iconos) {
+        if let Some(ruta) = icono {
             let n = estados(Nodo::nuevo(0, "avisos", "icono", Que::Imagen(ruta)));
             match self.config.icono_lado.as_str() {
                 "derecha" => fila.hijos.push(n),
@@ -536,16 +541,19 @@ pub fn vestir(a: &mut Ajustes, estilo: &Estilo, escala_c: i32, c: &Config) {
     let pt = |px: i32| (px * 100 / escala_c.max(1)).to_string();
     let e = estilo.escala;
     let ancho = 8 * e * c.columnas + 28;
-    let borde = pt(estilo.borde.max(1));
+    let grueso = estilo.borde.max(1);
+    let borde = pt(grueso);
+    // Las separaciones de siempre se cuentan desde la orilla, con el borde dentro.
+    let sin_borde = |px: i32| pt((px - grueso).max(0));
     let acento = lamina::color(estilo.acento());
-    let dentro = ancho - 28 - 2 * estilo.borde.max(1);
+    let dentro = ancho - 2 * grueso - 2 * (14 - grueso).max(0);
     let lado_icono = c.tamano_icono * escala_c / 100;
     let mut pon = |objeto: &str, estado: &str, clave: &str, valor: &str| lamina::defecto(a, "avisos", objeto, estado, clave, valor);
     pon("caja", "", "fondo", &lamina::con_alfa(estilo.fondo(), 0xf0));
     pon("caja", "", "radio", &pt(estilo.radio));
     pon("caja", "", "borde", &borde);
     pon("caja", "", "borde_color", &acento);
-    pon("caja", "", "relleno", &format!("{} {} {} {}", pt(8), pt(14), pt(10), pt(14)));
+    pon("caja", "", "relleno", &format!("{} {} {} {}", sin_borde(8), sin_borde(14), sin_borde(12), sin_borde(14)));
     pon("caja", "", "ancho", &pt(ancho));
     pon("caja", "critica", "borde_color", &lamina::color(estilo.error()));
     pon("titulo", "", "color", &acento);
@@ -574,7 +582,7 @@ pub fn vestir(a: &mut Ajustes, estilo: &Estilo, escala_c: i32, c: &Config) {
         // El cuerpo se parte antes si hay icono al lado.
         let ancho_con_icono = pt(dentro - lado_icono - 8);
         if a.texto("avisos.cuerpo.ancho_maximo") == Some(&pt(dentro)) {
-            a.sustituir("avisos.cuerpo.ancho_maximo", &ancho_con_icono);
+            lamina::defecto(a, "avisos", "cuerpo", "con_icono", "ancho_maximo", &ancho_con_icono);
         }
     }
     // Al final: puesto antes, taparía el color de cada parte.

@@ -73,7 +73,6 @@ impl Gestor {
     pub fn enfocar_con(&mut self, id: u32, aposta: bool, ahora: u64) {
         if self.ventana(id).is_some_and(|v| v.minimizada) {
             self.restaurar(id, ahora);
-            return;
         }
         // La escondida de un grupo pasa a ser su pestaña activa.
         if let Some(v) = self.ventana(id)

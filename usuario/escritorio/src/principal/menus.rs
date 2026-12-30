@@ -1173,7 +1173,7 @@ impl Escritorio {
     fn mostrar_avisos(&mut self, momento: u64) {
         let escala_c = self.escala_de_paneles();
         let pantalla = self.pantalla_pedida(self.ajustes.texto("avisos.monitor").unwrap_or("principal"));
-        let area = if pantalla == 0 { self.gestor.medidas.area() } else { self.gestor.pantalla_de(pantalla) };
+        let area = if pantalla == 0 { self.gestor.area_principal() } else { self.gestor.pantalla_de(pantalla) };
         let lugar = self.ajustes.texto("avisos.lugar").and_then(lamina::lugar).unwrap_or(lamina::Lugar { h: 2, v: 0 });
         let x = lamina::medida(self.ajustes.texto("avisos.x").unwrap_or("0"), area.ancho, escala_c);
         let mut y = lamina::medida(self.ajustes.texto("avisos.y").unwrap_or("0"), area.alto, escala_c);
@@ -1248,7 +1248,7 @@ impl Escritorio {
         let escala_c = self.escala_de_paneles();
         let Some(mut l) = self.paneles.centro.take() else { return };
         let pantalla = self.pantalla_pedida(self.ajustes.texto("centro.monitor").unwrap_or("foco"));
-        let area = if pantalla == 0 { self.gestor.medidas.area() } else { self.gestor.pantalla_de(pantalla) };
+        let area = if pantalla == 0 { self.gestor.area_principal() } else { self.gestor.pantalla_de(pantalla) };
         let t = |k: &str, d: &str| String::from(self.ajustes.texto(k).unwrap_or(d));
         let (titulo, vacio, vaciar, callado) = (
             t("centro.titulo", "Avisos"),
@@ -1436,7 +1436,7 @@ impl Escritorio {
         };
         let escala_c = self.escala_de_paneles();
         let pantalla = self.pantalla_pedida(self.ajustes.texto("candidatas.monitor").unwrap_or("principal"));
-        let area = if pantalla == 0 { self.gestor.medidas.area() } else { self.gestor.pantalla_de(pantalla) };
+        let area = if pantalla == 0 { self.gestor.area_principal() } else { self.gestor.pantalla_de(pantalla) };
         let arbol = indicador::candidatas(&self.paneles.a, &panel);
         let tam = self.paneles.candidatas.medir(arbol, (area.ancho, area.alto), &self.paneles.a, &mut self.recursos, escala_c, momento);
         let lugar = self.ajustes.texto("candidatas.lugar").and_then(lamina::lugar).unwrap_or(lamina::Lugar { h: 1, v: 2 });

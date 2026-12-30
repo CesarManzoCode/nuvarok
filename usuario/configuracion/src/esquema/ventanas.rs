@@ -145,7 +145,7 @@ const C_GRUPOS: &[Clave] = &[
     clave("fundir_en_la_barra", SiNo, "si", "Soltar un grupo en las pestañas de otro los une.", "Con `no`, cambian de lugar.", &["fundir_en_la_barra = no"]),
     clave("ignorar_bloqueo", SiNo, "no", "Los grupos bloqueados se portan como los demás.", "Lo cambia también `grupos_ignorar_bloqueo`.", &["ignorar_bloqueo = si"]),
     clave("foco_recorre_pestanas", SiNo, "no", "`foco izquierda` y `foco derecha` pasan primero por las pestañas.", "Y en los extremos salen del grupo.", &["foco_recorre_pestanas = si"]),
-    clave("barra", SiNo, "si", "Mostrar las pestañas.", "Se ven según `[pestanas]` y `[pestana]`.", &["barra = no"]),
+    clave("barra", SiNo, "si", "Mostrar las pestañas.", "Se ven según `[pestanas]` y `[pestana_de_grupo]`.", &["barra = no"]),
     clave("barra_alto", Entero(0, 200), "0", "Alto de las pestañas.", "0 = como la barra de título.", &["barra_alto = 28"]),
     clave("apiladas", SiNo, "no", "Una pestaña por renglón.", "Con `no`, todas en uno.", &["apiladas = si"]),
     clave("sola_sin_barra", SiNo, "no", "Un grupo de una no muestra pestañas.", "Salen al entrar otra.", &["sola_sin_barra = si"]),
@@ -161,7 +161,7 @@ const C_GRUPOS: &[Clave] = &[
 const C_TITULO: &[Clave] = &[
     clave("visible", SiNo, "si", "Franja con el título en cada ventana.", "Con `no`, las ventanas son solo su contenido y su borde.", &["visible = no"]),
     clave("alto", Entero(0, 200), "0", "Alto de la franja, en puntos.", "0 = el que pide la letra.", &["alto = 28"]),
-    clave("botones_izquierda", Textos, "", "Botones de la izquierda, en orden.", "cerrar, completa, flotar, maximizar, minimizar, fijar, menu o el nombre de un `[boton.NOMBRE]`.", &["botones_izquierda = cerrar, minimizar"]),
+    clave("botones_izquierda", Textos, "", "Botones de la izquierda, en orden.", "cerrar, completa, flotar, maximizar, minimizar, fijar, menu o el nombre de un `[boton_de_titulo.NOMBRE]`.", &["botones_izquierda = cerrar, minimizar"]),
     clave("botones_derecha", Textos, "flotar,completa,cerrar", "Botones de la derecha, en orden.", "Como `botones_izquierda`.", &["botones_derecha = cerrar"]),
     clave("formato", Texto, "{titulo}", "Qué dice.", "Con `{titulo}`, `{programa}`, `{espacio}` y `{numero}`.", &["formato = {programa}: {titulo}"]),
     clave("accion_derecho", Accion, "", "Acción del clic derecho.", "Vacío = ninguna.", &["accion_derecho = flotante"]),
@@ -331,12 +331,12 @@ const SECCIONES: &[Seccion] = &[
     Seccion::nueva("espacios", "Los espacios de trabajo.", C_ESPACIOS),
     Seccion::nueva("grupos", "Varias ventanas en el lugar de una, con pestañas.", C_GRUPOS),
     Seccion::nueva("titulo", "La barra de título de las ventanas.", C_TITULO).con_estados(&["activa", "urgente"]).con_caja().con_fabrica(TITULO_DE_FABRICA),
-    Seccion::nueva("boton", "Los botones de la barra de título, cada uno en su `[boton.NOMBRE]`.", C_BOTON)
+    Seccion::nueva("boton_de_titulo", "Los botones de la barra de título, cada uno en su `[boton_de_titulo.NOMBRE]`.", C_BOTON)
         .con_objetos()
         .con_estados(&["activa", "encima", "apretado"])
         .con_caja(),
     Seccion::nueva("pestanas", "La tira detrás de las pestañas de un grupo.", &[]).con_caja().con_fabrica(&[("fondo", "=colores.fondo")]),
-    Seccion::nueva("pestana", "Cada pestaña de un grupo.", C_PESTANA)
+    Seccion::nueva("pestana_de_grupo", "Cada pestaña de un grupo.", C_PESTANA)
         .con_estados(&["activa", "bloqueada", "bloqueada_activa", "urgente", "encima"])
         .con_caja()
         .con_fabrica(PESTANA_DE_FABRICA),

@@ -119,12 +119,12 @@ impl Adornos {
                 _ if activa || estado == "encima" => e.texto(),
                 _ => e.tenue(),
             };
-            caja("pestana", "", estado, Some(if activa { e.realce() } else { e.fondo() }), color)
+            caja("pestana_de_grupo", "", estado, Some(if activa { e.realce() } else { e.fondo() }), color)
         });
         let mut botones = Vec::new();
         for b in &g.conducta.botones {
             let sabido = CONOCIDOS.iter().find(|c| c.0 == b.nombre);
-            let o = a.objeto("boton", &b.nombre, "");
+            let o = a.objeto("boton_de_titulo", &b.nombre, "");
             let texto = String::from(o.texto("texto").unwrap_or(""));
             let icono = match o.texto("icono").unwrap_or("") {
                 "disco" => Icono::Disco,
@@ -138,12 +138,12 @@ impl Adornos {
                 _ => Icono::Nada,
             };
             let color = e.colores[sabido.map_or(2, |c| c.2)];
-            let donde = |cual: &str| alloc::format!("[boton.{}] {}", b.nombre, cual);
+            let donde = |cual: &str| alloc::format!("[boton_de_titulo.{}] {}", b.nombre, cual);
             botones.push(DeBoton {
                 icono,
                 texto,
                 cajas: ["", "activa", "encima", "apretado"].map(|estado| {
-                    let mut c = caja("boton", &b.nombre, estado, None, color);
+                    let mut c = caja("boton_de_titulo", &b.nombre, estado, None, color);
                     c.alinear = Alinear::Centro;
                     c
                 }),
@@ -171,7 +171,7 @@ impl Adornos {
             botones,
             tira,
             pestanas,
-            formato_pestana: formato("pestana.formato"),
+            formato_pestana: formato("pestana_de_grupo.formato"),
             version,
             escala: e.escala,
             encima: None,

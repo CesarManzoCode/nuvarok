@@ -149,13 +149,18 @@ pub fn vestir(a: &mut Ajustes, tipo: &str, estilo: &Estilo, escala_c: i32) {
     pon("ventana", "", "radio", &radio);
     pon("ventana", "", "borde", &pt(estilo.borde.max(1)));
     pon("ventana", "", "borde_color", &borde);
-    pon("ventana", "", "relleno", &format!("{} {} {} {}", pt(4), pt(8), pt(12), pt(8)));
+    // Contado desde la orilla, con el borde dentro.
+    let sin_borde = |px: i32| pt((px - estilo.borde.max(1)).max(0));
+    pon("ventana", "", "relleno", &format!("{} {} {} {}", sin_borde(4), sin_borde(8), sin_borde(12), sin_borde(8)));
     if estilo.sombra {
         pon("ventana", "", "sombra", "0 6 24 0 #00000078");
     }
     pon("titulo", "", "color", &lamina::color(estilo.acento()));
     pon("titulo", "", "relleno", &format!("0 {}", pt(8)));
     pon("titulo", "", "alto", &fila);
+    if tipo == "salida" {
+        pon("titulo", "", "margen", &format!("0 0 {} 0", pt(4)));
+    }
     pon("pestana", "", "color", &lamina::color(estilo.tenue()));
     pon("pestana", "", "alto", &fila);
     pon("pestana", "", "margen", &format!("0 {}", pt(6)));
@@ -208,6 +213,8 @@ pub struct Menu {
     columnas: usize,
     filas: usize,
     ancho: i32,
+    /// El ancho de la ventana sale de lo que hay en ella: nadie lo escribió.
+    ancho_propio: bool,
     pub lamina: Lamina,
     /// Hay que volver a pintarlo.
     pub sucio: bool,
@@ -234,6 +241,7 @@ impl Menu {
             columnas: 1,
             filas: 1,
             ancho: 0,
+            ancho_propio: false,
             lamina: Lamina::nueva(1),
             sucio: true,
         };
@@ -503,8 +511,13 @@ impl Menu {
                 self.ancho = self.ancho.max(anchos.iter().sum::<i32>() + 16);
             }
             let ventana = Caja::de(&self.a.objeto(tipo, "ventana", ""), escala_c, r);
-            self.ancho = ventana.ancho.unwrap_or(self.ancho).min(self.pantalla.ancho).max(1);
-            lamina::defecto(&mut self.a, tipo, "ventana", "", "ancho", &pt(self.ancho).to_string());
+            // Lo puesto aquí la vez anterior no es lo escrito: se vuelve a calcular.
+            self.ancho_propio |= ventana.ancho.is_none();
+            let escrito = ventana.ancho.filter(|_| !self.ancho_propio);
+            self.ancho = escrito.unwrap_or(self.ancho).min(self.pantalla.ancho).max(1);
+            if self.ancho_propio {
+                self.a.sustituir(&format!("{tipo}.ventana.ancho"), &pt(self.ancho).to_string());
+            }
             if en_celdas {
                 let celda = (self.ancho - 16) / self.columnas as i32;
                 lamina::defecto(&mut self.a, tipo, "fila", "", "ancho", &pt(celda).to_string());
