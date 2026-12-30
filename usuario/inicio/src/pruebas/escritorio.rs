@@ -235,7 +235,7 @@ fn ventanas() -> R {
 fn contenido(g: &mut Gestor, id: u32, color: u32) -> Result<(), Falla> {
     let (ancho, alto) = g.tamano_cliente(id).ok_or_else(|| Falla::texto("la ventana no existe"))?;
     let v = g.ventana_mut(id).ok_or_else(|| Falla::texto("la ventana no existe"))?;
-    v.contenido = Contenido { pixeles: vec![color; (ancho * alto) as usize], ancho, alto, translucido: false };
+    v.contenido = Contenido { pixeles: vec![color; (ancho * alto) as usize], ancho, alto, ..Contenido::default() };
     Ok(())
 }
 
@@ -259,7 +259,7 @@ fn exacta() -> R {
     let mut d = Danos::nuevos(640, 480);
     d.todo();
     c.preparar(&escena, &mut d);
-    c.pintar(&escena, &d);
+    c.pintar(&escena, &mut d);
     let v = g.ventana(id).ok_or_else(|| Falla::texto("la ventana no existe"))?;
     let (marco, area) = (v.marco, g.cliente(v, v.marco));
     let en = |x: i32, y: i32| c.pixeles()[(y * 640 + x) as usize];
@@ -299,7 +299,7 @@ fn medir(detalle: &mut Vec<String>) -> R {
                 None => d.todo(),
             }
             c.preparar(&escena, &mut d);
-            c.pintar(&escena, &d);
+            c.pintar(&escena, &mut d);
         }
         desde.transcurrido().como_us() / veces
     };

@@ -67,6 +67,8 @@ Lo que falta de un espacio de red aparte: crear otras interfaces (`veth`, `dummy
 vecinos por netlink, `EOPNOTSUPP`; grupos de difusión, `ENODEV`; sockets de ping, `EACCES`, y crudos, `EPERM`.
 `/proc/net/snmp` no es por espacio.
 
+`IP_RETOPTS` (que pide `ping`) y `IP_RECVOPTS` se aceptan, pero las opciones de los paquetes recibidos no se entregan.
+
 No hay: datos urgentes (`MSG_OOB`), cola de errores (`MSG_ERRQUEUE`, `IP_RECVERR`),
 segmentación UDP, TLS en el transporte ni otro control de congestión que el del
 servicio.

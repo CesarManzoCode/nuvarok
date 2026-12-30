@@ -58,7 +58,7 @@ pub(super) fn cambiar_imagen(capas: &mut Capas, danos: &mut DanosDelPlano, id: u
     let mut zonas = Vec::new();
     capas.repintar(id, danos, |en: &mut Contenido| {
         zonas = barras::diferencias(en, &nueva);
-        *en = nueva;
+        en.cambiar_por(nueva);
         zonas.pop().unwrap_or_default()
     });
     for z in zonas {

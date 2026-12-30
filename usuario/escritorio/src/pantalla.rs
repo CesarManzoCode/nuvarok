@@ -2,13 +2,17 @@
 //! vsync, a las que se copia solo lo dañado (nunca se leen), el cursor de la
 //! gráfica y la vuelta a la consola, siempre (`Drop`).
 //!
+//! Con una gráfica que dibuje el escritorio, lo dañado lo escribe ella (`compositor`).
+//!
 //! Eso es la principal. Las demás están en `extras`, y con ellas la principal
 //! también se muestra sin esperar el vsync si la gráfica avisa cuándo entró: una
 //! pantalla lenta no frena a las otras.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use biblioteca as nv;
 use dibujo::Rect;
@@ -23,6 +27,8 @@ use video::interfaz::{CambioPantalla, CambioPlano, Modo, Senal};
 use video::protocolo::varias::{GraficaRed, HEREDADA, PantallaRed, cuando, es, estado_grafica, puede};
 use video::protocolo::{CuerpoCopia, ENTRADAS_GAMA, EstadoRed, Rectangulo, evento, formato, operacion, tipo_conector};
 
+use crate::compositor::taller::Taller;
+use crate::compositor::{self, Compositor};
 use crate::cursor::LADO;
 use crate::dano::Danos;
 use crate::estilo::Estilo;
@@ -35,6 +41,8 @@ use crate::tono::{Matiz, Paso};
 const PLAZO_COPIA: Duracion = Duracion::desde_ms(500);
 /// Cuánto se espera que una superficie quede a la vista (lo que `Cliente`).
 const PLAZO_MOSTRAR: Duracion = Duracion::desde_s(20);
+/// Veces que se vuelve a intentar componer con la gráfica tras fallar.
+const TROPIEZOS: u32 = 3;
 /// Los sucesos que se piden al servicio.
 const OIDOS: u32 = evento::CONEXION
     | evento::RECUPERADO
@@ -247,8 +255,15 @@ pub struct Pantalla {
     /// El puente tiene el cuadro entero: basta llevarle lo que cambie.
     puente_al_dia: bool,
     medido: bool,
+    /// Con lo que la gráfica compone, si puede, y si ya se intentó desde la última vez
+    /// que se recuperó.
+    taller: Option<Rc<RefCell<Taller>>>,
+    taller_probado: bool,
+    tropiezos: u32,
     cursor: Option<Superficie>,
     punta: (u32, u32),
+    /// Falta decirle a la gráfica cuál es: se cambió mientras se esperaba el vsync.
+    por_poner: bool,
     /// Dónde se puso el puntero de la gráfica por última vez.
     puesto: Option<(i32, i32)>,
     /// El cursor de la gráfica sirve (si no, lo dibuja el escritorio).
@@ -328,8 +343,12 @@ impl Pantalla {
             medido: false,
             medida: None,
             preferido_visto: None,
+            taller: None,
+            taller_probado: false,
+            tropiezos: 0,
             cursor: None,
             punta: (0, 0),
+            por_poner: false,
             puesto: None,
             cursor_hw: true,
             nombre: String::new(),
@@ -372,6 +391,57 @@ impl Pantalla {
         if let Some(g) = self.graficas.iter().find(|g| g.principal != 0) {
             (self.grafica, self.con_aviso) = (g.id, g.puede(puede::CON_AVISO));
         }
+    }
+
+    /// Con lo que la gráfica `de` compone el escritorio: se prepara y se comprueba la
+    /// primera vez. `None`: esa no puede, o falló y lo hace el procesador.
+    pub fn taller(&mut self, de: Option<u32>) -> Option<Rc<RefCell<Taller>>> {
+        if self.taller.as_ref().is_some_and(|t| !t.borrow().sano()) {
+            self.tropiezos += 1;
+            self.cerrar_taller();
+        }
+        if de.is_some_and(|g| g != self.grafica) {
+            return None;
+        }
+        if !core::mem::replace(&mut self.taller_probado, true) && self.tropiezos < TROPIEZOS {
+            match self.abrir_taller() {
+                Ok(t) => self.taller = t,
+                Err(e) => {
+                    self.tropiezos += 1;
+                    self.avisos.push(compositor::aviso(&e));
+                }
+            }
+        }
+        self.taller.clone()
+    }
+
+    fn abrir_taller(&self) -> Result<Option<Rc<RefCell<Taller>>>, String> {
+        let suya = self.graficas.iter().find(|g| g.id == self.grafica).map(|g| g.arquitectura);
+        let Some(nombre) = suya else { return Ok(None) };
+        let largo = nombre.iter().position(|b| *b == 0).unwrap_or(nombre.len());
+        if !core::str::from_utf8(&nombre[..largo]).is_ok_and(Taller::sirve) {
+            return Ok(None);
+        }
+        // La misma conexión: así ve las superficies que se muestran.
+        let Some(directo) = &self.directo else { return Ok(None) };
+        let canal = directo.canal().duplicar_igual().map_err(|e| format!("video: no se pudo duplicar el canal: {}", e.nombre()))?;
+        let mut t = Taller::abrir(Cliente::nuevo(Canal::desde_manija(canal)))?;
+        compositor::comprobar(&mut t)?;
+        Ok(Some(Rc::new(RefCell::new(t))))
+    }
+
+    /// Suelta lo de componer con la gráfica; los compositores lo notan en su cuadro.
+    fn cerrar_taller(&mut self) {
+        if let Some(t) = self.taller.take() {
+            t.borrow_mut().cerrar();
+        }
+    }
+
+    fn destruir(&self, s: Superficie) {
+        if let Some(t) = &self.taller {
+            t.borrow_mut().olvidar(s.id());
+        }
+        let _ = self.video.destruir(s);
     }
 
     /// Prepara lo que la persona pidió del monitor principal. Va antes de crear sus
@@ -666,7 +736,7 @@ impl Pantalla {
 
     /// Lleva a la superficie oculta lo que le falta y la muestra en vsync.
     /// `false` si eso último queda por contestar (`mostrado`).
-    pub fn presentar(&mut self, lienzo: &[u32], danos: &Danos) -> Result<bool, String> {
+    pub fn presentar(&mut self, compuesto: &mut Compositor, danos: &Danos) -> Result<bool, String> {
         // La oculta era la que se veía: hasta el vsync no se toca.
         if let Some(hecho) = self.mostrado(true) {
             hecho?;
@@ -675,20 +745,24 @@ impl Pantalla {
             return Err(String::from("la pantalla se quedó sin superficies al cambiar de gráfica"));
         }
         let (ancho, alto) = self.tamano();
-        if lienzo.len() < (ancho * alto) as usize {
+        if (compuesto.ancho, compuesto.alto) != (ancho, alto) {
             return Err(String::from("el cuadro compuesto no mide lo que la pantalla"));
         }
         for p in &mut self.pendientes {
             p.sumar(danos);
         }
-        if !self.medido {
+        let i = self.oculta;
+        let mut hecho = compuesto.entregar(&self.superficies[i], self.vestido.paso.as_ref(), self.pendientes[i].zonas())?;
+        let entregado = hecho;
+        let lienzo = compuesto.pixeles();
+        if entregado {
+            self.puente_al_dia = false;
+        } else if !self.medido {
             self.medir(lienzo);
         }
-        let i = self.oculta;
         let s = &self.superficies[i];
         let zonas = self.pendientes[i].zonas();
-        let mut hecho = false;
-        if let Some(puente) = &self.puente {
+        if let Some(puente) = self.puente.as_ref().filter(|_| !entregado) {
             // El puente conserva lo anterior: solo le falta este cuadro.
             let todo = [Rect::nuevo(0, 0, ancho, alto)];
             let nuevas = if self.puente_al_dia { danos.zonas() } else { &todo[..] };
@@ -702,7 +776,7 @@ impl Pantalla {
                 }
             }
         }
-        if let Some(paso) = &self.vestido.paso {
+        if let Some(paso) = self.vestido.paso.as_ref().filter(|_| !entregado) {
             paso.pasar(s, lienzo, zonas);
         } else if !hecho {
             for &r in zonas {
@@ -719,7 +793,7 @@ impl Pantalla {
             self.fijado = true;
             // Las del modo anterior ya no se ven.
             for s in self.anterior.take().into_iter().flat_map(|a| a.superficies) {
-                let _ = self.video.destruir(s);
+                self.destruir(s);
             }
             // Un modo nuevo trae la gama de fábrica y sin puntero puesto.
             self.matiz = Some(Matiz::NEUTRO);
@@ -839,6 +913,9 @@ impl Pantalla {
         for e in core::mem::take(&mut self.extras) {
             e.apagar(&self.video);
         }
+        // Su espacio es de la gráfica que se deja.
+        self.cerrar_taller();
+        self.taller_probado = false;
         self.video.soltar().map_err(|e| dice("SOLTAR", e))?;
         let viejas = core::mem::take(&mut self.superficies);
         let anteriores = self.anterior.take().into_iter().flat_map(|a| a.superficies);
@@ -987,7 +1064,7 @@ impl Pantalla {
         if let Some(a) = self.anterior.take() {
             let nuevas = core::mem::replace(&mut self.superficies, a.superficies);
             for s in nuevas {
-                let _ = self.video.destruir(s);
+                self.destruir(s);
             }
             (self.conector, self.modo, self.vestido) = (a.conector, a.modo, a.vestido);
             (self.fijado, self.medido, self.oculta) = (true, true, 0);
@@ -1027,6 +1104,12 @@ impl Pantalla {
         if self.oculto || !self.puntero_de_la_grafica() {
             return;
         }
+        // El servicio no lo atendería hasta el vsync: lo hace `mover_cursor` al contestar.
+        self.por_poner = self.ocupado();
+        if self.por_poner {
+            self.puesto = None;
+            return;
+        }
         if let Err(e) = self.video.cursor(s.id(), self.punta.0, self.punta.1) {
             self.sin_cursor(dice("CURSOR", e));
         }
@@ -1038,7 +1121,7 @@ impl Pantalla {
         if self.ocupado() || !self.puntero_de_la_grafica() || !self.fijado || self.cursor.is_none() {
             return;
         }
-        if core::mem::take(&mut self.oculto) {
+        if core::mem::take(&mut self.oculto) || self.por_poner {
             self.poner_cursor();
         }
         let (factor, (de_x, de_y)) = self.zoom;
@@ -1146,6 +1229,9 @@ impl Pantalla {
 
     /// Tras `RECUPERADO`: se vuelve a poner todo.
     pub fn recuperar(&mut self) {
+        // Lo que tenía en su memoria se perdió.
+        self.cerrar_taller();
+        self.taller_probado = false;
         self.repintar();
         self.matiz = Some(Matiz::NEUTRO);
         self.extras.iter_mut().for_each(Extra::repintar);

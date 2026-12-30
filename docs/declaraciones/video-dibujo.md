@@ -4,8 +4,8 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo
 depende_de: [controlador, ctl-video-amdgpu, video-gpu, video-motores]
-decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
-errores: [E-205, E-206]
+decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052, D-066]
+errores: [E-205, E-206, E-465]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/revisor.rs#revisar
     huella: ""
@@ -69,6 +69,9 @@ Investigación: [I-054](../investigacion/externa/I-054.md) y, para RDNA, [I-123]
 - **Qué gráficas:** de Vega a RDNA 4. `Forma` dice qué depende del chip: en GFX9, motores de sombreado y tuberías (en Renoir y Cezanne
   da las mismas palabras de siempre); en RDNA, `Forma::rdna`. Lo de fuera de Renoir está escrito el 2026-12-27 y el 2026-12-28, sin
   compilar ni probar.
+
+- **Cuánto cabe:** cada trabajo de un cliente, 96 KiB de órdenes y 128 KiB de tablas, y hasta 4 trabajos en curso; lo pide el
+  [escritorio](escritorio.md), que dibuja con sombreadores propios (2026-12-30, sin probar en la máquina real).
 
 ### RDNA (`rdna/`)
 El cuadro, las tablas y los trabajos son los mismos. `estado`, `recursos`, `sombreadores` y `revisor` preguntan por `Forma::rdna` y, si

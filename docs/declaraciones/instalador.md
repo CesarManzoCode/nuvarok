@@ -4,8 +4,8 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/instalador
 depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones, teclado]
-decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055, D-057]
-errores: []
+decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055, D-057, D-067]
+errores: [E-463]
 zonas_protegidas:
   - ruta: usuario/instalador/src/main.rs#particion
     huella: ""

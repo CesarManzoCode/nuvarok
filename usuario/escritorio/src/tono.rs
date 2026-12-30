@@ -100,6 +100,38 @@ impl Pq {
 }
 
 impl Tono {
+    /// Distinta para cada tabla.
+    pub fn huella(&self) -> u64 {
+        let mezclar = |h: u64, v: u32| (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3);
+        match self {
+            Tono::Igual => 0,
+            Tono::Diez => 1,
+            Tono::Curva(t) => t.iter().flatten().fold(2, |h, v| mezclar(h, u32::from(*v))),
+            // La curva solo cambia con el blanco, y lo dice su último valor.
+            Tono::Hdr(p) => [65535, 32768, 4096, 512].into_iter().fold(3, |h, k| mezclar(h, u32::from(p.pq[k]))),
+        }
+    }
+
+    /// Las tablas para el programa `rematar` de la gráfica, en `f32` de 0 a 1.
+    pub fn tablas(&self) -> Vec<u32> {
+        match self {
+            Tono::Igual | Tono::Diez => Vec::new(),
+            Tono::Curva(t) => t.iter().flatten().map(|v| (f32::from(*v) / 255.0).to_bits()).collect(),
+            Tono::Hdr(p) => {
+                let luz = p.luz.iter().map(|v| (*v as f32 / 65535.0).to_bits());
+                luz.chain(p.pq.iter().map(|v| (f32::from(*v) / 1023.0).to_bits())).collect()
+            }
+        }
+    }
+
+    /// Por cuánto se multiplica cada color antes de la curva de HDR.
+    pub fn canales(&self) -> [f32; 3] {
+        match self {
+            Tono::Hdr(p) => p.canales.map(|c| c as f32 / 65536.0),
+            _ => [1.0; 3],
+        }
+    }
+
     fn renglon(&self, fila: &mut [u32]) {
         match self {
             Tono::Igual => {}
@@ -154,8 +186,21 @@ impl Paso {
         (self.ancho as i32, self.alto as i32)
     }
 
+    pub fn giro(&self) -> u32 {
+        self.giro
+    }
+
+    pub fn modo(&self) -> (i32, i32) {
+        self.modo
+    }
+
+    /// Lo que mide la imagen derecha, antes de girarla.
+    pub fn derecha(&self) -> (i32, i32) {
+        (self.columnas.len() as i32, self.renglones.len() as i32)
+    }
+
     /// Dónde cae una zona de lo compuesto.
-    fn zona(&self, r: Rect) -> Rect {
+    pub fn zona(&self, r: Rect) -> Rect {
         let (ow, oh) = (self.columnas.len() as i64, self.renglones.len() as i64);
         let baja = |v: i32, o: i64, l: usize| (i64::from(v) * o / l as i64) as i32;
         let sube = |v: i32, o: i64, l: usize| ((i64::from(v) * o + l as i64 - 1) / l as i64).min(o) as i32;

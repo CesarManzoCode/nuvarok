@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/eventos.rs
 depende_de: [biblioteca]
 decisiones: [D-016, D-017, D-021, D-031, D-035, D-044, D-054]
-errores: [E-263, E-314]
+errores: [E-263, E-314, E-462]
 zonas_protegidas:
   - ruta: usuario/linux/src/eventos/epoll.rs#cosechar
     huella: ""
@@ -36,6 +36,10 @@ todos los montajes que lo muestran ([E-314](../errores/E-314.md); 2026-12-24, es
 Los usuarios de System V y de las colas POSIX se traducen con el mapa del espacio
 de usuario.
 
+Al abrir una FIFO se espera al otro lado; una tubería de `pipe`, reabierta por `/dev/fd/N`,
+`/proc/self/fd/N` o `/dev/stdin`, no espera nunca (`Tubo::con_nombre`, [E-462](../errores/E-462.md); 2026-12-30, sin
+probar en la máquina real).
+
 Límites conocidos:
 - `mq_notify` con `SIGEV_THREAD` da `ENOSYS` (pide netlink).
 - `EPOLLEXCLUSIVE` se valida pero despierta a todos.
@@ -61,4 +65,4 @@ aviso simultáneo lo vuelva a meter.
   no se entregó se devuelve.
 
 ## Pruebas
-Ninguna propia todavía.
+`prueba-linux eventos`: tuberías (también reabiertas), `epoll`, `eventfd`, `timerfd` y `signalfd`.

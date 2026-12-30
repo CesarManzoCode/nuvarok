@@ -166,7 +166,7 @@ pub fn imagen(vista: &mut Vista, r: &mut Recursos, tam: (i32, i32)) -> Option<Co
     let mut pixeles = lienzo_limpio(w, h)?;
     let mut l = Lienzo::nuevo(&mut pixeles, w as u32, h as u32, w as usize)?;
     vista.pintar(&mut l, r);
-    Some(Contenido { pixeles, ancho: w, alto: h, translucido: true })
+    Some(Contenido { pixeles, ancho: w, alto: h, translucido: true, ..Contenido::default() })
 }
 
 /// Una vista y la capa en que se ve.

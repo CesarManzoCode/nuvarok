@@ -210,6 +210,7 @@ impl Consola {
         let v = &self.vestido;
         let (texto, fondo) = (v.frente.unwrap_or(texto), v.fondo.unwrap_or(fondo));
         (contenido.ancho, contenido.alto, contenido.translucido) = (ancho, alto, v.opacidad < 100);
+        contenido.marca.toda();
         self.escala = escala;
         self.rejilla.colores(texto, fondo);
         // Lo que un programa haya puesto manda sobre lo configurado.

@@ -2,7 +2,7 @@
 
 use crate::senal;
 use crate::sis::{self, Espera, POLLHUP, POLLIN, POLLOUT, R, Tiempo, n};
-use crate::{decir, exigir};
+use crate::{decir, exigir, ruta};
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -71,7 +71,30 @@ fn tuberias() -> R {
     sis::cerrar(lee, "cerrar la punta de leer")?;
     senal::ignorar(senal::PIPE)?;
     sis::escribir(escribe, b"x").da(sis::EPIPE, "escribir sin lectores con SIGPIPE ignorada")?;
-    sis::cerrar(escribe, "cerrar")
+    sis::cerrar(escribe, "cerrar")?;
+    reabrir_tuberias()
+}
+
+/// Lo que hacen `cat /dev/stdin` y `<(orden)`: reabrir una tubería por su descriptor no
+/// espera a nadie, tampoco si quien escribía ya terminó.
+fn reabrir_tuberias() -> R {
+    let mut b = [0u8; 16];
+    for carpeta in ["/proc/self/fd", "/dev/fd"] {
+        decir!("paso: reabrir una tubería por {}", carpeta);
+        let (lee, escribe) = sis::tubo(0)?;
+        let otra = sis::abrir(&ruta!("{}/{}", carpeta, escribe), 1, 0).en("reabrir la punta de escribir")?;
+        sis::escribir(otra, b"datos").en("escribir en la punta reabierta")?;
+        sis::cerrar(otra, "cerrar la reabierta")?;
+        sis::cerrar(escribe, "cerrar la punta de escribir")?;
+        let otra = sis::abrir(&ruta!("{}/{}", carpeta, lee), 0, 0).en("reabrir la de leer sin escritores")?;
+        let k = sis::leer(otra, &mut b).en("leer de la punta reabierta")? as usize;
+        exigir!(&b[..k] == b"datos", "de la reabierta se esperaba «datos» y salió «{}»", sis::texto(&b[..k]));
+        let k = sis::leer(otra, &mut b).en("leer hasta el final")?;
+        exigir!(k == 0, "sin escritores se esperaba el final y salieron {} bytes", k);
+        sis::cerrar(otra, "cerrar la reabierta")?;
+        sis::cerrar(lee, "cerrar la punta de leer")?;
+    }
+    Ok(())
 }
 
 fn con_epoll() -> R {

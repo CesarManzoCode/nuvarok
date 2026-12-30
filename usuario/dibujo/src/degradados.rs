@@ -56,6 +56,11 @@ impl Degradado {
         Degradado { tipo, tabla: tabla.into_boxed_slice(), opaco }
     }
 
+    /// Sus 257 colores, de principio a fin: azul, verde, rojo y alfa en 8.8.
+    pub fn tabla(&self) -> &[u64] {
+        &self.tabla
+    }
+
     #[inline(always)]
     fn color(&self, t: i64, x: i32, y: i32) -> u32 {
         let umbral = TRAMADO[(y & 3) as usize][(x & 3) as usize] * 16;

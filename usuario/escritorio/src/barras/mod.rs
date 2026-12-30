@@ -438,6 +438,7 @@ impl Barras {
             ancho: rect.ancho,
             alto: rect.alto,
             translucido: true,
+            ..Contenido::default()
         };
         if !oculta {
             let id = self.barras[i].id;
@@ -548,6 +549,7 @@ impl Barras {
             ancho,
             alto,
             translucido: true,
+            ..Contenido::default()
         };
         self.pintar(id, &mut contenido, l.recursos, &[]);
         Some((if en_su_sitio { Cambio::Repintar(contenido) } else { Cambio::Poner(contenido) }, pant))

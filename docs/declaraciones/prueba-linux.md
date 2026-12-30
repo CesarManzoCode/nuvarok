@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/prueba-linux
 depende_de: []
 decisiones: [D-011, D-029, D-035, D-038]
-errores: []
+errores: [E-462]
 zonas_protegidas:
   - ruta: usuario/prueba-linux/src/main.rs#global_asm
     huella: ""

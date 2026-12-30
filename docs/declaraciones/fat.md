@@ -5,12 +5,12 @@ capa: pieza
 codigo: usuario/fat
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-076]
+errores: [E-076, E-463]
 zonas_protegidas:
   - ruta: usuario/fat/src/volumen.rs#Geometria::leer
     huella: ""
     motivo: "Decide si un volumen es FAT y de qué variante, y valida cada número del sector de arranque antes de leer nada más. Aflojar una regla deja que una cuenta mal hecha lea o escriba fuera del volumen."
-  - ruta: usuario/fat/src/lib.rs#poner_fat
+  - ruta: usuario/fat/src/lib.rs#apuntar_fat
     huella: ""
     motivo: "Escribe una entrada de la FAT: en FAT12 comparte bytes con la vecina y en FAT32 conserva los 4 bits altos. Un error aquí corrompe cadenas ajenas sin que nada lo diga hasta mucho después."
   - ruta: usuario/fat/src/nombres.rs#POSICIONES_LARGAS
@@ -100,7 +100,8 @@ una entrada por su nombre largo o por su nombre corto.
 
 Todo cambio queda escrito en el aparato al volver la operación. Desde el
 2026-12-23 (escrito, sin probar en la máquina real) se guarda en memoria para
-no releerlo: un tramo de 32 KiB de la FAT activa (los cambios se escriben a la
+no releerlo: un tramo de 32 KiB de la FAT activa (lo que cambia una operación se
+escribe de una vez por tramo y en cada copia, [E-463](../errores/E-463.md); los cambios se escriben a la
 vez en cada copia), hasta 32 cadenas de clústeres ya recorridas (se olvidan al
 escribir la FAT) y hasta 32 directorios ya interpretados (se olvidan con
 cualquier escritura). Datos y directorios seguidos en el aparato se piden en
@@ -217,9 +218,9 @@ clúster en cero (hasta 65536 entradas); la raíz fija de FAT12/16 no crece
 
 ### Asignación
 Primer clúster libre desde el último asignado (o el de FSInfo), dando la
-vuelta al final. Cada clúster nuevo se marca fin de cadena y después se
-engancha al anterior. Si una escritura se queda sin espacio a mitad, los
-clústeres que tomó se devuelven y el archivo queda como estaba.
+vuelta al final. Los clústeres nuevos de una escritura se encadenan y se escriben
+juntos, y al final se enganchan al archivo: un corte en medio solo los pierde. Si
+no hay espacio para todos, se devuelven y el archivo queda como estaba.
 
 ## Lo que no hace
 - No sirve archivos a otros programas: no usa canales ni el paginador de
@@ -244,7 +245,7 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
 ## No tocar sin revisar
 - `volumen.rs#Geometria::leer`: cada regla de validación protege a todo lo
   demás de leer o escribir fuera del volumen.
-- `lib.rs#poner_fat`: los bytes compartidos de FAT12 y los 4 bits altos de
+- `lib.rs#apuntar_fat`: los bytes compartidos de FAT12 y los 4 bits altos de
   FAT32.
 - `nombres.rs#POSICIONES_LARGAS`: el formato de las entradas largas que lee
   cualquier otro sistema.
@@ -255,7 +256,7 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
   antes de engancharlo; al truncar a cero, la entrada queda sin clúster antes
   de liberar. Si algo se corta en medio, quedan clústeres perdidos (que
   `comprobar` cuenta), nunca una entrada que apunta a clústeres libres.
-- **Lo recordado.** La FAT solo se escribe por `fat_poner` y lo demás solo por
+- **Lo recordado.** La FAT solo se cambia por `fat_poner` y se escribe por `asentar_fat`, que ninguna operación deja pendiente, y lo demás solo por
   `escribir_sector`: ahí se olvida lo recordado. Una escritura al aparato por
   otro camino dejaría cadenas o directorios viejos.
 - **Cadenas rotas.** Toda cadena se recorre con límite (la cantidad de

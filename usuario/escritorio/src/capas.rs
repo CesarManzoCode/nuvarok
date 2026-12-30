@@ -294,13 +294,17 @@ impl Capas {
     }
 
     /// Nueva, o la reemplaza si ya está. `ahora`, en nanosegundos.
-    pub fn poner(&mut self, c: Capa, danos: &mut DanosDelPlano, ahora: u64) {
+    pub fn poner(&mut self, mut c: Capa, danos: &mut DanosDelPlano, ahora: u64) {
         let regla = self.regla_de(&c.nombre);
         let pantalla = self.pantalla(c.vista);
         let i = match self.lugar(c.id) {
             Some(i) => {
                 self.ensuciar(i, danos);
                 let p = &mut self.puestas[i];
+                // Para la gráfica sigue siendo la misma imagen.
+                let mut antes = core::mem::take(&mut p.capa.contenido);
+                antes.cambiar_por(core::mem::take(&mut c.contenido));
+                c.contenido = antes;
                 (p.capa, p.regla) = (c, regla);
                 if core::mem::take(&mut p.yendose) {
                     let m = if regla.animar { self.movimientos.clone() } else { Movimientos::default() };
@@ -334,6 +338,7 @@ impl Capas {
     pub fn repintar(&mut self, id: u64, danos: &mut DanosDelPlano, f: impl FnOnce(&mut Contenido) -> Rect) {
         let Some(p) = self.puestas.iter_mut().find(|p| p.capa.id == id) else { return };
         let r = f(&mut p.capa.contenido);
+        p.capa.contenido.marca.ensuciar(r);
         let v = p.visto;
         if (v.ancho, v.alto) != (p.capa.rect.ancho, p.capa.rect.alto) {
             danos.agregar(v);

@@ -308,6 +308,9 @@ pub struct Fat<A: AparatoBloques> {
     /// Sectores seguidos de la FAT activa: (índice del primero dentro de la
     /// FAT, bytes).
     cache_fat: Option<(u32, Vec<u8>)>,
+    /// Del primero al último de esos sectores que falta escribir. Ninguna operación
+    /// vuelve sin asentarlos (`asentar_fat`).
+    fat_sucia: Option<(u32, u32)>,
     /// Cadenas ya recorridas, por su primer clúster. Se vacía al escribir la
     /// FAT (`fat_poner`).
     cadenas: BTreeMap<u32, Rc<Vec<u32>>>,
@@ -344,6 +347,7 @@ impl<A: AparatoBloques> Fat<A> {
             proximo: 2,
             g,
             cache_fat: None,
+            fat_sucia: None,
             cadenas: BTreeMap::new(),
             listados: BTreeMap::new(),
             libres: None,
@@ -432,6 +436,7 @@ impl<A: AparatoBloques> Fat<A> {
         if self.aparato.solo_lectura() {
             return Ok(());
         }
+        self.asentar_fat()?;
         if self.fsinfo_pendiente {
             if let Some(s) = self.g.sector_fsinfo {
                 let libres = self.clusteres_libres()?;
@@ -572,7 +577,7 @@ impl<A: AparatoBloques> Fat<A> {
             self.insertar(padre, &nombre, corta)
         });
         if let Err(e) = resultado {
-            let _ = self.liberar(c);
+            let _ = self.liberar(&[c]);
             return Err(e);
         }
         Ok(())
@@ -746,9 +751,7 @@ impl<A: AparatoBloques> Fat<A> {
         // Lo que sobra no cambia lo que se ve: las ranuras largas del origen
         // y el espacio del destino viejo.
         self.borrar_ranuras(&ho)?;
-        for &c in cadena_vieja.iter() {
-            self.liberar(c)?;
-        }
+        self.liberar(&cadena_vieja)?;
         if let Some((s, mut sector)) = arriba {
             poner_cluster(&mut sector[32..64], self.cluster_de_dir(padre_d));
             self.escribir_sector(s, &sector)?;
@@ -859,10 +862,7 @@ impl<A: AparatoBloques> Fat<A> {
         // Primero la entrada: si algo se corta en medio, quedan clústeres
         // perdidos y no una entrada que apunta a clústeres libres.
         self.borrar_ranuras(&h)?;
-        for &c in cadena.iter() {
-            self.liberar(c)?;
-        }
-        Ok(())
+        self.liberar(&cadena)
     }
 
     /// Recorre todos los directorios y la FAT y dice si coinciden.
@@ -981,6 +981,7 @@ impl<A: AparatoBloques> Fat<A> {
         {
             return Ok((indice - primero) as usize * bps);
         }
+        self.asentar_fat()?;
         let por_ventana = (BYTES_VENTANA_FAT / self.g.bytes_sector).max(1);
         let mut primero = indice - indice % por_ventana;
         let cuantos = por_ventana.min(self.g.sectores_fat - primero);
@@ -1010,15 +1011,11 @@ impl<A: AparatoBloques> Fat<A> {
         Ok(datos[base + (desplazamiento % bps) as usize])
     }
 
-    /// Escribe bytes de la FAT en la caché y en cada copia que se usa.
+    /// Cambia bytes de la FAT en la caché; `asentar_fat` los lleva al aparato.
     fn fat_poner(&mut self, desplazamiento: u64, bytes: &[u8]) -> R<()> {
         self.cadenas.clear();
         self.listados.clear();
         let bps = self.g.bytes_sector as u64;
-        let (primera, fin) = match self.g.fat_activa {
-            Some(n) => (n, n + 1),
-            None => (0, self.g.cantidad_fats),
-        };
         let mut i = 0;
         while i < bytes.len() {
             let pos = desplazamiento + i as u64;
@@ -1031,12 +1028,27 @@ impl<A: AparatoBloques> Fat<A> {
                 p += 1;
                 i += 1;
             }
-            for copia in primera..fin {
-                let s = self.fat_inicio(copia) + indice as u64;
-                let (_, datos) = self.cache_fat.as_ref().expect("caché de la FAT cargada");
-                self.aparato.escribir(s, &datos[base..base + bps as usize])?;
-            }
+            let (a, b) = self.fat_sucia.unwrap_or((indice, indice));
+            self.fat_sucia = Some((a.min(indice), b.max(indice)));
         }
+        Ok(())
+    }
+
+    /// Escribe de una vez, en cada copia que se usa, lo que cambió de la FAT.
+    fn asentar_fat(&mut self) -> R<()> {
+        let (Some((a, b)), Some((primero, _))) = (self.fat_sucia, &self.cache_fat) else { return Ok(()) };
+        let bps = self.g.bytes_sector as usize;
+        let tramo = (a - primero) as usize * bps..(b + 1 - primero) as usize * bps;
+        let (primera, fin) = match self.g.fat_activa {
+            Some(n) => (n, n + 1),
+            None => (0, self.g.cantidad_fats),
+        };
+        for copia in primera..fin {
+            let s = self.fat_inicio(copia) + a as u64;
+            let (_, datos) = self.cache_fat.as_ref().expect("caché de la FAT cargada");
+            self.aparato.escribir(s, &datos[tramo.clone()])?;
+        }
+        self.fat_sucia = None;
         Ok(())
     }
 
@@ -1059,7 +1071,15 @@ impl<A: AparatoBloques> Fat<A> {
         }
     }
 
+    /// Cambia una entrada de la FAT y la deja escrita.
     fn poner_fat(&mut self, c: u32, v: u32) -> R<()> {
+        self.apuntar_fat(c, v)?;
+        self.asentar_fat()
+    }
+
+    /// Cambia una entrada de la FAT. Quien cambia muchas llama después a
+    /// `asentar_fat`: una por una son dos escrituras cada una.
+    fn apuntar_fat(&mut self, c: u32, v: u32) -> R<()> {
         match self.g.tipo {
             TipoFat::Fat12 => {
                 let d = c as u64 + c as u64 / 2;
@@ -1116,6 +1136,40 @@ impl<A: AparatoBloques> Fat<A> {
 
     /// Toma un clúster libre, lo marca fin de cadena y lo engancha a `previo`.
     fn asignar(&mut self, previo: Option<u32>) -> R<u32> {
+        let c = self.asignar_cadena(1)?[0];
+        if let Some(p) = previo {
+            self.poner_fat(p, c)?;
+        }
+        Ok(c)
+    }
+
+    /// Toma `cuantos` clústeres libres y los deja encadenados y escritos. Nada llega a
+    /// ellos hasta que el llamador los engancha: un corte en medio solo los pierde.
+    fn asignar_cadena(&mut self, cuantos: usize) -> R<Vec<u32>> {
+        let mut nuevos: Vec<u32> = Vec::with_capacity(cuantos);
+        let mut tomar = |yo: &mut Self| -> R<()> {
+            while nuevos.len() < cuantos {
+                let c = yo.tomar_cluster()?;
+                let previo = nuevos.last().copied();
+                nuevos.push(c);
+                if let Some(p) = previo {
+                    yo.apuntar_fat(p, c)?;
+                }
+            }
+            yo.asentar_fat()
+        };
+        match tomar(self) {
+            Ok(()) => Ok(nuevos),
+            Err(e) => {
+                // Lo recién tomado se devuelve.
+                self.liberar(&nuevos)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Un clúster libre, ya marcado fin de cadena; falta `asentar_fat`.
+    fn tomar_cluster(&mut self) -> R<u32> {
         if self.libres == Some(0) {
             return Err(ErrorFat::SinEspacio);
         }
@@ -1124,10 +1178,7 @@ impl<A: AparatoBloques> Fat<A> {
         for _ in 0..self.g.clusteres {
             if self.entrada_fat(c)? == 0 {
                 let fin = self.g.fin_de_cadena();
-                self.poner_fat(c, fin)?;
-                if let Some(p) = previo {
-                    self.poner_fat(p, c)?;
-                }
+                self.apuntar_fat(c, fin)?;
                 if let Some(n) = self.libres.as_mut() {
                     *n -= 1;
                 }
@@ -1141,13 +1192,21 @@ impl<A: AparatoBloques> Fat<A> {
         Err(ErrorFat::SinEspacio)
     }
 
-    fn liberar(&mut self, c: u32) -> R<()> {
-        self.poner_fat(c, 0)?;
-        if let Some(n) = self.libres.as_mut() {
-            *n += 1;
+    /// Suelta esos clústeres. Si algo falla, los que ya se soltaron quedan escritos.
+    fn liberar(&mut self, cuales: &[u32]) -> R<()> {
+        let mut hecho = Ok(());
+        for &c in cuales {
+            hecho = self.apuntar_fat(c, 0);
+            if hecho.is_err() {
+                break;
+            }
+            if let Some(n) = self.libres.as_mut() {
+                *n += 1;
+            }
+            self.fsinfo_pendiente = true;
         }
-        self.fsinfo_pendiente = true;
-        Ok(())
+        let escrito = self.asentar_fat();
+        hecho.and(escrito)
     }
 
     /// Deja la cadena con `quedan` clústeres y libera el resto. Si no queda
@@ -1163,10 +1222,7 @@ impl<A: AparatoBloques> Fat<A> {
             let fin = self.g.fin_de_cadena();
             self.poner_fat(cadena[quedan - 1], fin)?;
         }
-        for &c in &cadena[quedan..] {
-            self.liberar(c)?;
-        }
-        Ok(())
+        self.liberar(&cadena[quedan..])
     }
 
     fn poner_en_cero(&mut self, c: u32) -> R<()> {
@@ -1610,22 +1666,13 @@ impl<A: AparatoBloques> Fat<A> {
         let cadena = Rc::make_mut(&mut recorrida);
         let habia = cadena.len();
         let necesarios = fin.div_ceil(bc) as usize;
-        while cadena.len() < necesarios {
-            match self.asignar(cadena.last().copied()) {
-                Ok(c) => cadena.push(c),
-                Err(e) => {
-                    // Lo recién tomado se devuelve; el archivo queda como estaba.
-                    let nuevos: Vec<u32> = cadena[habia..].to_vec();
-                    if habia > 0 && !nuevos.is_empty() {
-                        let fin_cadena = self.g.fin_de_cadena();
-                        self.poner_fat(cadena[habia - 1], fin_cadena)?;
-                    }
-                    for c in nuevos {
-                        self.liberar(c)?;
-                    }
-                    return Err(e);
-                }
+        if habia < necesarios {
+            // Si no caben, el archivo queda como estaba.
+            let nuevos = self.asignar_cadena(necesarios - habia)?;
+            if let Some(&p) = cadena.last() {
+                self.poner_fat(p, nuevos[0])?;
             }
+            cadena.extend_from_slice(&nuevos);
         }
         if habia == 0 {
             poner_cluster(&mut h.crudo, cadena[0]);

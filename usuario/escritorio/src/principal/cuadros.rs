@@ -205,7 +205,10 @@ impl Escritorio {
                 toques: &self.efectos.toques_hoy,
             };
             let danos = &mut self.danos.otras[i].1;
+            let de = self.pantalla.extras[i].clave.0;
+            let taller = self.pantalla.taller(Some(de));
             let compositor = &mut self.pantalla.extras[i].compositor;
+            compositor.elegir(taller.as_ref(), &self.efectos.remate(i + 1, momento), danos);
             compositor.preparar(&escena, danos);
             compositor.pintar(&escena, danos);
             compositor.rematar(&self.efectos.remate(i + 1, momento), danos);
@@ -214,6 +217,8 @@ impl Escritorio {
             }
             let hecho = self.pantalla.presentar_en(i, danos);
             danos.limpiar();
+            let causa = self.pantalla.extras.get_mut(i).and_then(|e| e.compositor.sin_grafica.take());
+            self.pantalla.avisos.extend(causa);
             if hecho.is_ok() {
                 if let Some(m) = &mut midiendo {
                     m.copiado();
@@ -257,13 +262,24 @@ impl Escritorio {
             ms: momento / 1_000_000,
             toques: &self.efectos.toques_hoy,
         };
+        let taller = self.pantalla.taller(None);
+        self.compositor.elegir(taller.as_ref(), &self.efectos.remate(0, momento), &mut self.danos.principal);
         self.compositor.preparar(&escena, &mut self.danos.principal);
-        self.compositor.pintar(&escena, &self.danos.principal);
+        self.compositor.pintar(&escena, &mut self.danos.principal);
         self.compositor.rematar(&self.efectos.remate(0, momento), &mut self.danos.principal);
         if let Some(m) = &mut midiendo {
             m.compuesto(&self.compositor, &self.danos.principal, self.items.len());
         }
-        let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos.principal);
+        let presentado = self.pantalla.presentar(&mut self.compositor, &self.danos.principal);
+        if let Some(causa) = self.compositor.sin_grafica.take() {
+            self.pantalla.avisos.push(causa);
+            if presentado.is_err() {
+                // No se pudo llevar a la pantalla: este mismo cuadro lo hace el procesador.
+                self.pantalla.repintar();
+                self.danos.principal.todo();
+                return self.cuadro_principal(momento, animado);
+            }
+        }
         if let Some(m) = &mut midiendo {
             m.copiado();
         }

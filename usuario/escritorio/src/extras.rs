@@ -1,7 +1,7 @@
 //! Las pantallas que no son la principal: cada una con su modo, su escala, su giro,
 //! su color y sus dos superficies, en la gráfica que tenga el monitor. Lo que se
-//! dibuja pasa a su superficie con el procesador, así una gráfica puede mostrar lo
-//! que otra no alcanza a ver.
+//! dibuja pasa a su superficie con la gráfica que lo compuso o, si es otra, con el
+//! procesador: así una puede mostrar lo que otra no alcanza a ver.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -304,8 +304,16 @@ impl Extra {
             p.sumar(danos);
         }
         let i = self.oculta;
+        match self.compositor.entregar(&self.superficies[i], Some(&self.paso), self.pendientes[i].zonas()) {
+            Ok(true) => {}
+            Ok(false) => self.paso.pasar(&self.superficies[i], self.compositor.pixeles(), self.pendientes[i].zonas()),
+            // El cuadro que sigue lo hace el procesador.
+            Err(e) => {
+                self.repintar();
+                return Err((e, false));
+            }
+        }
         let s = &self.superficies[i];
-        self.paso.pasar(s, self.compositor.pixeles(), self.pendientes[i].zonas());
         let (grafica, conector) = self.clave;
         let mut cambio = CambioPantalla { planos: alloc::vec![CambioPlano::imagen(s.id())], ..CambioPantalla::de(conector) };
         let enciende = !self.encendida;
@@ -364,6 +372,9 @@ impl Extra {
     pub fn apagar(mut self, video: &Cliente) {
         self.sin_imagen(video);
         for s in self.superficies {
+            if let Some(t) = self.compositor.taller() {
+                t.borrow_mut().olvidar(s.id());
+            }
             let _ = video.destruir(s);
         }
     }

@@ -248,6 +248,7 @@ impl Adornos {
         }
         en.pixeles.resize(n, 0);
         (en.ancho, en.alto) = (ancho, alto);
+        en.marca.toda();
         *de = huella;
         if let Some(mut l) = Lienzo::nuevo(&mut en.pixeles, ancho as u32, alto as u32, ancho as usize) {
             // Todo se coloca como en el marco, y se dibuja desde la esquina del adorno.

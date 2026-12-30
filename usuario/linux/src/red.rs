@@ -885,8 +885,8 @@ fn afinado(c: &Comun, nivel: i32, nombre: i32) -> Option<i32> {
         (sol::SOCKET, so::TIMESTAMP | so::TIMESTAMPNS) => 0,
         (sol::SOCKET, so::SNDLOWAT) => 1,
         // TOS, RECVERR, PKTINFO, MTU_DISCOVER, RECVTTL, RECVTOS, FREEBIND, TRANSPARENT,
-        // BIND_ADDRESS_NO_PORT, LOCAL_PORT_RANGE, HDRINCL, RECVOPTS.
-        (sol::IP, 1 | 3 | 6 | 8 | 11 | 12 | 13 | 15 | 19 | 24 | 51) if inet => 0,
+        // BIND_ADDRESS_NO_PORT, LOCAL_PORT_RANGE, HDRINCL, RECVOPTS, RETOPTS.
+        (sol::IP, 1 | 3 | 6 | 7 | 8 | 11 | 12 | 13 | 15 | 19 | 24 | 51) if inet => 0,
         (sol::IP, 10) if inet => 1,
         (sol::IP, 2) if inet => 64,
         (sol::IP, 33 | 34 | 49) if inet => 1,

@@ -28,7 +28,7 @@ pub(super) fn copiar(memoria: &Memoria, c: &mut Contenido, ancho: i32, alto: i32
         let mut pixeles = Vec::new();
         pixeles.try_reserve_exact(n).map_err(|_| Fallo::nuevo(Error::SinMemoria, "no hay memoria para la ventana"))?;
         pixeles.resize(n, 0);
-        *c = Contenido { pixeles, ancho, alto, translucido: false };
+        c.cambiar_por(Contenido { pixeles, ancho, alto, ..Contenido::default() });
     }
     if zona.vacio() {
         return Ok(zona);
@@ -50,6 +50,7 @@ pub(super) fn copiar(memoria: &Memoria, c: &mut Contenido, ancho: i32, alto: i32
         let i = y as usize * ancho as usize + zona.x as usize;
         translucido = translucido || !dibujo::opaco(&c.pixeles[i..i + zona.ancho as usize]);
     }
+    c.marca.ensuciar(zona);
     c.translucido = if zona == completa { translucido } else { c.translucido || translucido };
     Ok(zona)
 }

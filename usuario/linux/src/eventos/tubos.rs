@@ -126,6 +126,9 @@ impl Interior {
 
 pub struct Tubo {
     nodo: u64,
+    /// Es una FIFO: al abrirla se espera al otro lado. Las de `pipe` no esperan nunca,
+    /// tampoco al reabrirlas por `/dev/fd/N`.
+    con_nombre: bool,
     estado: Mutex<Interior>,
     cola: Cola,
 }
@@ -134,8 +137,9 @@ static SIGUIENTE: AtomicU64 = AtomicU64::new(2);
 /// Las FIFO abiertas, por `(aparato, nodo)`.
 static FIFOS: Mutex<BTreeMap<(u64, u64), Weak<Tubo>>> = Mutex::new(BTreeMap::new());
 
-fn tubo_nuevo() -> Arc<Tubo> {
+fn tubo_nuevo(con_nombre: bool) -> Arc<Tubo> {
     Arc::new(Tubo {
+        con_nombre,
         nodo: SIGUIENTE.fetch_add(1, Ordering::Relaxed),
         estado: Mutex::new(Interior {
             trozos: VecDeque::new(),
@@ -403,7 +407,7 @@ pub fn pipe(h: &Hilo, dir: u64, banderas: u32) -> Res {
     if banderas & !(o::CERRAR_AL_EJECUTAR | o::SIN_ESPERAR | o::DIRECTO) != 0 {
         return Err(Errno::EINVAL);
     }
-    let tubo = tubo_nuevo();
+    let tubo = tubo_nuevo(false);
     let lector = Arc::new(Extremo::nuevo(tubo.clone(), true, false, banderas));
     let escritor = Arc::new(Extremo::nuevo(tubo, false, true, banderas));
     let r = base::poner(h, lector, o::SOLO_LEER, banderas)? as i32;
@@ -433,7 +437,7 @@ pub fn abrir_fifo(h: &Hilo, aparato: u64, nodo: u64, banderas: u32) -> Res<Arc<d
         match fifos.get(&(aparato, nodo)).and_then(Weak::upgrade) {
             Some(t) => t,
             None => {
-                let t = tubo_nuevo();
+                let t = tubo_nuevo(true);
                 fifos.insert((aparato, nodo), Arc::downgrade(&t));
                 t
             }
@@ -456,13 +460,13 @@ fn abrir_extremo(h: &Hilo, tubo: Arc<Tubo>, banderas: u32) -> Res<Arc<dyn Archiv
     let espera = banderas & o::SIN_ESPERAR == 0;
     let (lectores, escritores) = {
         let e = tubo.estado.tomar();
-        if !lee && !espera && e.lectores == 0 {
+        if tubo.con_nombre && !lee && !espera && e.lectores == 0 {
             return Err(Errno::ENXIO);
         }
         (e.lectores_abiertos, e.escritores_abiertos)
     };
     let extremo = Extremo::nuevo(tubo.clone(), lee, escribe, banderas);
-    if espera && !(lee && escribe) {
+    if tubo.con_nombre && espera && !(lee && escribe) {
         esperar(h, &[(&tubo.cola, ev::TODOS)], None, || {
             let e = tubo.estado.tomar();
             let llego = if lee {

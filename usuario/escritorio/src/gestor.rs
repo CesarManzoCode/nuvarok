@@ -16,6 +16,8 @@ mod ventanas;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use dibujo::Rect;
 
@@ -41,7 +43,51 @@ pub mod lado {
 /// Marco más chico al que se puede reducir una flotante.
 const MINIMO: (i32, i32) = (160, 90);
 
-/// Los píxeles que presentó el programa (la copia del escritorio).
+/// Cuál es una imagen y qué cambió de ella desde que se subió a la gráfica. Una copia
+/// es otra.
+#[derive(Debug)]
+pub struct Marca {
+    numero: u64,
+    sucia: Cell<Rect>,
+}
+
+/// Cualquier imagen cabe.
+const ENTERA: Rect = Rect::nuevo(0, 0, i32::MAX, i32::MAX);
+
+impl Default for Marca {
+    fn default() -> Marca {
+        static SIGUIENTE: AtomicU64 = AtomicU64::new(1);
+        Marca { numero: SIGUIENTE.fetch_add(1, Ordering::Relaxed), sucia: Cell::new(ENTERA) }
+    }
+}
+
+impl Clone for Marca {
+    fn clone(&self) -> Marca {
+        Marca::default()
+    }
+}
+
+impl Marca {
+    pub fn numero(&self) -> u64 {
+        self.numero
+    }
+
+    pub fn toda(&self) {
+        self.sucia.set(ENTERA);
+    }
+
+    pub fn ensuciar(&self, r: Rect) {
+        self.sucia.set(self.sucia.get().unir(&r));
+    }
+
+    /// Lo que cambió desde la última vez.
+    pub fn tomar(&self) -> Rect {
+        self.sucia.replace(Rect::default())
+    }
+}
+
+/// Los píxeles que presentó el programa (la copia del escritorio). Quien los cambia lo
+/// dice en `marca`.
 #[derive(Clone, Debug, Default)]
 pub struct Contenido {
     pub pixeles: Vec<u32>,
@@ -49,6 +95,16 @@ pub struct Contenido {
     pub alto: i32,
     /// Tiene algún píxel que deja ver lo de atrás.
     pub translucido: bool,
+    pub marca: Marca,
+}
+
+impl Contenido {
+    /// Pasa a ser `otro` sin dejar de ser la misma imagen para la gráfica.
+    pub fn cambiar_por(&mut self, otro: Contenido) {
+        let marca = core::mem::take(&mut self.marca);
+        marca.toda();
+        *self = Contenido { marca, ..otro };
+    }
 }
 
 /// Algo que va de un valor a otro: desde cuál, cuándo empezó y cómo.

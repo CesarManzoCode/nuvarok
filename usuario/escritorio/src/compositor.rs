@@ -1,10 +1,13 @@
-//! Compone el cuadro en memoria normal del programa, solo donde hay daño: el
-//! fondo y su versión desenfocada se calculan una vez, y el resto se recorre
-//! por renglones. Nunca lee la memoria de video.
+//! Compone el cuadro, solo donde hay daño: el fondo y su versión desenfocada se
+//! calculan una vez. Con una gráfica que pueda, el resto lo dibuja ella (`grafica`);
+//! si no, se recorre por renglones en memoria normal del programa, sin leer nunca la
+//! de video.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::ops::Range;
 
 use aspecto::Fuente as DePintura;
@@ -30,6 +33,16 @@ use crate::estilo::Estilo;
 use crate::gestor::{Contenido, Gestor, Item, Ventana};
 use crate::medida::{Cronometro, pintando};
 use crate::sombreador::{self, Programa};
+use crate::tono;
+use grafica::{Final, Grafica};
+pub use grafica::{aviso, comprobar};
+use taller::Taller;
+use video::cliente::Superficie;
+
+mod grafica;
+#[rustfmt::skip]
+mod programas;
+pub mod taller;
 
 /// El alfa desde el que una ventana que aparece lleva su sombra.
 const CON_SOMBRA: u32 = 96;
@@ -384,6 +397,11 @@ pub struct Compositor {
     /// Lo que se muestra si a lo compuesto se le hace algo más (vacío si no).
     salida: Vec<u32>,
     rematado: (i32, (i64, i64), Option<Filtro>),
+    suave: bool,
+    /// Con ella el lienzo está en su memoria y los de aquí no se usan.
+    grafica: Option<Grafica>,
+    /// Por qué se dejó de usar, hasta que se cuente.
+    pub sin_grafica: Option<String>,
     /// En qué se fue el último cuadro y los desenfoques que se rehicieron en él.
     pub reloj: Cronometro,
     pub desenfoques: u16,
@@ -422,6 +440,9 @@ impl Compositor {
             vidrio: Vec::new(),
             salida: Vec::new(),
             rematado: (65536, (0, 0), None),
+            suave: true,
+            grafica: None,
+            sin_grafica: None,
             reloj: Cronometro::default(),
             desenfoques: 0,
         };
@@ -465,6 +486,9 @@ impl Compositor {
         for t in self.traseros.iter_mut().filter(|t| t.del_fondo) {
             t.vale = false;
         }
+        if let Some(g) = &mut self.grafica {
+            g.fondo_viejo = true;
+        }
         if desenfocar && self.cristalero.reducir(&self.fondo, ancho as usize, todo, &self.cristal, &mut self.borroso) {
             self.cristalero.desenfocar(&mut self.borroso, &self.cristal);
         } else {
@@ -478,6 +502,63 @@ impl Compositor {
         self.traseros.iter().filter(|t| !t.visto.vacio()).map(|t| (t.id, t.visto))
     }
 
+    /// Antes de cada cuadro: lo compone la gráfica de `taller`, si lo hay y ella puede
+    /// con todo lo que lleva, o el procesador. Al pasar de una a otro se dibuja entero.
+    pub fn elegir(&mut self, taller: Option<&Rc<RefCell<Taller>>>, r: &Remate<'_>, danos: &mut Danos) {
+        // Los programas de pantalla de la persona los corre el procesador.
+        let taller = taller.filter(|t| r.programa.is_none() && t.borrow().sano());
+        let es_ella = match (&self.grafica, taller) {
+            (Some(g), Some(t)) => Rc::ptr_eq(g.taller(), t),
+            (None, None) => true,
+            _ => false,
+        };
+        if es_ella {
+            return;
+        }
+        self.grafica = None;
+        if let Some(t) = taller {
+            match Grafica::nueva(t, self.ancho, self.alto) {
+                Ok(g) => self.grafica = Some(g),
+                Err(e) => {
+                    t.borrow_mut().rendirse(&e);
+                    self.sin_grafica = Some(aviso(&e));
+                }
+            }
+        }
+        self.traseros.clear();
+        self.salida = Vec::new();
+        self.rematado = (65536, (0, 0), None);
+        danos.todo();
+    }
+
+    /// Con lo que lo compone la gráfica, si es ella.
+    pub fn taller(&self) -> Option<&Rc<RefCell<Taller>>> {
+        self.grafica.as_ref().map(Grafica::taller)
+    }
+
+    fn caer(&mut self, causa: String) {
+        if let Some(g) = self.grafica.take() {
+            g.taller().borrow_mut().rendirse(&causa);
+        }
+        self.sin_grafica = Some(aviso(&causa));
+        self.traseros.clear();
+        self.rematado = (65536, (0, 0), None);
+    }
+
+    /// Lleva `zonas` a la superficie de una pantalla, por su camino si lo tiene. `false`:
+    /// lo compuesto está en `pixeles`. Si falla, hay que componer todo otra vez.
+    pub fn entregar(&mut self, s: &Superficie, paso: Option<&tono::Paso>, zonas: &[Rect]) -> Result<bool, String> {
+        let Some(g) = &mut self.grafica else { return Ok(false) };
+        let (factor, esquina, filtro) = self.rematado;
+        match g.entregar(s, paso, &Final { factor, esquina, filtro, suave: self.suave }, zonas) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.caer(e.clone());
+                Err(e)
+            }
+        }
+    }
+
     /// Antes de pintar: lo que se desenfoca sobre otras ventanas necesita que
     /// se rehaga entero si algo cambió en él.
     pub fn preparar(&mut self, escena: &Escena<'_>, danos: &mut Danos) {
@@ -487,7 +568,8 @@ impl Compositor {
         if escena.estilo.desenfoque && !escena.escondido() {
             let variante = escena.estilo.efectos.desenfoque.variante;
             let con_variante = variante != Variante::Ninguna;
-            let nitido = !variante.suave() && (variante.viva() || variante.dura() != 0);
+            // La gráfica hace la variante al pintarla: no hay que recomponer lo de debajo.
+            let nitido = self.grafica.is_none() && !variante.suave() && (variante.viva() || variante.dura() != 0);
             // En el orden en que se pintan: lo de abajo decide antes que lo de encima.
             let mut debajo = Vec::new();
             for p in escena.capas(Nivel::Fondo, Nivel::Abajo) {
@@ -582,15 +664,29 @@ impl Compositor {
         }
     }
 
-    pub fn pintar(&mut self, escena: &Escena<'_>, danos: &Danos) {
-        let zonas = danos.zonas();
-        if zonas.is_empty() {
+    pub fn pintar(&mut self, escena: &Escena<'_>, danos: &mut Danos) {
+        if danos.vacio() {
             return;
         }
+        if let Some(mut g) = self.grafica.take() {
+            match g.pintar(self, escena, danos.zonas()) {
+                Ok(()) => {
+                    self.grafica = Some(g);
+                    return;
+                }
+                Err(e) => {
+                    self.grafica = Some(g);
+                    self.caer(e);
+                    danos.todo();
+                    self.preparar(escena, danos);
+                }
+            }
+        }
+        let zonas = danos.zonas();
         let toca = |r: Rect| zonas.iter().any(|z| !z.cruzar(&r).vacio());
         self.vestir_vivos(escena, zonas);
         self.reloj.parte(parte::DESENFOCAR);
-        let mut pasos = self.pasos(escena, &toca);
+        let mut pasos = self.pasos(escena, &toca, false);
         self.reloj.parte(parte::PREPARAR);
 
         // Un desenfoque por rehacer necesita ver compuesto lo que tiene debajo: hasta él
@@ -718,7 +814,8 @@ impl Compositor {
     }
 
     /// Todo lo que hay que pintar donde algo cambió, de atrás hacia delante.
-    fn pasos<'e>(&mut self, escena: &Escena<'e>, toca: &impl Fn(Rect) -> bool) -> Vec<Paso<'e>> {
+    /// `con_grafica`: el color de la sombra se le pone al pintarla, sea cual sea.
+    fn pasos<'e>(&mut self, escena: &Escena<'e>, toca: &impl Fn(Rect) -> bool, con_grafica: bool) -> Vec<Paso<'e>> {
         let mut pasos = Vec::new();
         let ef = &escena.estilo.efectos;
         // Bloqueada: nada de lo que hay detrás llega a la pantalla.
@@ -751,7 +848,7 @@ impl Compositor {
             let radio = if item.escala == 65536 { c.radio } else { ((i64::from(c.radio) * i64::from(item.escala)) >> 16) as i32 };
             let sombra = c.sombra.then(|| {
                 let s = &ef.sombra;
-                let alfa = if negra(s).is_some() { (s.pintas.activa.colores().0 >> 24) as u8 } else { 255 };
+                let alfa = if !con_grafica && negra(s).is_some() { (s.pintas.activa.colores().0 >> 24) as u8 } else { 255 };
                 self.guardado.sombra(s, radio, alfa)
             });
             let brilla = c.v.aspecto.resplandor.unwrap_or(escena.gestor.con_adornos(c.v));
@@ -868,6 +965,9 @@ impl Compositor {
 
     /// Si hay que rematar aunque nada de lo compuesto cambie.
     pub fn falta_rematar(&self, r: &Remate<'_>) -> bool {
+        if self.grafica.is_some() && r.programa.is_none() {
+            return self.rematado != (r.factor.max(65536), r.esquina, r.filtro);
+        }
         if r.nada() {
             return !self.salida.is_empty();
         }
@@ -885,6 +985,18 @@ impl Compositor {
     }
 
     fn rematar_en(&mut self, r: &Remate<'_>, danos: &mut Danos) {
+        if self.grafica.is_some() {
+            // Se hace al entregarlo; aquí solo cambia qué hay que entregar.
+            let hecho = (r.factor.max(65536), r.esquina, r.filtro);
+            self.suave = r.suave;
+            if self.rematado != hecho {
+                self.rematado = hecho;
+                danos.todo();
+            } else if hecho.0 != 65536 {
+                acercar(danos, hecho.0, r.esquina);
+            }
+            return;
+        }
         if r.nada() {
             if !self.salida.is_empty() {
                 self.salida = Vec::new();
@@ -906,17 +1018,7 @@ impl Compositor {
             self.rematado = hecho;
             danos.todo();
         } else if factor != 65536 {
-            // De lo compuesto a donde se ve.
-            let mut zonas = [Rect::default(); 16];
-            let n = danos.zonas().len().min(zonas.len());
-            zonas[..n].copy_from_slice(&danos.zonas()[..n]);
-            danos.limpiar();
-            let situar = |v: i32, de: i64| (((i64::from(v) << 16) - de) * i64::from(factor) >> 32) as i32;
-            for z in &zonas[..n] {
-                let (x, y) = (situar(z.x - 1, r.esquina.0) - 1, situar(z.y - 1, r.esquina.1) - 1);
-                let (fx, fy) = (situar(z.derecha() + 1, r.esquina.0) + 2, situar(z.abajo() + 1, r.esquina.1) + 2);
-                danos.agregar(Rect::nuevo(x, y, fx - x, fy - y));
-            }
+            acercar(danos, factor, r.esquina);
         }
         let (ancho, alto) = (self.ancho as usize, self.alto as usize);
         let paso = (1i64 << 32) / i64::from(factor);
@@ -971,6 +1073,34 @@ impl Compositor {
             }
         });
     }
+}
+
+/// Pasa los daños de lo compuesto a donde se ven con la pantalla acercada.
+fn acercar(danos: &mut Danos, factor: i32, esquina: (i64, i64)) {
+    let zonas = danos.zonas().to_vec();
+    danos.limpiar();
+    let situar = |v: i32, de: i64| (((i64::from(v) << 16) - de) * i64::from(factor) >> 32) as i32;
+    for z in zonas {
+        let (x, y) = (situar(z.x - 1, esquina.0) - 1, situar(z.y - 1, esquina.1) - 1);
+        let (fx, fy) = (situar(z.derecha() + 1, esquina.0) + 2, situar(z.abajo() + 1, esquina.1) + 2);
+        danos.agregar(Rect::nuevo(x, y, fx - x, fy - y));
+    }
+}
+
+/// Lo que una ventana pintada en una hoja deja opaco: su contenido sin las orillas, o
+/// nada si algo se ve a través. `con_detras`: hay algo difuminado que poner en ella.
+fn lleno_de(escena: &Escena<'_>, v: &Vestida<'_>, con_detras: bool) -> Rect {
+    let (c, r) = (&v.c, v.r);
+    // Con lo difuminado en la hoja no hay nada a través de ella.
+    let cerrada = c.en_hoja && c.alfa_difuso >= 255 && con_detras;
+    let opaca = c.opacidad >= 255 && !c.translucida && escena.estilo.fondo() >> 24 == 255;
+    if v.item.giro & 0xffff != 0 || !(cerrada || opaca) {
+        return Rect::default();
+    }
+    let corrido = c.estado.map_or(0, |e| e.malla.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs()))) / 16;
+    let orilla = c.borde + c.radio + corrido + 8;
+    let dentro = r.encoger(orilla);
+    if dentro.vacio() { dentro } else { Rect::nuevo(dentro.x, dentro.y + c.titulo, dentro.ancho, dentro.alto - c.titulo) }
 }
 
 /// De dónde sale lo difuminado que va detrás de algo.
@@ -1541,22 +1671,6 @@ impl Obra<'_, '_> {
         pintando(pintado::VENTANAS, || self.copiar_aparte(l, v));
     }
 
-    /// Lo que una ventana pintada en una hoja deja opaco: su contenido sin las orillas,
-    /// o nada si algo se ve a través.
-    fn lleno_de(&self, v: &Vestida<'_>) -> Rect {
-        let (c, r) = (&v.c, v.r);
-        // Con lo difuminado en la hoja no hay nada a través de ella.
-        let cerrada = c.en_hoja && c.alfa_difuso >= 255 && self.detras(v.detras).is_some();
-        let opaca = c.opacidad >= 255 && !c.translucida && self.escena.estilo.fondo() >> 24 == 255;
-        if v.item.giro & 0xffff != 0 || !(cerrada || opaca) {
-            return Rect::default();
-        }
-        let corrido = c.estado.map_or(0, |e| e.malla.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs()))) / 16;
-        let orilla = c.borde + c.radio + corrido + 8;
-        let dentro = r.encoger(orilla);
-        if dentro.vacio() { dentro } else { Rect::nuevo(dentro.x, dentro.y + c.titulo, dentro.ancho, dentro.alto - c.titulo) }
-    }
-
     /// Copia en su lugar la ventana que se pintó en una hoja.
     fn copiar_aparte(&self, l: &mut Lienzo<'_>, v: &Vestida<'_>) {
         let (c, item, r) = (&v.c, &v.item, v.r);
@@ -1569,7 +1683,7 @@ impl Obra<'_, '_> {
         {
             // Lo que la ventana va a tapar por completo no se pinta.
             let zona = l.recorte();
-            for parte in alrededor(zona, self.lleno_de(v).cruzar(&zona)).into_iter().filter(|p| !p.vacio()) {
+            for parte in alrededor(zona, lleno_de(self.escena, v, self.detras(v.detras).is_some()).cruzar(&zona)).into_iter().filter(|p| !p.vacio()) {
                 l.recortar(parte);
                 for k in 0..ef.estela {
                     let t = (65536 * k / ef.estela) as i32;
