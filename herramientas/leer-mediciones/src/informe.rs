@@ -143,8 +143,13 @@ impl Todo {
             let _ = writeln!(t, "{:10.3}  {}", n.instante as f64 / 1e9, que);
         }
         let _ = writeln!(t, "\n== Ventanas de tiempo\n  hasta(s)  programas  núcleo  interrup.  nada   MHz  cambios/s  fallos/s  espera de turno 99 %/máx (ms)  libre(MiB)");
+        let mut anterior: Option<&crate::lectura::Ventana> = None;
         for (i, v) in m.ventanas.iter().enumerate() {
-            let antes = i.checked_sub(1).map(|i| &m.ventanas[i].cpus);
+            // Juntas de 10 s, menos las últimas, que son lo que hubo antes de pararse.
+            if i + 15 < m.ventanas.len() && v.hasta - anterior.map_or(v.desde, |a| a.hasta) < 10_000_000_000 {
+                continue;
+            }
+            let antes = anterior.map(|a| &a.cpus);
             let suma = |f: fn(&comun::llamadas::MedicionesCpu) -> u64| {
                 let de = |c: &[comun::llamadas::MedicionesCpu]| c.iter().map(f).sum::<u64>();
                 de(&v.cpus).saturating_sub(antes.map_or(0, |a| de(a)))
@@ -152,7 +157,8 @@ impl Todo {
             let (u, n, x, z) =
                 (suma(|c| c.tiempo_usuario_ns), suma(|c| c.tiempo_nucleo_ns), suma(|c| c.tiempo_interrupciones_ns), suma(|c| c.tiempo_inactivo_ns));
             let todo = u + n + x + z;
-            let s = (v.hasta - v.desde) as f64 / 1e9;
+            let s = (v.hasta - anterior.map_or(m.ventanas[0].desde, |a| a.hasta)).max(1) as f64 / 1e9;
+            anterior = Some(v);
             let _ = writeln!(
                 t,
                 "{:10.1} {:9.1}% {:6.1}% {:9.1}% {:5.1}% {:5} {:10.0} {:9.0} {:20.3}/{:<9.3} {:10}{}",
@@ -436,6 +442,7 @@ fn escribir_una(carpeta: &Path) -> R<()> {
         ("servicios.txt", t.servicios()),
         ("llamadas.txt", t.llamadas()),
         ("linux.txt", t.linux()),
+        ("ultimo.txt", escritorio::ultimo(&t.m)),
         ("cuadros.txt", escritorio::cuadros_en_detalle(&t.m)),
         ("fluidez.txt", escritorio::fluidez(&t.m)),
         ("respuesta.txt", escritorio::respuesta(&t.m)),

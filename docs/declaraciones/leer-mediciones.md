@@ -23,6 +23,7 @@ compila `construir.sh` en `target/herramientas/release/leer-mediciones`; necesit
   - del escritorio: `cuadros.txt` (en qué se va cada cuadro, qué se pinta, cuánto y por qué se repinta), `fluidez.txt` (cuadros
     tarde y perdidos, qué pasaba, los peores), `respuesta.txt`, `nucleos.txt` (el reparto entre hilos), `programas.txt` (dibujar,
     entregar y abrir), `vueltas.txt` y `configuracion.txt` (lo que regía y los cuadros con cada cambio);
+  - `ultimo.txt`: lo último que se anotó, para cuando la máquina se congeló;
   - `resumen.txt` (momentos, ventanas de tiempo, contadores de los servicios), `procesador.txt` (por programa, función, línea y
     pila, con instrucciones por ciclo y fallos de caché, TLB y saltos), `esperas.txt` (dónde se duerme, por motivo),
     `candados.txt`, `usb.txt`, `servicios.txt`, `llamadas.txt`, `linux.txt` y `estadisticas.txt` (el último árbol del núcleo).

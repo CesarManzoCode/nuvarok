@@ -9,8 +9,9 @@
 //! `Uso::Medicion` de la memoria USB.
 //!
 //! Un hilo junta y otro escribe, para que una escritura lenta no deje llenarse los
-//! anillos. Se escribe poco, para no estorbarle a lo que se mide: un trozo cada
-//! `CADA_TROZO`, y el último al apagar la medición o la máquina.
+//! anillos. Lo que se anotó se escribe cada `CADA_NOTAS`, para que quede aunque la
+//! máquina se pare; lo que se junta por sumas, cada `CADA_SUMAS`, y lo que describe a
+//! la máquina entera, cada `CADA_TROZO`, para no estorbarle a lo que se mide.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -46,6 +47,12 @@ use crate::zona_usb::{self, Uso, ZonaUsb};
 /// Cada cuánto se vacían los anillos.
 const CADA_VUELTA: Duracion = Duracion::desde_ms(100);
 const CADA_TROZO: Duracion = Duracion::desde_s(60);
+/// Lo que se pierde como mucho si la máquina se congela, en el disco y en la USB, que
+/// escribe despacio.
+const CADA_NOTAS: Duracion = Duracion::desde_s(2);
+const CADA_NOTAS_USB: Duracion = Duracion::desde_s(10);
+/// Pilas, tablas y contadores: juntos ocupan mucho menos.
+const CADA_SUMAS: Duracion = Duracion::desde_s(10);
 /// Lo que se le pide a cada CPU de una vez.
 const LECTURA: usize = 1024 * BYTES_REGISTRO;
 /// Pilas distintas que se guardan por segmento; de las demás queda solo dónde estaban.
@@ -655,7 +662,13 @@ impl Juntado {
         }
     }
 
-    /// Las secciones de lo juntado desde el último trozo.
+    /// Lo anotado desde el último trozo, sin lo que se suma.
+    fn sacar_notas(&mut self, t: &mut Vec<u8>) {
+        poner(t, seccion::PROGRAMAS, &core::mem::take(&mut self.programas_nuevos));
+        poner(t, seccion::NOTAS, &core::mem::take(&mut self.notas));
+    }
+
+    /// Las secciones de todo lo juntado.
     fn sacar(&mut self, t: &mut Vec<u8>, ahora: i64) {
         poner(t, seccion::PROGRAMAS, &core::mem::take(&mut self.programas_nuevos));
         poner(t, seccion::PILAS, &core::mem::take(&mut self.pilas_nuevas));
@@ -819,20 +832,31 @@ fn grabar(c: &Comun, programas: &mut Option<Vec<u8>>) -> Result<(), String> {
     let mut dicha_la_zona = false;
     let mut secuencia = 0u32;
     let mut desde = monotonico();
-    let mut proximo = Instante::ahora().mas(CADA_TROZO);
+    // Hasta cuándo pueden esperar las sumas y lo de la máquina entera.
+    let mut sumas = Instante::ahora().mas(CADA_SUMAS);
+    let mut entero = Instante::ahora().mas(CADA_TROZO);
+    let mut anotado = Instante::ahora();
     loop {
         let (e, _) = c.cambio.esperar_durante(c.estado.tomar(), CADA_VUELTA);
         let (sigue, cortar) = (e.activa, e.cortar);
+        // Sin saber dónde guardar solo se junta: los trozos que esperan son contados.
+        let cada = match e.lugar.as_deref() {
+            Some(Lugar::Disco(_)) => CADA_NOTAS,
+            Some(Lugar::Usb(_)) => CADA_NOTAS_USB,
+            None => CADA_TROZO,
+        };
         drop(e);
         if !sigue {
             c.raiz.medicion_encender(orden::APAGAR).map_err(|e| fallo("el núcleo no dejó de medir", e))?;
         }
         let perdidos = vaciar(&c.raiz, c.cpus, &mut bufer, &mut j);
         // Antes de tiempo, si lo juntado ya no cabría con holgura en un segmento.
-        if sigue && !cortar && !proximo.vencido() && j.ocupa(true) < SEGMENTO as usize / 2 {
+        let lleno = j.ocupa(true) >= SEGMENTO as usize / 2;
+        let cierra = !sigue || cortar || lleno;
+        if !cierra && !anotado.mas(cada).vencido() {
             continue;
         }
-        proximo = Instante::ahora().mas(CADA_TROZO);
+        anotado = Instante::ahora();
         let hasta = monotonico();
         let mut e = c.estado.tomar();
         let nuevo = core::mem::take(&mut e.otro_segmento) || usado + lo_fijo + j.ocupa(false) > SEGMENTO as usize;
@@ -854,10 +878,19 @@ fn grabar(c: &Comun, programas: &mut Option<Vec<u8>>) -> Result<(), String> {
             dicha_la_zona = true;
         }
         drop(lugar);
-        let antes = t.len();
-        poner_cuentas(&mut t, c, [desde as u64, hasta as u64, perdidos, j.sin_lugar]);
-        lo_fijo = t.len() - antes + ALINEACION;
-        j.sacar(&mut t, hasta);
+        poner_ventana(&mut t, c, [desde as u64, hasta as u64, perdidos, j.sin_lugar]);
+        if cierra || entero.vencido() {
+            let antes = t.len();
+            poner_cuentas(&mut t, c);
+            lo_fijo = t.len() - antes + ALINEACION;
+            entero = Instante::ahora().mas(CADA_TROZO);
+        }
+        if cierra || nuevo || sumas.vencido() {
+            j.sacar(&mut t, hasta);
+            sumas = Instante::ahora().mas(CADA_SUMAS);
+        } else {
+            j.sacar_notas(&mut t);
+        }
         desde = hasta;
         let cuerpo = &t[CabeceraTrozo::BYTES..];
         let cabecera = CabeceraTrozo { secuencia, sesion: id, largo: cuerpo.len() as u64, suma: sumar(SUMA_INICIAL, cuerpo) };
@@ -886,8 +919,8 @@ fn grabar(c: &Comun, programas: &mut Option<Vec<u8>>) -> Result<(), String> {
     }
 }
 
-/// Lo que se lee del sistema al cerrar cada trozo.
-fn poner_cuentas(t: &mut Vec<u8>, c: &Comun, ventana: [u64; 4]) {
+/// Cómo va cada CPU y la memoria al cerrar el trozo.
+fn poner_ventana(t: &mut Vec<u8>, c: &Comun, ventana: [u64; 4]) {
     let mut v = Vec::new();
     for n in ventana {
         v.extend_from_slice(&n.to_le_bytes());
@@ -897,9 +930,13 @@ fn poner_cuentas(t: &mut Vec<u8>, c: &Comun, ventana: [u64; 4]) {
         v.extend_from_slice(bytes_de::<MedicionesCpu>(&c.raiz.mediciones_cpu(cpu).unwrap_or_default()));
     }
     poner(t, seccion::VENTANA, &v);
+}
+
+/// Lo de la máquina entera: cuesta recorrerlo.
+fn poner_cuentas(t: &mut Vec<u8>, c: &Comun) {
+    let mut v = Vec::new();
     let mut cuentas = vec![[0u64; 2]; cuenta::TOTAL];
     let escritas = c.raiz.medicion_llamadas(&mut cuentas).unwrap_or(0);
-    v.clear();
     for (n, [veces, ns]) in cuentas[..escritas].iter().enumerate().filter(|(_, c)| c[0] != 0) {
         v.extend_from_slice(&(n as u32).to_le_bytes());
         v.extend_from_slice(&veces.to_le_bytes());

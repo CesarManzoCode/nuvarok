@@ -256,12 +256,12 @@ impl Gestor {
         self.vistas.get(vista).map_or([0; 4], |v| v.reserva)
     }
 
-    /// Cuántas pantallas hay.
     /// Si en alguna pantalla se está pasando de un espacio a otro.
     pub fn cambia_de_espacio(&self) -> bool {
         self.vistas.iter().any(|v| v.transicion.is_some() || v.de_especial.is_some() || v.desliz.is_some())
     }
 
+    /// Cuántas pantallas hay.
     pub fn vistas(&self) -> usize {
         self.vistas.len()
     }

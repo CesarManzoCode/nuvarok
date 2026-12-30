@@ -272,6 +272,38 @@ pub fn respuesta(m: &Medicion) -> String {
     t
 }
 
+/// Lo último que se anotó, en orden: si la máquina se congeló, lo que hacía entonces.
+pub fn ultimo(m: &Medicion) -> String {
+    let mut t = String::from("Lo último que se anotó (segundos desde el encendido)\n");
+    let desde = m.notas.len().saturating_sub(600);
+    for n in &m.notas[desde..] {
+        if let Some(c) = Cuadro::de(&n.bytes).filter(|_| n.clave == nota::CUADRO) {
+            let motivo = String::from_utf8_lossy(&n.bytes[Cuadro::BYTES..]).into_owned();
+            fila_mala(&mut t, &Visto { instante: n.instante, total: n.valor, c, motivo });
+            continue;
+        }
+        let que = match n.clave {
+            nota::USB_ORDEN => "orden USB",
+            nota::LINUX_LARGA => "llamada de Linux larga",
+            nota::LINUX_PROGRAMA => "programa de Linux",
+            nota::LANZAR => "se lanza",
+            nota::VENTANA => "ventana",
+            nota::PRIMER_CUADRO => "primer contenido de la ventana",
+            nota::VENTANA_FIN => "se cierra la ventana",
+            nota::HITO => "momento",
+            nota::CONTADOR | nota::CONFIGURACION | nota::SERVICIO_NOMBRE => continue,
+            _ => "nota",
+        };
+        let texto: String = match n.clave {
+            nota::USB_ORDEN => String::new(),
+            nota::LINUX_LARGA => String::from_utf8_lossy(n.bytes.get(8..).unwrap_or(&[])).into_owned(),
+            _ => n.texto(),
+        };
+        let _ = writeln!(t, "{:10.3}  {}: {que} {} {texto}", n.instante as f64 / 1e9, m.nombre(n.proceso), n.valor);
+    }
+    t
+}
+
 /// Lo de una clave de tabla, de cada proceso.
 fn filas(m: &Medicion, clave: u32) -> impl Iterator<Item = (u64, usize, (u64, u64, u64))> {
     m.tablas.iter().filter(move |(k, _)| k.1 == clave).map(|(k, f)| (k.0, usize::from(k.2), *f))

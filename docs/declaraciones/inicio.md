@@ -115,14 +115,16 @@ está listo y apagado duerme. Lo manda [sistema](sistema.md) por el canal `medic
 (encendida o no, límite y, la primera vez, la conexión con `archivos`), `CERRAR` (guardar lo último y soltar el disco antes de
 desmontar) y `PEDIDA` (la huella de la imagen, si se arrancó con la opción `medir`).
 - Un hilo vacía los anillos de [medicion](medicion.md) cada 100 ms y junta en memoria: cada pila distinta una vez, con sus
-  cuentas. Otro escribe un trozo cada 60 s, y el último al apagar la medición o la máquina.
+  cuentas. Otro escribe un trozo cada 2 s (`CADA_NOTAS`): siempre lleva lo anotado; cada 10 s, pilas, tablas y contadores; cada
+  60 s, las cuentas del núcleo y el árbol de estadísticas. El último, al apagar la medición o la máquina.
 - Si el núcleo arrancó midiendo junta desde el principio, y los trozos (16 como mucho) esperan a que `sistema` diga dónde guardar.
 - Se guarda en segmentos de 8 MiB que se leen solos: cada uno repite la sesión, los programas y las notas que siguen valiendo
   (`nota::queda`). En el disco, `/sistema/mediciones/<número>.medicion` (0700/0600), y antes de empezar uno se borran los más
   viejos hasta que quepa en el límite. Sin instalación, en los 21 lugares de los MiB 64–232 de `NUVAROK-PRUEBAS`
   (`Uso::Medicion`), en el más viejo.
 - La cabecera de cada trozo se escribe al final, así que uno a medias no se lee.
-- Si la máquina se congela se pierde lo del último minuto, o todo si no había salido el primer trozo ([E-453](../errores/E-453.md)).
+- Si la máquina se congela se pierden como mucho los últimos 2 s de lo anotado (10 s en la USB) y 10 s de pilas y tablas
+  ([E-453](../errores/E-453.md)).
 - Si no se puede guardar, lo dice, deja de medir y contesta el motivo a quien lo encendió.
 
 Lo lee [leer-mediciones](leer-mediciones.md).
