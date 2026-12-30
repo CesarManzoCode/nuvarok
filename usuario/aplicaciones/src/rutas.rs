@@ -136,3 +136,16 @@ pub fn fecha(segundos: i64, zona_minutos: i64) -> String {
     let f = FechaHora::desde_ns(segundos.saturating_add(zona_minutos * 60).saturating_mul(1_000_000_000));
     format!("{:04}-{:02}-{:02} {:02}:{:02}", f.anio, f.mes, f.dia, f.hora, f.minuto)
 }
+
+/// La ruta como la ve un programa de esa distribución de Linux: las personas en
+/// `/home`, lo de la distribución en `/` y lo demás bajo `/nuvarok`.
+pub fn en_linux(distribucion: &str, ruta: &str) -> String {
+    let dentro = |prefijo: &str| ruta.strip_prefix(prefijo).filter(|r| r.starts_with('/'));
+    if let Some(r) = dentro("/personas") {
+        return format!("/home{}", r);
+    }
+    match dentro(&format!("/linux/{}", distribucion)) {
+        Some(r) => String::from(r),
+        None => format!("/nuvarok{}", ruta),
+    }
+}

@@ -463,10 +463,12 @@ impl Explorador<'_> {
         let con = self.opciones.abrir_con.iter().find(|a| a.0 == ext).map_or("editor", |a| a.1.as_str());
         // Un programa de Linux se abre con su terminal: `linux DISTRIBUCION ORDEN…`.
         let mut argumentos: Vec<&str> = con.split_whitespace().collect();
+        let mut suya = ruta.clone();
         if argumentos.first() == Some(&"linux") {
             argumentos[0] = "terminal";
+            suya = rutas::en_linux(argumentos.get(1).copied().unwrap_or_default(), &ruta);
         }
-        argumentos.push(&ruta);
+        argumentos.push(&suya);
         let hecho = app.esc.0.conectar_canal().and_then(|c| {
             self.s.sistema.lanzar(NOMBRE_APLICACIONES, &argumentos, &[(sesion::ESCRITORIO, &c)]).map(drop)
         });
