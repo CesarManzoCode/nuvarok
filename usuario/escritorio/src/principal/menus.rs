@@ -750,7 +750,7 @@ impl Escritorio {
             ["avisos", resto @ ..] => self.accion_de_avisos(s, resto),
             ["bloqueo"] => self.ejecutar(s, Accion::Bloquear),
             ["bloqueo", "atenuar", n] => self.poner_velo(n.parse::<u32>().unwrap_or(50).min(100) * 255 / 100),
-            ["bloqueo", "apagar_pantalla"] => self.poner_velo(255),
+            ["bloqueo", "apagar_pantalla"] => self.apagar_pantallas(true),
             ["bloqueo", "velo", "no"] => self.quitar_velo(),
             ["bloqueo", "inhibir", como] => {
                 let i = &mut self.paneles.inactividad;

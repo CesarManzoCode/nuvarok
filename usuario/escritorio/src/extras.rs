@@ -22,7 +22,7 @@ use crate::dano::Danos;
 use crate::estilo::Estilo;
 use crate::gestor::ClaveVista;
 use crate::pantalla::{curva_de_gama, dice};
-use crate::tono::{BLANCO, Paso, Pq, Tono};
+use crate::tono::{BLANCO, Matiz, Paso, Pq, Tono};
 
 /// Cuánto se espera el aviso de que un cuadro entró antes de seguir sin él.
 pub const PLAZO_ENTRO: Duracion = Duracion::desde_ms(500);
@@ -98,28 +98,31 @@ pub fn color(video: &Cliente, g: &GraficaRed, conector: u32, modo: Modo, p: &Pre
 
 /// El tono de una pantalla. En HDR el brillo es el del blanco y la gama no aplica.
 /// Sin tabla en la gráfica (`entradas` = 0) el brillo y la gama se hacen aquí.
-pub fn tono(formato: u32, hdr: bool, entradas: u32, brillo: u32, gama: u32) -> Tono {
+pub fn tono(formato: u32, hdr: bool, entradas: u32, m: Matiz) -> Tono {
     if hdr {
-        return Tono::Hdr(Box::new(Pq::nuevo(BLANCO * brillo.clamp(5, 100) / 100)));
+        return Tono::Hdr(Box::new(Pq::nuevo(BLANCO * m.brillo.clamp(5, 100) / 100, m.canales)));
     }
     if formato == formato::XRGB2101010 {
         return Tono::Diez;
     }
-    if entradas != 0 || (brillo, gama) == (100, 100) {
+    if entradas != 0 || m == Matiz::NEUTRO {
         return Tono::Igual;
     }
-    let mut t = Box::new([0u8; 256]);
-    for (d, v) in t.iter_mut().zip(curva_de_gama(brillo, gama, 256)) {
-        *d = (v >> 8) as u8;
+    let mut t = Box::new([[0u8; 256]; 3]);
+    for (i, v) in curva_de_gama(m.brillo, m.gama, 256).into_iter().enumerate() {
+        for (k, canal) in t.iter_mut().enumerate() {
+            canal[i] = (m.canal(v, k) >> 8) as u8;
+        }
     }
     Tono::Curva(t)
 }
 
-/// La tabla de la gráfica para ese brillo y gama; `None` es la identidad.
-fn tabla(brillo: u32, gama: u32, entradas: u32) -> Option<Gama> {
-    ((brillo, gama) != (100, 100)).then(|| {
-        let c = curva_de_gama(brillo, gama, entradas as usize);
-        Gama { rojo: c.clone(), verde: c.clone(), azul: c }
+/// La tabla de la gráfica para ese matiz; `None` es la identidad.
+fn tabla(m: Matiz, entradas: u32) -> Option<Gama> {
+    (m != Matiz::NEUTRO).then(|| {
+        let c = curva_de_gama(m.brillo, m.gama, entradas as usize);
+        let canal = |k: usize| c.iter().map(|v| m.canal(*v, k)).collect::<Vec<u16>>();
+        Gama { rojo: canal(0), verde: canal(1), azul: canal(2) }
     })
 }
 
@@ -149,7 +152,7 @@ pub struct Extra {
     oculta: usize,
     encendida: bool,
     espera: Option<Espera>,
-    brillo_gama: (u32, u32),
+    matiz: Matiz,
     /// Falta decirle a la gráfica el brillo y la gama.
     gama_pendiente: bool,
     fallos: u32,
@@ -171,8 +174,9 @@ impl Extra {
         }
         let medidas = (modo.ancho as i32, modo.alto as i32);
         let con_brillo = p.es(es::CON_BRILLO);
-        let brillo = if con_brillo { 100 } else { estilo.brillo };
-        let paso = Paso::nuevo(medidas, pref.escala, pref.giro, tono(color.formato, color.hdr, g.gama, brillo, estilo.gama));
+        let matiz = Matiz { brillo: estilo.brillo, gama: estilo.gama, canales: [65536; 3] };
+        let aqui = if con_brillo { Matiz { brillo: 100, ..matiz } } else { matiz };
+        let paso = Paso::nuevo(medidas, pref.escala, pref.giro, tono(color.formato, color.hdr, g.gama, aqui));
         let (ancho, alto) = paso.tamano();
         let compositor = Compositor::nuevo(ancho, alto, estilo).ok_or_else(|| format!("{}: no hay memoria para componer {}×{}", p.nombre(), ancho, alto))?;
         let mut superficies = Vec::new();
@@ -202,7 +206,7 @@ impl Extra {
             oculta: 0,
             encendida: false,
             espera: None,
-            brillo_gama: (estilo.brillo, estilo.gama),
+            matiz,
             gama_pendiente: true,
             fallos: 0,
         };
@@ -249,17 +253,21 @@ impl Extra {
         }
     }
 
-    /// Cambian el brillo o la gama. `true` si hay que volver a dibujarla.
-    pub fn matizar(&mut self, brillo: u32, gama: u32) -> bool {
-        if self.brillo_gama == (brillo, gama) {
+    /// Cambian el brillo, la gama o la temperatura. `true` si hay que volver a dibujarla.
+    pub fn matizar(&mut self, m: Matiz) -> bool {
+        if self.matiz == m {
             return false;
         }
-        self.brillo_gama = (brillo, gama);
+        self.matiz = m;
         self.gama_pendiente = true;
-        let aqui = if self.con_brillo { 100 } else { brillo };
-        self.paso.tono = tono(self.color.formato, self.color.hdr, self.entradas, aqui, gama);
+        self.paso.tono = tono(self.color.formato, self.color.hdr, self.entradas, self.aqui());
         self.repintar();
         true
+    }
+
+    /// Lo que del matiz no hace el propio panel.
+    fn aqui(&self) -> Matiz {
+        if self.con_brillo { Matiz { brillo: 100, ..self.matiz } } else { self.matiz }
     }
 
     /// Lleva lo compuesto a la superficie que no se ve y la pide a la vista. `Err` con
@@ -278,10 +286,9 @@ impl Extra {
             cambio.senal = Some(Senal::Encender(Box::new(self.color.senal.clone())));
             cambio.variable = self.variable.then_some(true);
         }
-        let (brillo, gama) = self.brillo_gama;
         // Con HDR la curva ya va en los puntos.
         if (self.gama_pendiente || enciende) && self.entradas != 0 && !self.color.hdr {
-            cambio.gama = Some(tabla(if self.con_brillo { 100 } else { brillo }, gama, self.entradas));
+            cambio.gama = Some(tabla(self.aqui(), self.entradas));
         }
         let avisa = self.con_aviso && oye && !enciende;
         let hecho = video.cambiar(&[(grafica, cambio)], if avisa { cuando::CON_AVISO } else { cuando::AHORA }, marca);
@@ -289,7 +296,7 @@ impl Extra {
             return Err(self.fallo(e));
         }
         if (self.gama_pendiente || enciende) && self.con_brillo {
-            let valor = (brillo.min(100) * 65535 / 100) as u16;
+            let valor = (self.matiz.brillo.min(100) * 65535 / 100) as u16;
             if let Err(e) = video.fijar_brillo(grafica, conector, valor) {
                 nv::eprintln!("escritorio: {}: {}", self.nombre, dice("BRILLO", e));
             }
@@ -313,15 +320,22 @@ impl Extra {
         (format!("{}: {}", self.nombre, dice("CAMBIAR", e)), self.fallos >= FALLOS)
     }
 
-    /// La apaga y suelta lo suyo.
-    pub fn apagar(self, video: &Cliente) {
+    /// Deja el monitor sin señal; el siguiente cuadro lo vuelve a encender.
+    pub fn sin_imagen(&mut self, video: &Cliente) {
         let (grafica, conector) = self.clave;
-        if self.encendida {
+        if core::mem::take(&mut self.encendida) {
             let cambio = CambioPantalla { senal: Some(Senal::Apagar), ..CambioPantalla::de(conector) };
             if let Err(e) = video.cambiar(&[(grafica, cambio)], cuando::AHORA, 0) {
                 nv::eprintln!("escritorio: {}: {}", self.nombre, dice("CAMBIAR para apagarla", e));
             }
         }
+        self.espera = None;
+        self.repintar();
+    }
+
+    /// La apaga y suelta lo suyo.
+    pub fn apagar(mut self, video: &Cliente) {
+        self.sin_imagen(video);
         for s in self.superficies {
             let _ = video.destruir(s);
         }

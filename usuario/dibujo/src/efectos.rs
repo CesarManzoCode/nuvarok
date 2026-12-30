@@ -3,6 +3,8 @@
 
 use alloc::vec::Vec;
 
+use crate::degradados::Tinta;
+use crate::entero::potencia;
 use crate::{Lienzo, Rect, cobertura, mezclar};
 
 /// Hacia dónde cambia un degradado.
@@ -188,6 +190,66 @@ impl Sombra {
             }
         }
         Sombra { radio, tamano, lado, tabla }
+    }
+
+    /// Con otra caída: `exponente` en centésimas (200 es la de `nueva`), o el
+    /// mismo alfa hasta el final si es `nitida`.
+    pub fn con_caida(radio: i32, tamano: i32, alfa: u8, exponente: u32, nitida: bool) -> Sombra {
+        if exponente == 200 && !nitida {
+            return Sombra::nueva(radio, tamano, alfa);
+        }
+        let mut s = Sombra::nueva(radio, tamano, 0);
+        let largo = s.tamano * 16 + 16;
+        for (i, v) in s.tabla.iter_mut().enumerate() {
+            let (dx, dy) = ((i % s.lado) as u32, (i / s.lado) as u32);
+            let d = raiz((dx * dx + dy * dy) * 256) as i32 - s.radio * 16;
+            let resto = (largo - d.max(0)).clamp(0, largo);
+            let parte = if nitida {
+                // Un píxel de borde suave.
+                (resto.min(32) as u32) * 2048
+            } else {
+                potencia(((resto as u32) << 16) / largo as u32, exponente.clamp(10, 1000)).min(65536)
+            };
+            *v = ((u32::from(alfa) * parte) >> 16) as u8;
+        }
+        s
+    }
+
+    /// La sombra de `s` alrededor de `r`, que no se toca salvo en sus esquinas,
+    /// con cualquier tinta y con su alfa por `parte` (0 a 255).
+    pub fn pintar(&self, l: &mut Lienzo<'_>, r: Rect, s: Rect, tinta: &Tinta<'_>, parte: u32) {
+        if s.vacio() || self.tamano == 0 || parte == 0 {
+            return;
+        }
+        let visto = s.encoger(-self.tamano - 1).cruzar(&l.recorte());
+        let radio = self.radio.min(r.ancho / 2).min(r.alto / 2).max(0);
+        for y in visto.y..visto.abajo() {
+            let dy = self.entra(y, s.y, s.alto);
+            let (tapa_x, tapa_fin) = if y < r.y || y >= r.abajo() {
+                (visto.derecha(), visto.derecha())
+            } else if y >= r.y + radio && y < r.abajo() - radio {
+                (r.x, r.derecha())
+            } else {
+                (r.x + radio, r.derecha() - radio)
+            };
+            for (desde, hasta) in [(visto.x, tapa_x.min(visto.derecha())), (tapa_fin.max(visto.x), visto.derecha())] {
+                if hasta <= desde {
+                    continue;
+                }
+                let Some((x0, p)) = l.renglon(y, desde, hasta - desde) else { continue };
+                let largo = p.len() as i32;
+                let curva = self.radio.min(s.ancho / 2);
+                let a = (s.x + curva - x0).clamp(0, largo);
+                let b = (s.derecha() - curva - x0).clamp(a, largo);
+                for i in (0..a).chain(b..largo) {
+                    let v = self.alfa(self.entra(x0 + i, s.x, s.ancho), dy) * parte / 255;
+                    if v != 0 {
+                        tinta.tramo(&mut p[i as usize..=i as usize], x0 + i, y, v);
+                    }
+                }
+                tinta.tramo(&mut p[a as usize..b as usize], x0 + a, y, self.alfa(0, dy) * parte / 255);
+            }
+        }
     }
 
     fn alfa(&self, dx: i32, dy: i32) -> u32 {

@@ -92,3 +92,57 @@ pub fn copiar(
         }
     }
 }
+
+/// Un punto de la malla: cuánto se corrió de su sitio, en dieciseisavos de píxel.
+pub type Corrido = (i32, i32);
+
+/// `origen` en `destino`, deformada por una `malla` de `(lados + 1)²` puntos
+/// repartidos por igual, de izquierda a derecha y de arriba abajo.
+pub fn copiar_deformada(
+    l: &mut Lienzo<'_>,
+    destino: Rect,
+    origen: &Imagen<'_>,
+    malla: &[Corrido],
+    lados: usize,
+    opacidad: u32,
+) {
+    let fila = lados + 1;
+    if destino.vacio() || lados == 0 || malla.len() < fila * fila || origen.ancho <= 0 || origen.alto <= 0 {
+        return;
+    }
+    let holgura = malla.iter().fold(0, |a, m| m.0.abs().max(m.1.abs()).max(a)) / 16 + 1;
+    let visto = destino.encoger(-holgura).cruzar(&l.recorte());
+    let (w, h) = (i64::from(destino.ancho), i64::from(destino.alto));
+    let (ow, oh) = (i64::from(origen.ancho), i64::from(origen.alto));
+    let n = lados as i64;
+    // Celda y fracción (Q8) de una posición dentro de un largo.
+    let situar = |v: i64, largo: i64| {
+        let p = (v * n * 256 / largo).clamp(0, n * 256 - 1);
+        ((p >> 8) as usize, p & 0xff)
+    };
+    for y in visto.y..visto.abajo() {
+        let Some((x0, p)) = l.renglon(y, visto.x, visto.ancho) else { continue };
+        let v = i64::from(y - destino.y);
+        let (fy, ty) = situar(v, h);
+        for (i, p) in p.iter_mut().enumerate() {
+            let u = i64::from(x0 - destino.x) + i as i64;
+            let (fx, tx) = situar(u, w);
+            let k = fy * fila + fx;
+            let mezcla = |de: fn(&Corrido) -> i32| {
+                let en = |k: usize| i64::from(de(&malla[k]));
+                let arriba = en(k) * (256 - tx) + en(k + 1) * tx;
+                let abajo = en(k + fila) * (256 - tx) + en(k + fila + 1) * tx;
+                // De dieciseisavos por 2^16 a Q16.
+                (arriba * (256 - ty) + abajo * ty) >> 4
+            };
+            // De dónde vino este píxel.
+            let su = (u << 16) + 32768 - mezcla(|m| m.0);
+            let sv = (v << 16) + 32768 - mezcla(|m| m.1);
+            let dentro = |t: i64, largo: i64| (t + 32768).min((largo << 16) - t + 32768).clamp(0, 65536);
+            let cubre = ((dentro(su, w) * dentro(sv, h)) >> 24).min(255) as u32;
+            if cubre != 0 {
+                *p = mezclar(*p, muestra(origen, su * ow / w, sv * oh / h), cubre * opacidad.min(255) / 255);
+            }
+        }
+    }
+}

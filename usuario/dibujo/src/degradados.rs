@@ -4,6 +4,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::filtros::Filtro;
 use crate::efectos::{Imagen, color_entre};
 use crate::entero::{arcotangente, coseno, seno};
 use crate::{Lienzo, Rect, mezclar, opaco, tenir_renglon};
@@ -120,6 +121,7 @@ pub enum Tinta<'a> {
     Imagen { imagen: Imagen<'a>, x: i32, y: i32, repetir: bool },
     /// De una a otra: `t` de 0 a 256.
     Mezcla { de: &'a Tinta<'a>, a: &'a Tinta<'a>, t: u32 },
+    Filtrada { de: &'a Tinta<'a>, filtro: Filtro },
 }
 
 fn poner(p: &mut u32, color: u32, cobertura: u32) {
@@ -144,6 +146,7 @@ impl Tinta<'_> {
                 if u < 0 || v < 0 || u >= imagen.ancho || v >= imagen.alto { 0 } else { imagen.renglon(v)[u as usize] }
             }
             Tinta::Mezcla { de, a, t } => color_entre(de.en(x, y), a.en(x, y), t),
+            Tinta::Filtrada { de, filtro } => filtro.color(de.en(x, y)),
         }
     }
 
@@ -169,7 +172,7 @@ impl Tinta<'_> {
                     degradado.recorrer(p, x, y, caja, giro, |p, c| poner(p, c, cobertura));
                 }
             }
-            Tinta::Imagen { .. } | Tinta::Mezcla { .. } => {
+            Tinta::Imagen { .. } | Tinta::Mezcla { .. } | Tinta::Filtrada { .. } => {
                 for (i, p) in p.iter_mut().enumerate() {
                     poner(p, self.en(x + i as i32, y), cobertura);
                 }

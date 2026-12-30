@@ -13,7 +13,7 @@ use dibujo::{Lienzo, Rect};
 use entorno::ajustes::Ajustes;
 
 use crate::valores::{Alinear, Modo};
-use crate::{Animador, CLAVES, Caja, Recursos, entre, medir_texto, pintar, pintar_texto};
+use crate::{Animador, CLAVES, Caja, Recursos, medir_texto, pintar, pintar_texto};
 
 /// Cómo se dibujan los valores de una gráfica.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,9 +102,6 @@ struct Puesto {
     apretado: Option<Caja>,
     /// 0 nada, 1 encima, 2 apretado.
     puntero: u8,
-    /// La transición del puntero: desde qué caja, desde cuándo y lo que se ve.
-    desde: Option<(Caja, Option<u64>)>,
-    mostrada: Option<Caja>,
     /// Grados de giro del texto.
     giro: u16,
     madre: usize,
@@ -221,8 +218,6 @@ impl Vista {
             encima,
             apretado,
             puntero: 0,
-            desde: None,
-            mostrada: None,
             giro: giro % 360,
             madre,
             fin: i + 1,
@@ -409,7 +404,13 @@ impl Vista {
         let apretado = self.apretado;
         for (i, p) in self.nodos.iter_mut().enumerate() {
             p.puntero = if !bajo.contains(&i) { 0 } else if apretado { 2 } else { 1 };
+            // Una imagen animada corre con la caja que la lleva.
+            if let Que::Imagen(ruta) = &p.que {
+                p.caja.pelicula = r.pelicula(&Rc::from(ruta.as_str()));
+            }
             self.animador.poner(p.id, p.rect, &p.caja, ahora_ms, r);
+            self.animador.caras(p.id, [p.encima.as_ref(), p.apretado.as_ref()], r);
+            self.animador.mostrar(p.id, usize::from(p.puntero));
         }
         self.animador.avanzar(ahora_ms);
         (ancho + mx, alto + my)
@@ -434,8 +435,7 @@ impl Vista {
     pub fn pintar(&mut self, l: &mut Lienzo<'_>, r: &mut Recursos) {
         for i in 0..self.nodos.len() {
             let p = &self.nodos[i];
-            let Some((rect, normal)) = self.animador.caja(p.id) else { continue };
-            let caja = p.mostrada.as_ref().or_else(|| p.del_puntero()).unwrap_or(normal);
+            let Some((rect, caja)) = self.animador.caja(p.id) else { continue };
             let antes = p.recorte.map(|c| l.recortar(c.cruzar(&l.recorte())));
             pintar(l, rect, caja, r);
             let dentro = caja.dentro(caja.vista(rect));
@@ -507,65 +507,20 @@ impl Vista {
             if ahora == p.puntero {
                 continue;
             }
-            // Sin estilo propio para el estado no hay nada que repintar.
-            if p.encima.is_none() && p.apretado.is_none() {
-                p.puntero = ahora;
-                continue;
-            }
-            let Some((_, normal)) = self.animador.caja(p.id) else { continue };
-            let antes = p.mostrada.as_ref().or_else(|| p.del_puntero()).unwrap_or(normal).clone();
             p.puntero = ahora;
-            if p.del_puntero().unwrap_or(normal).transicion > 0 {
-                p.mostrada = Some(antes.clone());
-                p.desde = Some((antes, None));
-            } else {
-                (p.mostrada, p.desde) = (None, None);
-            }
-            cambio = true;
+            cambio |= self.animador.mostrar(p.id, usize::from(ahora));
         }
         cambio
     }
 
     /// Lleva transiciones y animaciones a `ahora_ms`; devuelve lo que cambió.
     pub fn avanzar(&mut self, ahora_ms: u64) -> Option<Rect> {
-        let mut sucio = self.animador.avanzar(ahora_ms).iter().copied().reduce(|a, b| a.unir(&b));
-        for p in &mut self.nodos {
-            let Some((desde, inicio)) = &mut p.desde else { continue };
-            let inicio = *inicio.get_or_insert(ahora_ms);
-            let Some((rect, normal)) = self.animador.caja(p.id) else { continue };
-            let hacia = match p.puntero {
-                2 => p.apretado.as_ref().or(p.encima.as_ref()),
-                1 => p.encima.as_ref(),
-                _ => None,
-            }
-            .unwrap_or(normal);
-            let van = ahora_ms.saturating_sub(inicio);
-            let dura = u64::from(hacia.transicion.max(1));
-            let zona = hacia.alcance(rect).unir(&desde.alcance(rect));
-            sucio = Some(sucio.map_or(zona, |s| s.unir(&zona)));
-            if van >= dura {
-                (p.mostrada, p.desde) = (None, None);
-            } else {
-                p.mostrada = Some(entre(desde, hacia, hacia.transicion_curva.valor((van * 65536 / dura) as u32)));
-            }
-        }
-        sucio
+        self.animador.avanzar(ahora_ms).iter().copied().reduce(|a, b| a.unir(&b))
     }
 
     /// Si queda algo que avanzar: hace falta otro cuadro.
     pub fn en_marcha(&self) -> bool {
-        self.animador.en_marcha() || self.nodos.iter().any(|p| p.desde.is_some())
-    }
-}
-
-impl Puesto {
-    /// La caja propia de lo que el puntero le hace, si la tiene.
-    fn del_puntero(&self) -> Option<&Caja> {
-        match self.puntero {
-            2 => self.apretado.as_ref().or(self.encima.as_ref()),
-            1 => self.encima.as_ref(),
-            _ => None,
-        }
+        self.animador.en_marcha()
     }
 }
 

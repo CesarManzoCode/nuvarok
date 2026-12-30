@@ -25,7 +25,7 @@ fn parte(pct: i32) -> i32 {
 }
 
 /// `a` y `b` en proporción `t` (Q12).
-fn entre(a: Filtro, b: Filtro, t: i32) -> Filtro {
+pub fn entre(a: Filtro, b: Filtro, t: i32) -> Filtro {
     let t = t.clamp(0, UNO);
     let mut m = a.0;
     for (f, fila) in m.iter_mut().enumerate() {

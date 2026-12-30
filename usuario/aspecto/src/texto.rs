@@ -328,6 +328,7 @@ pub fn pintar_texto(l: &mut Lienzo<'_>, r: Rect, texto: &str, c: &Caja, recursos
     if texto.is_empty() || dentro.ancho <= 0 || dentro.alto <= 0 || parte == 0 || r.cruzar(&l.recorte()).vacio() {
         return;
     }
+    recursos.atender(c);
     let mut t = core::mem::take(&mut recursos.texto);
     componer(texto, c, dentro.ancho, dentro.alto, recursos, &mut t);
     let antes = l.recortar(r.cruzar(&l.recorte()));
@@ -382,7 +383,7 @@ fn escribir(
     let fuente = letra(c, e, recursos, &mut t.variantes);
     let mut fuente = fuente.borrow_mut();
     let (alto, subida) = (fuente.alto(), fuente.subida());
-    let lisa = e.color.or_else(|| c.color.lisa());
+    let lisa = e.color.or_else(|| c.color.lisa()).map(|k| c.filtro.map_or(k, |f| f.color(k)));
     let sombras = c.texto_sombra.lista();
     // La máscara del tramo hace falta para su sombra y para el degradado.
     let margen = 4 + sombras.iter().map(|s| s.geometria.desenfoque).max().unwrap_or(0).clamp(0, 64);

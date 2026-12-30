@@ -112,7 +112,7 @@ impl Forma {
     }
 
     /// Los anchos de las esquinas de la izquierda y de la derecha en el renglón `y`.
-    fn en_renglon(&self, y: i32) -> (i32, i32) {
+    pub fn en_renglon(&self, y: i32) -> (i32, i32) {
         let (arriba, abajo) = (y - self.r.y, self.r.abajo() - 1 - y);
         let [a, b, c, d] = self.esquinas;
         let si = |e: (i32, i32), v: i32| if v < e.1 { e.0 } else { 0 };

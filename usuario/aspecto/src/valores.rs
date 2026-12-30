@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use dibujo::degradados::Tipo;
 use dibujo::entero::de_grados;
+use dibujo::filtros::Filtro;
 use dibujo::formas::Trazo;
 
 fn esperaba(que: &str, v: &str) -> String {
@@ -335,6 +336,54 @@ pub fn pintura(v: &str) -> Result<PinturaEscrita, String> {
         _ => return Err(mal()),
     };
     Ok(PinturaEscrita::Degradado(tipo, paradas(v, colores)?))
+}
+
+/// Filtros de color seguidos, separados por `;`, o `nada`: `brillo 120`,
+/// `contraste 90`, `saturacion 150`, `gris 100`, `inversion 100`, `sepia 60`,
+/// `tono GRADOS`, `tinte #color 50` y `matriz` con sus doce números.
+pub fn filtro(v: &str) -> Result<Option<Filtro>, String> {
+    if v.trim() == "nada" {
+        return Ok(None);
+    }
+    let mut suma: Option<Filtro> = None;
+    for uno in v.split(';').map(str::trim).filter(|u| !u.is_empty()).take(16) {
+        let (nombre, resto) = uno.split_once(char::is_whitespace).unwrap_or((uno, ""));
+        let resto = resto.trim();
+        let pct = |fabrica: i32| if resto.is_empty() { Ok(fabrica) } else { numero(resto, 0, 1000) };
+        let f = match nombre {
+            "brillo" => Filtro::brillo(pct(100)?),
+            "contraste" => Filtro::contraste(pct(100)?),
+            "saturacion" => Filtro::saturacion(pct(100)?),
+            "gris" => Filtro::gris(pct(100)?),
+            "inversion" => Filtro::inversion(pct(100)?),
+            "sepia" => Filtro::sepia(pct(100)?),
+            "tono" => Filtro::tono(angulo(resto)?),
+            "tinte" => {
+                let (c, p) = resto.split_once(char::is_whitespace).unwrap_or((resto, "100"));
+                Filtro::tinte(color(c)?, numero(p, 0, 100)?)
+            }
+            "matriz" => {
+                let mut m = [[0; 4]; 3];
+                let mut n = 0;
+                for t in resto.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+                    if n == 12 {
+                        return Err(esperaba("doce números en la matriz", v));
+                    }
+                    // Los tres primeros de cada fila, factores; el cuarto, niveles que se suman.
+                    let c = centesimas(t)?.clamp(-100_000, 100_000) as i32;
+                    m[n / 4][n % 4] = if n % 4 == 3 { c / 100 } else { c * 10 };
+                    n += 1;
+                }
+                if n != 12 {
+                    return Err(esperaba("doce números en la matriz", v));
+                }
+                Filtro::matriz(m)
+            }
+            _ => return Err(esperaba("brillo, contraste, saturacion, gris, inversion, sepia, tono, tinte o matriz", uno)),
+        };
+        suma = Some(suma.map_or(f, |s| s.y(&f)));
+    }
+    Ok(suma)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

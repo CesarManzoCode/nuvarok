@@ -20,7 +20,9 @@ pub enum Transicion {
     /// La nueva entra empujando hacia ese lado.
     Deslizar(Direccion),
     Barrido { angulo: i32 },
-    Onda { angulo: i32 },
+    /// Un barrido con el borde ondulado: cuántas crestas y su alto, en milésimas
+    /// de la zona.
+    Onda { angulo: i32, crestas: i32, alto: i32 },
     /// La nueva crece desde un punto.
     Crecer { x: i32, y: i32 },
     /// La vieja se encoge hacia un punto.
@@ -28,17 +30,27 @@ pub enum Transicion {
     Pixeles,
 }
 
-/// Cuánto del borde que avanza va fundido (Q16).
-const SUAVE: i64 = 2048;
+/// Cuánto del borde que avanza va fundido si no se dice otra cosa (Q16).
+pub const SUAVE: i32 = 2048;
 
 /// Pone en `zona` el paso `t` (0 a 65536) de `de` a `a`; las dos imágenes
-/// tienen el tamaño de la zona.
-pub fn mezclar_imagenes(l: &mut Lienzo<'_>, zona: Rect, de: &Imagen<'_>, a: &Imagen<'_>, t: u32, como: Transicion) {
+/// tienen el tamaño de la zona. `suave`: cuánto del borde que avanza va fundido
+/// (Q16).
+pub fn mezclar_imagenes(
+    l: &mut Lienzo<'_>,
+    zona: Rect,
+    de: &Imagen<'_>,
+    a: &Imagen<'_>,
+    t: u32,
+    como: Transicion,
+    suave: i32,
+) {
     let (w, h) = (zona.ancho, zona.alto);
     if zona.vacio() || de.ancho < w || de.alto < h || a.ancho < w || a.alto < h {
         return;
     }
     let t = i64::from(t.min(65536));
+    let suave = i64::from(suave.clamp(64, 65536));
     let visto = zona.cruzar(&l.recorte());
     // Centro y radio hasta la esquina más lejana, para crecer y encoger.
     let (cx, cy) = match como {
@@ -60,7 +72,7 @@ pub fn mezclar_imagenes(l: &mut Lienzo<'_>, zona: Rect, de: &Imagen<'_>, a: &Ima
             let (j, k) = (u as usize, v as usize);
             // Cuánto de la nueva (0 a 65536) si el borde va por `avance` y el
             // píxel está en `pos`.
-            let hasta = |pos: i64, avance: i64| ((avance * (65536 + SUAVE) / 65536 - pos) * 65536 / SUAVE).clamp(0, 65536);
+            let hasta = |pos: i64, avance: i64| ((avance * (65536 + suave) / 65536 - pos) * 65536 / suave).clamp(0, 65536);
             let radio = || {
                 let (dx, dy) = (i64::from(u) - cx, v as i64 - cy);
                 ((((dx * dx + dy * dy) as u64) << 16).isqrt() as i64 * 256) / lejos
@@ -86,18 +98,19 @@ pub fn mezclar_imagenes(l: &mut Lienzo<'_>, zona: Rect, de: &Imagen<'_>, a: &Ima
                     };
                     continue;
                 }
-                Transicion::Barrido { angulo } | Transicion::Onda { angulo } => {
+                Transicion::Barrido { angulo } | Transicion::Onda { angulo, .. } => {
                     let (s, c) = (i64::from(seno(angulo)), i64::from(coseno(angulo)));
                     let largo = (i64::from(w) * s.abs() + i64::from(h) * c.abs()).max(65536);
                     let dx = i64::from(2 * u + 1 - w);
                     let dy = i64::from(2 * v + 1 - h);
                     let mut pos = ((dx * s - dy * c) << 15) / largo + 32768;
                     let mut avance = t;
-                    if matches!(como, Transicion::Onda { .. }) {
-                        // Tres crestas a lo largo del borde, que no pasan de la zona.
+                    if let Transicion::Onda { crestas, alto, .. } = como {
+                        // Las crestas van a lo largo del borde y no pasan de la zona.
                         let a_lo_largo = ((dx * c + dy * s) << 15) / largo;
-                        pos += i64::from(seno((a_lo_largo * 3) as i32)) / 16;
-                        avance = t * (65536 + 8192) / 65536 - 4096;
+                        let alto = i64::from(alto.clamp(0, 500)) * 65536 / 1000;
+                        pos += (i64::from(seno((a_lo_largo * i64::from(crestas.clamp(1, 64))) as i32)) * alto) >> 16;
+                        avance = t * (65536 + 2 * alto) / 65536 - alto;
                     }
                     hasta(pos, avance)
                 }

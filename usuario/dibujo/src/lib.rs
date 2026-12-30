@@ -17,6 +17,7 @@ pub mod rejilla;
 pub mod sombras;
 mod sse;
 pub mod transiciones;
+pub mod vidrios;
 
 pub use sse::{mezclar_renglon, opaco, tenir_renglon};
 

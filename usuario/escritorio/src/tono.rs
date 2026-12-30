@@ -12,12 +12,32 @@ use crate::pantalla::{bytes, exponencial, logaritmo};
 /// Lo más claro de lo normal en HDR, en cd/m².
 pub const BLANCO: u32 = 203;
 
+/// Lo que se le hace a la luz de una pantalla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Matiz {
+    /// De 5 a 100.
+    pub brillo: u32,
+    /// Exponente, de 30 a 300 centésimas.
+    pub gama: u32,
+    /// Por cuánto se multiplica cada color (65536 = igual): la temperatura y la luz.
+    pub canales: [u32; 3],
+}
+
+impl Matiz {
+    pub const NEUTRO: Matiz = Matiz { brillo: 100, gama: 100, canales: [65536; 3] };
+
+    /// El `canal` de un valor de 0 a 65535.
+    pub fn canal(&self, v: u16, canal: usize) -> u16 {
+        (u64::from(v) * u64::from(self.canales[canal]) >> 16).min(65535) as u16
+    }
+}
+
 /// Cómo van los colores.
 pub enum Tono {
     /// Tal cual.
     Igual,
     /// Con brillo y gama hechos aquí: la gráfica no tiene tabla.
-    Curva(Box<[u8; 256]>),
+    Curva(Box<[[u8; 256]; 3]>),
     /// 10 bits por color.
     Diez,
     /// BT.2020 con la curva PQ, en 10 bits.
@@ -29,6 +49,7 @@ pub struct Pq {
     luz: [u32; 256],
     /// De luz a PQ de 10 bits.
     pq: Vec<u16>,
+    canales: [u32; 3],
 }
 
 fn potencia(x: f64, e: f64) -> f64 {
@@ -40,8 +61,8 @@ fn potencia(x: f64, e: f64) -> f64 {
 const A_BT2020: [[u32; 3]; 3] = [[10279, 5395, 710], [1132, 15065, 187], [269, 1442, 14673]];
 
 impl Pq {
-    /// `blanco`: a cuántos cd/m² sale el blanco.
-    pub fn nuevo(blanco: u32) -> Pq {
+    /// `blanco`: a cuántos cd/m² sale el blanco. `canales`, los de `Matiz`.
+    pub fn nuevo(blanco: u32, canales: [u32; 3]) -> Pq {
         let mut luz = [0u32; 256];
         for (i, l) in luz.iter_mut().enumerate() {
             // sRGB (IEC 61966-2-1).
@@ -59,11 +80,14 @@ impl Pq {
                 (potencia((c1 + c2 * y) / (1.0 + c3 * y), m2) * 1023.0 + 0.5).clamp(0.0, 1023.0) as u16
             })
             .collect();
-        Pq { luz, pq }
+        Pq { luz, pq, canales: canales.map(|c| c.min(4 << 16)) }
     }
 
     fn punto(&self, p: u32) -> u32 {
-        let c = [p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff].map(|c| self.luz[c as usize]);
+        let mut c = [p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff].map(|c| self.luz[c as usize]);
+        for (c, k) in c.iter_mut().zip(self.canales) {
+            *c = (u64::from(*c) * u64::from(k) >> 16).min(65535) as u32;
+        }
         let [r, g, b] = A_BT2020.map(|f| {
             let v = (f[0] * c[0] + f[1] * c[1] + f[2] * c[2]) >> 14;
             u32::from(self.pq[v.min(65535) as usize])
@@ -78,8 +102,8 @@ impl Tono {
             Tono::Igual => {}
             Tono::Curva(t) => {
                 for p in fila {
-                    let c = |de: u32| u32::from(t[(*p >> de & 0xff) as usize]) << de;
-                    *p = c(16) | c(8) | c(0);
+                    let c = |k: usize, de: u32| u32::from(t[k][(*p >> de & 0xff) as usize]) << de;
+                    *p = c(0, 16) | c(1, 8) | c(2, 0);
                 }
             }
             Tono::Diez => {

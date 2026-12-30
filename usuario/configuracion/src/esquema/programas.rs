@@ -31,7 +31,7 @@ const C_PROGRAMA: &[super::Clave] = &[
     clave("acento", Color, "", "Color de lo destacado.", "El foco y lo principal.", &["acento = #9ece6a"]).hereda("colores.acento"),
     clave("realce", Color, "", "Fondo de lo seleccionado.", "Detrás de lo elegido.", &["realce = #333333"]).hereda("colores.realce"),
     clave("error", Color, "", "Color de los errores.", "Los fallos y avisos.", &["error = #ff0000"]).hereda("colores.error"),
-    clave("aumento", Decimal(1, 4), "", "Escala del programa.", "Admite decimales.", &["aumento = 1.25"]).hereda("escritorio.escala"),
+    clave("aumento", Decimal(1, 4), "", "Escala del programa.", "Admite decimales.", &["aumento = 1.25"]).hereda("aspecto.escala"),
     clave("emergentes", SiNo, "no", "Decir el atajo al señalar un botón.", "Un texto junto al puntero.", &["emergentes = si"]),
     clave("textos", Textos, "", "Textos de los botones.",
         "`nombre=Texto`, separados por comas; el nombre es el texto de fábrica en minúsculas, sin acentos y con `_`.",

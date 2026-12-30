@@ -12,7 +12,6 @@ use nv::interfaz::senales;
 use nv::Error;
 use crate::compositor::Escena;
 use crate::gestor::Contenido;
-use crate::paneles::Avisos;
 
 use super::{CLAVE_PANTALLAS, CLAVE_INTEGRACION, Escritorio, ahora};
 
@@ -21,7 +20,7 @@ impl Escritorio {
         let sucesos = self.pantalla.sucesos();
         if sucesos.recuperado {
             self.pantalla.recuperar();
-            self.poner_forma(self.forma, true);
+            self.vestir_puntero();
             self.matizar();
             self.danos.todo();
         }
@@ -92,6 +91,10 @@ impl Escritorio {
     }
 
     pub(super) fn cuadro(&mut self) {
+        // Dormida, lo que cambie se junta hasta que despierte.
+        if self.pantalla.apagada() {
+            return;
+        }
         // Con un cuadro por mostrarse no se compone otro: lo que cambie se
         // junta mientras tanto y el escritorio sigue atendiendo.
         let mostrando = self.pantalla.mostrando();
@@ -104,12 +107,14 @@ impl Escritorio {
             self.danos.todo();
         }
         self.animando = sigue;
-        if self.danos.vacio() {
+        self.animar_efectos(momento);
+        let falta = self.compositor.falta_rematar(&self.efectos.remate(0, momento));
+        if !falta && self.danos.vacio() && !self.falta_en_otras(momento) {
             return;
         }
         // Antes que la principal: si esa espera el vsync, el servicio no las atendería.
         self.otros_cuadros(momento);
-        if !mostrando && !self.danos.principal.vacio() {
+        if !mostrando && (falta || !self.danos.principal.vacio()) {
             self.cuadro_principal(momento);
             if self.por_revisar && self.pantalla.fijado() {
                 self.revisar_otras(true);
@@ -118,6 +123,11 @@ impl Escritorio {
         for a in core::mem::take(&mut self.pantalla.avisos) {
             self.aviso("Pantalla", &a);
         }
+    }
+
+    /// Si en alguna de las demás hay que rematar sin que nada compuesto cambie.
+    fn falta_en_otras(&self, momento: u64) -> bool {
+        self.pantalla.extras.iter().enumerate().any(|(i, e)| e.compositor.falta_rematar(&self.efectos.remate(i + 1, momento)))
     }
 
     /// Compone y muestra lo que cambió en las demás pantallas que ya pueden con otro
@@ -129,41 +139,39 @@ impl Escritorio {
         let mut se_fue = false;
         // Del último al primero: la que falla se quita de la lista.
         for i in (0..self.pantalla.extras.len().min(self.danos.otras.len())).rev() {
-            if self.danos.otras[i].1.vacio() || !self.pantalla.extras[i].libre() {
+            let falta = self.pantalla.extras[i].compositor.falta_rematar(&self.efectos.remate(i + 1, momento));
+            if (!falta && self.danos.otras[i].1.vacio()) || !self.pantalla.extras[i].libre() {
                 continue;
             }
             let lugar = self.danos.otras[i].0;
             let aqui = |r: Rect| Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto);
             self.gestor.escena_de(i + 1, momento, &mut self.items);
-            self.items.iter_mut().for_each(|x| x.rect = aqui(x.rect));
+            self.items.iter_mut().for_each(|x| (x.rect, x.recorte) = (aqui(x.rect), aqui(x.recorte)));
             let hijas: Vec<(Rect, &Contenido)> = self
                 .hijas
                 .iter()
                 .filter_map(|h| self.rect_hija(h.id).filter(|r| !r.cruzar(&lugar).vacio()).map(|r| (aqui(r), &h.contenido)))
                 .collect();
-            let menu = self.menu.as_ref().filter(|m| !m.1.rect.cruzar(&lugar).vacio()).map(|m| {
-                let mut copia = m.1.clone();
-                copia.rect = aqui(copia.rect);
-                copia
-            });
             let puntero = aqui(self.puntero_dibujado);
-            let sin_avisos = Avisos::default();
             let escena = Escena {
-                cerrojo: self.cerrojo.as_ref(),
-                candidatas: None,
-                hijas: &hijas,
                 estilo: &self.estilo,
                 gestor: &self.gestor,
                 items: &self.items,
-                barra: None,
-                menu: menu.as_ref(),
-                avisos: &sin_avisos,
+                capas: Some(&self.capas),
+                vista: i + 1,
+                esquina: (lugar.x, lugar.y),
+                hijas: &hijas,
+                estados: Some(&self.efectos.estados),
+                bloqueada: self.cerrojo.is_some(),
                 puntero: (!self.puntero_dibujado.vacio()).then(|| (puntero.x, puntero.y, self.cursor.0.as_slice())),
+                ms: momento / 1_000_000,
+                toques: &self.efectos.toques_hoy,
             };
             let danos = &mut self.danos.otras[i].1;
             let compositor = &mut self.pantalla.extras[i].compositor;
             compositor.preparar(&escena, danos);
             compositor.pintar(&escena, danos);
+            compositor.rematar(&self.efectos.remate(i + 1, momento), danos);
             let hecho = self.pantalla.presentar_en(i, danos);
             danos.limpiar();
             if let Err((causa, quitada)) = hecho {
@@ -187,23 +195,25 @@ impl Escritorio {
         let lugares: Vec<(Rect, usize)> =
             self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
         let hijas: Vec<(Rect, &Contenido)> = lugares.into_iter().map(|(r, i)| (r, &self.hijas[i].contenido)).collect();
-        let candidatas = self.teclado.panel();
         let escena = Escena {
-            cerrojo: self.cerrojo.as_ref(),
-            candidatas: candidatas.as_ref(),
-            hijas: &hijas,
             estilo: &self.estilo,
             gestor: &self.gestor,
             items: &self.items,
-            barra: (!self.barra.rect.vacio()).then_some(&self.barra),
-            menu: self.menu.as_ref().map(|m| &m.1),
-            avisos: &self.avisos,
+            capas: Some(&self.capas),
+            vista: 0,
+            esquina: (0, 0),
+            hijas: &hijas,
+            estados: Some(&self.efectos.estados),
+            bloqueada: self.cerrojo.is_some(),
             puntero: (!self.puntero_dibujado.vacio())
                 .then(|| (self.puntero_dibujado.x, self.puntero_dibujado.y, self.cursor.0.as_slice())),
+            ms: momento / 1_000_000,
+            toques: &self.efectos.toques_hoy,
         };
         let desde = nv::medir::ahora();
         self.compositor.preparar(&escena, &mut self.danos.principal);
         self.compositor.pintar(&escena, &self.danos.principal);
+        self.compositor.rematar(&self.efectos.remate(0, momento), &mut self.danos.principal);
         let compuesto = nv::medir::desde(desde);
         let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos.principal);
         self.midiendo = compuesto.map(|c| (desde, c));

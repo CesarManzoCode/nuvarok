@@ -6,10 +6,10 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use aspecto::Curva;
 use dibujo::Rect;
 use entorno::ajustes::Ajustes;
 
+use crate::animaciones::{Animacion, Animaciones, Estilo, entre, entre_rects};
 use crate::dano::DanosDelPlano;
 use crate::gestor::Contenido;
 
@@ -79,30 +79,13 @@ struct Regla {
     orden: Option<i32>,
 }
 
-/// Cómo entra o sale una capa.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Como {
-    /// Desde la orilla de la pantalla más cercana.
-    Deslizar,
-    /// Desde ese tamaño (65536 = el suyo).
-    Crecer(i32),
-    Nada,
-}
-
-#[derive(Clone)]
-pub struct Movimiento {
-    pub ns: u64,
-    pub curva: Rc<Curva>,
-    pub como: Como,
-}
-
 /// Las de abrir y cerrar; sin poner, de golpe.
 #[derive(Clone, Default)]
-pub struct Movimientos {
-    pub abrir: Option<Movimiento>,
-    pub cerrar: Option<Movimiento>,
-    pub aparecer: Option<Movimiento>,
-    pub desaparecer: Option<Movimiento>,
+struct Movimientos {
+    abrir: Option<Rc<Animacion>>,
+    cerrar: Option<Rc<Animacion>>,
+    aparecer: Option<Rc<Animacion>>,
+    desaparecer: Option<Rc<Animacion>>,
 }
 
 /// Una cantidad (65536 = puesta del todo) en camino.
@@ -111,11 +94,11 @@ struct Tramo {
     desde: i32,
     hasta: i32,
     inicio: u64,
-    con: Option<Movimiento>,
+    con: Option<Rc<Animacion>>,
 }
 
 impl Tramo {
-    fn nuevo(desde: i32, hasta: i32, inicio: u64, con: Option<Movimiento>) -> Tramo {
+    fn nuevo(desde: i32, hasta: i32, inicio: u64, con: Option<Rc<Animacion>>) -> Tramo {
         let valor = if con.is_some() { desde } else { hasta };
         Tramo { valor, desde, hasta, inicio, con }
     }
@@ -123,13 +106,12 @@ impl Tramo {
     /// `true` si sigue.
     fn avanzar(&mut self, ahora: u64) -> bool {
         let Some(m) = &self.con else { return false };
-        let van = ahora.saturating_sub(self.inicio);
-        if van >= m.ns {
+        let (p, llego) = m.progreso(self.inicio, ahora);
+        if llego {
             (self.valor, self.con) = (self.hasta, None);
             return false;
         }
-        let t = m.curva.valor((u128::from(van) * 65536 / u128::from(m.ns.max(1))) as u32);
-        self.valor = self.desde + ((i64::from(self.hasta - self.desde) * i64::from(t)) >> 16) as i32;
+        self.valor = entre(self.desde, self.hasta, p);
         true
     }
 }
@@ -139,7 +121,7 @@ pub struct Puesta {
     pub regla: Reglada,
     mover: Tramo,
     fundir: Tramo,
-    como: Como,
+    como: Estilo,
     /// Ya se quitó: solo termina de salir.
     yendose: bool,
     /// Dónde se ve y con qué alfa, contando su opacidad y su regla.
@@ -150,6 +132,11 @@ pub struct Puesta {
 impl Puesta {
     pub fn desenfoca(&self) -> bool {
         self.regla.desenfoque.unwrap_or(self.capa.desenfoque) && self.capa.contenido.translucido
+    }
+
+    /// Ya terminó de entrar y no se está yendo.
+    pub fn quieta(&self) -> bool {
+        !self.yendose && self.mover.con.is_none() && self.fundir.con.is_none()
     }
 
     /// El alfa del negro que pone detrás.
@@ -166,28 +153,7 @@ impl Puesta {
 
     fn situar(&mut self, pantalla: Rect) {
         let r = self.capa.rect;
-        let fuera = 65536 - self.mover.valor;
-        self.visto = match self.como {
-            _ if fuera == 0 => r,
-            Como::Nada => r,
-            Como::Crecer(minimo) => {
-                let e = 65536 - ((i64::from(65536 - minimo) * i64::from(fuera)) >> 16);
-                let lado = |v: i32| ((i64::from(v) * e) >> 16).max(0) as i32;
-                let (ancho, alto) = (lado(r.ancho), lado(r.alto));
-                Rect::nuevo(r.x + (r.ancho - ancho) / 2, r.y + (r.alto - alto) / 2, ancho, alto)
-            }
-            Como::Deslizar => {
-                let salidas = [
-                    (0, pantalla.y - r.abajo()),
-                    (0, pantalla.abajo() - r.y),
-                    (pantalla.x - r.derecha(), 0),
-                    (pantalla.derecha() - r.x, 0),
-                ];
-                let (dx, dy) = salidas.into_iter().min_by_key(|s| s.0.abs() + s.1.abs()).unwrap_or((0, 0));
-                let parte = |v: i32| ((i64::from(v) * i64::from(fuera)) >> 16) as i32;
-                Rect::nuevo(r.x + parte(dx), r.y + parte(dy), r.ancho, r.alto)
-            }
-        };
+        self.visto = if self.mover.valor == 65536 { r } else { entre_rects(self.como.orilla(r, pantalla), r, self.mover.valor) };
         let fundido = self.fundir.valor.clamp(0, 65536) as u32;
         self.alfa = self.capa.opacidad.min(255) * self.regla.opacidad / 255 * fundido / 65536;
     }
@@ -203,6 +169,11 @@ pub struct Capas {
     pantallas: Vec<(Rect, bool)>,
 }
 
+/// Una capa sale de la orilla más cercana si su animación no dice otra cosa.
+fn como(a: &Option<Rc<Animacion>>) -> Estilo {
+    a.as_ref().map_or(Estilo::Fundir, |a| a.estilo.unwrap_or(Estilo::Deslizar(None)))
+}
+
 fn casa(patron: &str, nombre: &str) -> bool {
     match patron.strip_suffix('*') {
         Some(p) => nombre.starts_with(p),
@@ -212,8 +183,13 @@ fn casa(patron: &str, nombre: &str) -> bool {
 
 impl Capas {
     /// Lee `[capa.…]` y se queda con las animaciones de entrada y de salida.
-    pub fn configurar(&mut self, a: &Ajustes, movimientos: Movimientos, danos: &mut DanosDelPlano) {
-        self.movimientos = movimientos;
+    pub fn configurar(&mut self, a: &Ajustes, animaciones: &Animaciones, danos: &mut DanosDelPlano) {
+        self.movimientos = Movimientos {
+            abrir: animaciones.para("capa_abrir"),
+            cerrar: animaciones.para("capa_cerrar"),
+            aparecer: animaciones.para("fundido_capa_abrir"),
+            desaparecer: animaciones.para("fundido_capa_cerrar"),
+        };
         self.reglas.clear();
         for nombre in a.objetos("capa") {
             let o = a.objeto("capa", nombre, "");
@@ -226,9 +202,11 @@ impl Capas {
                 o.texto(clave).and_then(|v| v.parse::<i64>().ok()).map(|v| v.clamp(menor, mayor))
             };
             let parte = |clave: &str| numero(clave, 0, 100).map(|v| (v * 255 / 100) as u32);
+            // Sin decir a cuáles, es la que se llama como la regla.
             let para: Vec<String> = o
                 .texto("para")
-                .unwrap_or("")
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(nombre)
                 .split(',')
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
@@ -326,7 +304,7 @@ impl Capas {
                 (p.capa, p.regla) = (c, regla);
                 if core::mem::take(&mut p.yendose) {
                     let m = if regla.animar { self.movimientos.clone() } else { Movimientos::default() };
-                    p.como = m.abrir.as_ref().map_or(p.como, |m| m.como);
+                    p.como = como(&m.abrir);
                     p.mover = Tramo::nuevo(p.mover.valor, 65536, ahora, m.abrir);
                     p.fundir = Tramo::nuevo(p.fundir.valor, 65536, ahora, m.aparecer);
                 }
@@ -337,7 +315,7 @@ impl Capas {
                 self.puestas.push(Puesta {
                     capa: c,
                     regla,
-                    como: m.abrir.as_ref().map_or(Como::Nada, |m| m.como),
+                    como: como(&m.abrir),
                     mover: Tramo::nuevo(0, 65536, ahora, m.abrir),
                     fundir: Tramo::nuevo(0, 65536, ahora, m.aparecer),
                     yendose: false,
@@ -379,7 +357,7 @@ impl Capas {
             return;
         }
         p.yendose = true;
-        p.como = m.cerrar.as_ref().map_or(p.como, |m| m.como);
+        p.como = como(&m.cerrar);
         // Con una sola de las dos, la otra parte se queda como está.
         if m.cerrar.is_some() {
             p.mover = Tramo::nuevo(p.mover.valor, 0, ahora, m.cerrar);

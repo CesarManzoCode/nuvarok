@@ -28,7 +28,7 @@ use crate::estilo::Estilo;
 use crate::extras::{Color, Extra, PLAZO_ENTRO, color, tono};
 use crate::gestor::ClaveVista;
 use crate::plano;
-use crate::tono::Paso;
+use crate::tono::{Matiz, Paso};
 
 /// Cuánto se espera una copia de la gráfica antes de seguir sin ella.
 const PLAZO_COPIA: Duracion = Duracion::desde_ms(500);
@@ -248,8 +248,17 @@ pub struct Pantalla {
     puesto: Option<(i32, i32)>,
     /// El cursor de la gráfica sirve (si no, lo dibuja el escritorio).
     pub cursor_hw: bool,
+    /// El conector de la principal; vacío hasta que se sepa.
+    pub nombre: String,
+    /// La configuración pide que lo dibuje el escritorio.
+    puntero_propio: bool,
     anterior: Option<Anterior>,
-    brillo_gama: (u32, u32),
+    /// `None`: no se sabe qué tiene la gráfica.
+    matiz: Option<Matiz>,
+    /// Sin imagen hasta que alguien la pida.
+    apagada: bool,
+    /// Tamaño de lo acercado: cuánto (65536 = nada) y la esquina de lo que se ve.
+    zoom: (i32, (i64, i64)),
     soltada: bool,
     vestido: Vestido,
     /// La gráfica principal y todas las que hay.
@@ -318,8 +327,12 @@ impl Pantalla {
             punta: (0, 0),
             puesto: None,
             cursor_hw: true,
+            nombre: String::new(),
+            puntero_propio: false,
             anterior: None,
-            brillo_gama: (100, 100),
+            matiz: Some(Matiz::NEUTRO),
+            apagada: false,
+            zoom: (65536, (0, 0)),
             soltada: false,
             vestido: Vestido::default(),
             grafica: HEREDADA,
@@ -379,7 +392,7 @@ impl Pantalla {
                 let (formato, hdr) = v.color.as_ref().map_or((formato::XRGB8888, false), |c| (c.formato, c.hdr));
                 let medida = (self.modo.ancho as i32, self.modo.alto as i32);
                 // El brillo y la gama los pone la gráfica, salvo en HDR.
-                v.paso = Some(Paso::nuevo(medida, p.escala, p.giro, tono(formato, hdr, 1, 100, 100)));
+                v.paso = Some(Paso::nuevo(medida, p.escala, p.giro, tono(formato, hdr, 1, Matiz::NEUTRO)));
             }
         }
         self.vestido = v;
@@ -389,7 +402,7 @@ impl Pantalla {
 
     /// Los puntos que se componen son los de la superficie.
     pub fn puntero_de_la_grafica(&self) -> bool {
-        self.cursor_hw && self.vestido.paso.is_none()
+        self.cursor_hw && !self.puntero_propio && self.vestido.paso.is_none()
     }
 
     fn crear(&self, modo: Modo) -> Result<Vec<Superficie>, String> {
@@ -688,7 +701,7 @@ impl Pantalla {
                 let _ = self.video.destruir(s);
             }
             // Un modo nuevo trae la gama de fábrica y sin puntero puesto.
-            self.brillo_gama = (100, 100);
+            self.matiz = Some(Matiz::NEUTRO);
             self.poner_cursor();
             if self.vestido.variable {
                 let cambio = CambioPantalla { variable: Some(true), ..CambioPantalla::de(self.conector) };
@@ -848,11 +861,12 @@ impl Pantalla {
         for h in &hay {
             let clave = (h.red.grafica, h.red.conector);
             if clave == (self.grafica, self.conector) {
+                self.nombre = String::from(h.red.nombre());
                 let con_brillo = h.red.es(es::CON_BRILLO);
                 if con_brillo != self.con_brillo {
                     self.con_brillo = con_brillo;
                     // Ninguna que se pida: la siguiente `gama` la vuelve a poner.
-                    self.brillo_gama = (0, 0);
+                    self.matiz = None;
                 }
                 continue;
             }
@@ -974,7 +988,14 @@ impl Pantalla {
         }
         let Some(s) = &self.cursor else { return };
         for y in 0..LADO {
-            s.escribir(y * s.datos.paso as usize, bytes(&imagen[y * LADO..(y + 1) * LADO]));
+            // La gráfica lo quiere premultiplicado.
+            let mut fila = [0u32; LADO];
+            for (d, p) in fila.iter_mut().zip(&imagen[y * LADO..(y + 1) * LADO]) {
+                let a = p >> 24;
+                let c = |de: u32| ((p >> de & 0xff) * a + 127) / 255 << de;
+                *d = if a == 255 { *p } else { a << 24 | c(16) | c(8) | c(0) };
+            }
+            s.escribir(y * s.datos.paso as usize, bytes(&fila));
         }
         self.punta = punta;
         self.poner_cursor();
@@ -999,6 +1020,11 @@ impl Pantalla {
         if core::mem::take(&mut self.oculto) {
             self.poner_cursor();
         }
+        let (factor, (de_x, de_y)) = self.zoom;
+        let en = |v: i32, de: i64| {
+            if factor == 65536 { v } else { ((((i64::from(v) << 16) + 32768 - de) * i64::from(factor)) >> 32) as i32 }
+        };
+        let (x, y) = (en(x, de_x), en(y, de_y));
         if self.puesto == Some((x, y)) {
             return;
         }
@@ -1008,7 +1034,47 @@ impl Pantalla {
         }
     }
 
-    /// El puntero pasó a otra pantalla.
+    /// Quién dibuja el puntero: el escritorio, o la gráfica si puede.
+    pub fn dibujar_puntero(&mut self, propio: bool) {
+        if propio && !self.puntero_propio {
+            self.esconder_cursor();
+        }
+        self.puntero_propio = propio;
+        self.poner_cursor();
+    }
+
+    /// Lo que se acerca la pantalla, para poner el puntero donde se ve lo que señala.
+    pub fn acercar(&mut self, factor: i32, esquina: (i64, i64)) {
+        self.zoom = (factor.max(65536), esquina);
+    }
+
+    /// Quita la imagen de todos los monitores (se duermen) o la devuelve. Al volver hay
+    /// que componer todo de nuevo: el primer cuadro los enciende.
+    pub fn apagar_imagen(&mut self, apagar: bool) -> Result<(), String> {
+        if apagar == self.apagada {
+            return Ok(());
+        }
+        if apagar {
+            if let Some(Err(e)) = self.mostrado(true) {
+                self.avisos.push(e);
+            }
+            self.video.apagar().map_err(|e| dice("APAGAR", e))?;
+            for e in &mut self.extras {
+                e.sin_imagen(&self.video);
+            }
+        }
+        self.apagada = apagar;
+        self.fijado = false;
+        self.repintar();
+        Ok(())
+    }
+
+    /// Sin imagen: no se compone ni se muestra nada.
+    pub fn apagada(&self) -> bool {
+        self.apagada
+    }
+
+    /// El puntero pasó a otra pantalla, o no se quiere ver.
     pub fn esconder_cursor(&mut self) {
         if self.oculto || self.ocupado() {
             return;
@@ -1025,32 +1091,31 @@ impl Pantalla {
         self.avisos.push(format!("{}; el puntero lo dibuja el escritorio", causa));
     }
 
-    /// Brillo (5 a 100) y gama (30 a 300), en centésimas. `true` si hay que volver a
-    /// dibujar.
-    pub fn gama(&mut self, brillo: u32, gama: u32) -> bool {
-        if !self.fijado || self.brillo_gama == (brillo, gama) {
+    /// `true` si hay que volver a dibujar.
+    pub fn matizar(&mut self, m: Matiz) -> bool {
+        if !self.fijado || self.matiz == Some(m) {
             return false;
         }
-        self.brillo_gama = (brillo, gama);
-        let mut aqui = brillo;
+        self.matiz = Some(m);
+        let mut aqui = m;
         if self.con_brillo {
             // La luz del panel; la tabla queda solo para la gama.
-            match self.video.fijar_brillo(self.grafica, self.conector, (brillo.min(100) * 65535 / 100) as u16) {
-                Ok(_) => aqui = 100,
+            match self.video.fijar_brillo(self.grafica, self.conector, (m.brillo.min(100) * 65535 / 100) as u16) {
+                Ok(_) => aqui.brillo = 100,
                 Err(e) => self.avisos.push(dice("BRILLO", e)),
             }
         }
         if let (Some(c), Some(paso)) = (&self.vestido.color, &mut self.vestido.paso)
             && c.hdr
         {
-            paso.tono = tono(c.formato, true, 1, aqui, gama);
+            paso.tono = tono(c.formato, true, 1, aqui);
             self.repintar();
             return true;
         }
-        let hecho = if (aqui, gama) == (100, 100) {
+        let hecho = if aqui == Matiz::NEUTRO {
             self.video.gama(None)
         } else {
-            self.video.gama(Some(&tabla_gama(aqui, gama)))
+            self.video.gama(Some(&tabla_gama(aqui)))
         };
         if let Err(e) = hecho {
             self.avisos.push(dice("GAMA", e));
@@ -1061,7 +1126,7 @@ impl Pantalla {
     /// Tras `RECUPERADO`: se vuelve a poner todo.
     pub fn recuperar(&mut self) {
         self.repintar();
-        self.brillo_gama = (100, 100);
+        self.matiz = Some(Matiz::NEUTRO);
         self.extras.iter_mut().for_each(Extra::repintar);
     }
 
@@ -1203,10 +1268,10 @@ pub(crate) fn curva_de_gama(brillo: u32, gama: u32, entradas: usize) -> Vec<u16>
         .collect()
 }
 
-pub fn tabla_gama(brillo: u32, gama: u32) -> [[u16; 3]; ENTRADAS_GAMA] {
+pub fn tabla_gama(m: Matiz) -> [[u16; 3]; ENTRADAS_GAMA] {
     let mut tabla = [[0u16; 3]; ENTRADAS_GAMA];
-    for (e, v) in tabla.iter_mut().zip(curva_de_gama(brillo, gama, ENTRADAS_GAMA)) {
-        *e = [v; 3];
+    for (e, v) in tabla.iter_mut().zip(curva_de_gama(m.brillo, m.gama, ENTRADAS_GAMA)) {
+        *e = [m.canal(v, 0), m.canal(v, 1), m.canal(v, 2)];
     }
     tabla
 }

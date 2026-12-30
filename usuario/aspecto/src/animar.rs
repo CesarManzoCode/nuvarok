@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use dibujo::Rect;
 use dibujo::efectos::color_entre;
+use dibujo::filtros;
 
 use crate::{Caja, Capa, Fuente, Pintura, Recursos, Sombras};
 
@@ -86,6 +87,10 @@ pub fn entre(a: &Caja, b: &Caja, t: i32) -> Caja {
     c.desplazar = (lerp(a.desplazar.0, b.desplazar.0, t), lerp(a.desplazar.1, b.desplazar.1, t));
     c.tamano_visto = lerp(a.tamano_visto, b.tamano_visto, t).clamp(0, 1000);
     c.giro = lerp(a.giro, b.giro, t);
+    if a.filtro != b.filtro {
+        let (x, y) = (a.filtro.unwrap_or_default(), b.filtro.unwrap_or_default());
+        c.filtro = Some(filtros::entre(x, y, t >> 4));
+    }
     c
 }
 
@@ -104,8 +109,23 @@ struct Marcha {
     cuadros: Vec<(u32, Caja)>,
 }
 
+/// Una de las cajas de la misma: la normal, con el puntero encima o apretando.
+/// Los fotogramas de la normal solo se guardan si hay otra a la que ir.
+struct Cara {
+    caja: Caja,
+    cuadros: Option<Vec<(u32, Caja)>>,
+}
+
+/// En lugar de un instante: el del próximo `avanzar`.
+const AL_AVANZAR: u64 = u64::MAX;
+
 struct Viva {
     id: u64,
+    /// Lo que se dijo con `poner`; `hacia` es otra si se muestra una cara.
+    normal: Cara,
+    caras: [Option<Cara>; 2],
+    /// Cuál se muestra: 0, la normal.
+    cara: usize,
     desde: Caja,
     hacia: Caja,
     actual: Caja,
@@ -115,6 +135,9 @@ struct Viva {
     /// Cuándo empezó la transición en curso.
     transicion: Option<u64>,
     marcha: Option<Marcha>,
+    /// Desde cuándo corre su imagen animada y en qué cuadro va.
+    pelicula: u64,
+    cuadro: usize,
     /// Lo que ocupó la última vez.
     dibujado: Rect,
     cambio: bool,
@@ -135,15 +158,29 @@ fn marcha(caja: &Caja, ahora: u64, recursos: &mut Recursos) -> Option<Marcha> {
     (!cuadros.is_empty()).then_some(Marcha { inicio: ahora, cuadros })
 }
 
+/// La caja con lo que duran los cuadros de su fondo, si es una imagen animada.
+fn con_pelicula(c: &Caja, recursos: &mut Recursos) -> Caja {
+    let mut c = c.clone();
+    if c.pelicula.is_none() {
+        c.pelicula = recursos.pelicula_de(&c);
+    }
+    c
+}
+
 impl Animador {
     /// Lo que la caja `id` debe ser y dónde. Si algo cambió respecto de lo
     /// último que se dijo, empieza la transición desde lo que se ve.
     pub fn poner(&mut self, id: u64, rect: Rect, caja: &Caja, ahora: u64, recursos: &mut Recursos) {
         let Some(v) = self.vivas.iter_mut().find(|v| v.id == id) else {
+            let caja = &con_pelicula(caja, recursos);
+            self.en_marcha |= caja.pelicula.is_some();
             let marcha = marcha(caja, ahora, recursos);
             self.en_marcha |= marcha.is_some();
             self.vivas.push(Viva {
                 id,
+                normal: Cara { caja: caja.clone(), cuadros: None },
+                caras: [None, None],
+                cara: 0,
                 desde: caja.clone(),
                 hacia: caja.clone(),
                 actual: caja.clone(),
@@ -152,6 +189,8 @@ impl Animador {
                 rect,
                 transicion: None,
                 marcha,
+                pelicula: ahora,
+                cuadro: 0,
                 dibujado: Rect::default(),
                 cambio: true,
                 fuera: false,
@@ -159,9 +198,14 @@ impl Animador {
             return;
         };
         v.fuera = false;
-        if v.hacia.firma == caja.firma && v.rect_hacia == rect {
+        if v.normal.caja.firma == caja.firma && v.rect_hacia == rect {
             return;
         }
+        let normal = con_pelicula(caja, recursos);
+        // Con otra cara puesta, lo nuevo es solo el lugar.
+        let suya = v.hacia.firma == v.normal.caja.firma;
+        v.normal = Cara { caja: normal.clone(), cuadros: None };
+        let caja = &if suya { normal } else { v.hacia.clone() };
         if v.hacia.firma != caja.firma {
             let sigue = v.hacia.animacion == caja.animacion && v.marcha.is_some();
             let inicio = v.marcha.as_ref().filter(|_| sigue).map_or(ahora, |m| m.inicio);
@@ -176,7 +220,63 @@ impl Animador {
             (v.actual, v.rect) = (caja.clone(), rect);
         }
         v.cambio = true;
-        self.en_marcha |= v.transicion.is_some() || v.marcha.is_some();
+        self.en_marcha |= v.transicion.is_some() || v.marcha.is_some() || caja.pelicula.is_some();
+    }
+
+    /// Las cajas que `id` muestra con el puntero encima y apretando; van después
+    /// de `poner`. Sin ninguna no se guarda nada.
+    pub fn caras(&mut self, id: u64, caras: [Option<&Caja>; 2], recursos: &mut Recursos) {
+        let Some(v) = self.vivas.iter_mut().find(|v| v.id == id) else { return };
+        for (vieja, nueva) in v.caras.iter_mut().zip(caras) {
+            if vieja.as_ref().map(|c| c.caja.firma) == nueva.map(|c| c.firma) {
+                continue;
+            }
+            *vieja = nueva.map(|c| {
+                let caja = con_pelicula(c, recursos);
+                let cuadros = marcha(&caja, 0, recursos).map(|m| m.cuadros);
+                Cara { caja, cuadros }
+            });
+        }
+        if v.normal.cuadros.is_none() && v.caras.iter().any(Option::is_some) {
+            v.normal.cuadros = marcha(&v.normal.caja, 0, recursos).map(|m| m.cuadros);
+        }
+        self.mostrar_de_nuevo(id);
+    }
+
+    /// Muestra una cara de `id` (1 encima, 2 apretando) o la normal (0). `true`
+    /// si algo se ve distinto. Sin caja para apretar vale la de encima.
+    pub fn mostrar(&mut self, id: u64, cara: usize) -> bool {
+        let Some(v) = self.vivas.iter_mut().find(|v| v.id == id) else { return false };
+        v.cara = cara.min(2);
+        self.mostrar_de_nuevo(id)
+    }
+
+    fn mostrar_de_nuevo(&mut self, id: u64) -> bool {
+        let Some(v) = self.vivas.iter_mut().find(|v| v.id == id) else { return false };
+        let [encima, apretado] = &v.caras;
+        let cara = match v.cara {
+            0 => None,
+            1 => encima.as_ref(),
+            _ => apretado.as_ref().or(encima.as_ref()),
+        }
+        .unwrap_or(&v.normal);
+        if cara.caja.firma == v.hacia.firma {
+            return false;
+        }
+        let hacia = cara.caja.clone();
+        // La misma animación sigue por donde iba, o terminada si ya terminó.
+        let inicio = if hacia.animacion == v.hacia.animacion { v.marcha.as_ref().map(|m| m.inicio) } else { Some(AL_AVANZAR) };
+        v.marcha = inicio.and_then(|inicio| Some(Marcha { inicio, cuadros: cara.cuadros.clone()? }));
+        v.desde = v.actual.clone();
+        v.rect_desde = v.rect;
+        v.transicion = (hacia.transicion > 0).then_some(AL_AVANZAR);
+        if v.transicion.is_none() {
+            (v.actual, v.rect) = (hacia.clone(), v.rect_hacia);
+        }
+        v.hacia = hacia;
+        v.cambio = true;
+        self.en_marcha |= v.transicion.is_some() || v.marcha.is_some() || v.hacia.pelicula.is_some();
+        true
     }
 
     /// La caja `id` se va: su sitio sale entre lo que cambia.
@@ -198,6 +298,15 @@ impl Animador {
                 continue;
             }
             let mut cambia = v.cambio;
+            // Lo que empezó sin saber la hora empieza ahora.
+            if v.transicion == Some(AL_AVANZAR) {
+                v.transicion = Some(ahora);
+            }
+            if let Some(m) = &mut v.marcha
+                && m.inicio == AL_AVANZAR
+            {
+                m.inicio = ahora;
+            }
             if let Some(inicio) = v.transicion {
                 let dura = u64::from(v.hacia.transicion.max(1));
                 let van = ahora.saturating_sub(inicio);
@@ -233,6 +342,15 @@ impl Animador {
                     self.en_marcha = true;
                 }
                 cambia = true;
+            }
+            if let Some(fines) = &v.hacia.pelicula {
+                let entera = u64::from(fines.last().copied().unwrap_or(1).max(1));
+                let van = (ahora.saturating_sub(v.pelicula) % entera) as u32;
+                let cuadro = fines.iter().position(|f| van < *f).unwrap_or(0);
+                cambia |= cuadro != v.cuadro;
+                v.cuadro = cuadro;
+                v.actual.momento = van;
+                self.en_marcha = true;
             }
             if cambia {
                 let nuevo = v.actual.alcance(v.rect);

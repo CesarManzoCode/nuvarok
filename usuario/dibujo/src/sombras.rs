@@ -5,9 +5,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::degradados::Tinta;
 use crate::entero::potencia;
 use crate::formas::Forma;
-use crate::{Lienzo, Rect, mezclar};
+use crate::{Lienzo, Rect};
 
 /// Lo que da forma a la máscara; el color no, que se pone al pintar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,7 +153,14 @@ impl SombraLista {
 
     /// Pinta la sombra de `r`, que ha de tener el tamaño reducido de esta.
     pub fn pintar(&self, l: &mut Lienzo<'_>, r: Rect, color: u32) {
-        if r.vacio() || color >> 24 == 0 || self.mascara.is_empty() {
+        if color >> 24 != 0 {
+            self.pintar_con(l, r, &Tinta::Color(color), 255);
+        }
+    }
+
+    /// Como `pintar`, con cualquier tinta y con su alfa por `parte` (0 a 255).
+    pub fn pintar_con(&self, l: &mut Lienzo<'_>, r: Rect, tinta: &Tinta<'_>, parte: u32) {
+        if r.vacio() || parte == 0 || self.mascara.is_empty() {
             return;
         }
         let m = self.geometria.margen();
@@ -187,13 +195,13 @@ impl SombraLista {
                 for i in desde..hasta {
                     let v = fila[situar(x0 + i - todo.x, todo.ancho, mw) as usize];
                     if v != 0 {
-                        p[i as usize] = mezclar(p[i as usize], color, u32::from(v));
+                        tinta.tramo(&mut p[i as usize..=i as usize], x0 + i, y, u32::from(v) * parte.min(255) / 255);
                     }
                 }
             }
             if b > a && fila[borde as usize] != 0 {
-                let v = u32::from(fila[borde as usize]);
-                p[a as usize..b as usize].iter_mut().for_each(|p| *p = mezclar(*p, color, v));
+                let v = u32::from(fila[borde as usize]) * parte.min(255) / 255;
+                tinta.tramo(&mut p[a as usize..b as usize], x0 + a, y, v);
             }
         }
     }

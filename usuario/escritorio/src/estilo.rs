@@ -4,9 +4,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use aspecto::valores::centesimas;
 use entorno::configuracion::color;
 use entorno::pantallas::{self, Preferencia};
 use entorno::ventanas::Tema;
+
+use crate::efectos::Efectos;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Barra {
@@ -46,6 +49,8 @@ fn elegido(texto: Option<&str>) -> Option<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estilo {
     pub flotante: bool,
+    /// En centésimas; `escala` es el entero de arriba, para lo que solo sabe de enteros.
+    pub escala_c: i32,
     pub escala: i32,
     pub degradado: bool,
     pub fondo_1: u32,
@@ -57,6 +62,7 @@ pub struct Estilo {
     pub borde_activo_2: u32,
     pub borde_inactivo: u32,
     pub radio: i32,
+    pub efectos: Efectos,
     /// De 0 a 255.
     pub opacidad_activa: u32,
     pub opacidad_inactiva: u32,
@@ -95,6 +101,21 @@ impl Estilo {
 
     /// `buscar` da el texto de una clave (`escritorio.separacion`), si la hay.
     pub fn de<'a>(buscar: impl Fn(&str) -> Option<&'a str>) -> Estilo {
+        // Las que cambiaron de nombre se siguen entendiendo con el viejo.
+        const VIEJAS: [(&str, &str); 9] = [
+            ("aspecto.escala", "escritorio.escala"),
+            ("fondo.color_1", "escritorio.fondo_color_1"),
+            ("fondo.color_2", "escritorio.fondo_color_2"),
+            ("borde.grosor", "escritorio.borde"),
+            ("borde.radio", "escritorio.radio"),
+            ("opacidad.activa", "escritorio.opacidad_activa"),
+            ("opacidad.inactiva", "escritorio.opacidad_inactiva"),
+            ("sombra.poner", "escritorio.sombra"),
+            ("desenfoque.poner", "escritorio.desenfoque"),
+        ];
+        let buscar = |clave: &str| -> Option<&'a str> {
+            buscar(clave).or_else(|| VIEJAS.iter().find(|v| v.0 == clave).and_then(|v| buscar(v.1)))
+        };
         let texto = |clave: &str, fabrica: &'static str| String::from(buscar(clave).unwrap_or(fabrica));
         let numero = |clave: &str, fabrica: i64, menor: i64, mayor: i64| {
             buscar(clave).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(fabrica).clamp(menor, mayor)
@@ -126,24 +147,28 @@ impl Estilo {
                 _ => None,
             })
             .collect();
-        let escala = numero("escritorio.escala", 1, 1, 4) as i32;
+        let escala_c = buscar("aspecto.escala").and_then(|v| centesimas(v).ok()).unwrap_or(100).clamp(50, 400) as i32;
+        let escala = (escala_c + 99) / 100;
+        let efectos = Efectos::de(&buscar);
         Estilo {
             flotante: buscar("escritorio.acomodo").map(str::trim) == Some("flotante"),
+            escala_c,
             escala,
-            degradado: buscar("escritorio.fondo").map(str::trim) != Some("color"),
-            fondo_1: tinte("escritorio.fondo_color_1", 0xff1b_1f3b),
-            fondo_2: tinte("escritorio.fondo_color_2", 0xff0b_0d17),
+            degradado: buscar("fondo.tipo").or_else(|| buscar("escritorio.fondo")).map(str::trim) != Some("color"),
+            fondo_1: tinte("fondo.color_1", 0xff1b_1f3b),
+            fondo_2: tinte("fondo.color_2", 0xff0b_0d17),
             separacion: numero("escritorio.separacion", 8, 0, 200) as i32,
             margen: numero("escritorio.margen", 12, 0, 300) as i32,
-            borde: numero("escritorio.borde", 2, 0, 32) as i32,
-            borde_activo: tinte("escritorio.borde_activo", 0xff7a_a2f7),
-            borde_activo_2: tinte("escritorio.borde_activo_2", 0xffbb_9af7),
-            borde_inactivo: tinte("escritorio.borde_inactivo", 0xff3b_4261),
-            radio: numero("escritorio.radio", 12, 0, 64) as i32,
-            opacidad_activa: opacidad("escritorio.opacidad_activa", 100),
-            opacidad_inactiva: opacidad("escritorio.opacidad_inactiva", 92),
-            sombra: si("escritorio.sombra", true),
-            desenfoque: si("escritorio.desenfoque", true),
+            borde: numero("borde.grosor", 2, 0, 64) as i32,
+            borde_activo: efectos.borde.activa.colores().0,
+            borde_activo_2: efectos.borde.activa.colores().1,
+            borde_inactivo: efectos.borde.inactiva.colores().0,
+            radio: numero("borde.radio", 12, 0, 100) as i32,
+            efectos,
+            opacidad_activa: opacidad("opacidad.activa", 100),
+            opacidad_inactiva: opacidad("opacidad.inactiva", 92),
+            sombra: si("sombra.poner", true),
+            desenfoque: si("desenfoque.poner", true),
             animaciones: si("escritorio.animaciones", true),
             animacion_ms: numero("escritorio.animacion_ms", 180, 0, 2000) as u32,
             barra: match buscar("escritorio.barra").map(str::trim) {

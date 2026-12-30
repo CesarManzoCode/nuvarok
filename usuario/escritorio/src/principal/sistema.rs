@@ -159,6 +159,7 @@ impl Escritorio {
 
     /// Se tocó el teclado, el ratón u otra cosa.
     pub(super) fn actividad(&mut self) {
+        self.apagar_pantallas(false);
         if self.paneles.velo.is_some() {
             self.quitar_velo();
         }

@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod animar;
+pub mod arbol;
 mod curvas;
 mod texto;
 pub mod valores;
@@ -21,6 +22,7 @@ use core::cell::RefCell;
 use dibujo::borroso::{Cristal, Cristalero};
 use dibujo::degradados::{Degradado, Tinta};
 use dibujo::efectos::Imagen;
+use dibujo::filtros::Filtro;
 use dibujo::formas::{CIRCULO, Forma, Trazo};
 use dibujo::sombras::{Geometria, SombraLista};
 use dibujo::{Lienzo, Rect};
@@ -34,7 +36,7 @@ pub use texto::{medir_texto, pintar_texto};
 use valores::{Adorno, Alinear, Modo, PinturaEscrita, SombraEscrita};
 
 /// Las claves de una caja, en el orden en que se leen.
-pub const CLAVES: [&str; 46] = [
+pub const CLAVES: [&str; 47] = [
     "fondo",
     "color",
     "opacidad",
@@ -81,6 +83,7 @@ pub const CLAVES: [&str; 46] = [
     "color_subrayado",
     "grosor_adorno",
     "separacion_renglones",
+    "filtro",
 ];
 
 /// Una sola clase de pintura.
@@ -239,6 +242,13 @@ pub struct Caja {
     pub tamano_visto: i32,
     /// Giro de los degradados, en 65536 partes de vuelta.
     pub giro: i32,
+    /// Los filtros de color de lo que se pinta, juntos en uno.
+    pub filtro: Option<Filtro>,
+    /// Cuándo termina cada cuadro de su imagen animada, en milisegundos. La pone
+    /// `Animador` con la del fondo, si nadie la puso antes.
+    pub pelicula: Option<Rc<[u32]>>,
+    /// Cuánto lleva la película.
+    pub momento: u32,
     /// Centésimas de píxel por unidad escrita.
     pub escala: i32,
     /// Resume lo escrito: dos cajas con la misma firma se ven igual.
@@ -302,6 +312,9 @@ impl Caja {
             desplazar: (0, 0),
             tamano_visto: 100,
             giro: 0,
+            filtro: None,
+            pelicula: None,
+            momento: 0,
             escala,
             firma: firmar(0xcbf2_9ce4_8422_2325, &escala.to_string()),
         }
@@ -460,6 +473,7 @@ impl Caja {
                 let g = valores::centesimas(v)?.clamp(-3_600_000, 3_600_000);
                 self.giro = (g * 65536 / 36_000) as i32;
             }
+            "filtro" => self.filtro = valores::filtro(v)?,
             _ => return Err(String::from("clave que las cajas no tienen")),
         }
         self.firma = firmar(firmar(self.firma, clave), v);
@@ -512,6 +526,8 @@ const SOMBRAS: usize = 48;
 
 struct Escalada {
     ruta: Rc<str>,
+    cuadro: usize,
+    filtro: Option<Filtro>,
     ancho: i32,
     alto: i32,
     pixeles: Rc<Vec<u32>>,
@@ -530,10 +546,13 @@ pub fn abrir_recursos(s: &entorno::Sesion) -> Result<Recursos, biblioteca::Error
     // Sin carpeta propia no hay letras ni imágenes de la persona.
     let usuarios = usuarios::Cliente::nuevo(otro(&s.usuarios)?);
     let casa = usuarios.yo().and_then(|y| usuarios.info_usuario(&y.nombre)).map(|i| i.inicio).unwrap_or_default();
+    let suya = casa.clone();
     let lector = || -> Result<Box<dyn Lector>, biblioteca::Error> {
         Ok(Box::new(letras::LectorArchivos { cliente: archivos_cliente::Cliente::nuevo(otro(&s.archivos)?), casa: casa.clone() }))
     };
-    Ok(Recursos::nuevo(Coleccion::nueva(lector()?), lector()?))
+    let mut r = Recursos::nuevo(Coleccion::nueva(lector()?), lector()?);
+    r.casa = suya;
+    Ok(r)
 }
 
 /// Letras, imágenes, curvas y fotogramas ya cargados, y la memoria de trabajo.
@@ -549,6 +568,10 @@ pub struct Recursos {
     cristalero: Cristalero,
     texto: texto::Taller,
     problemas: Vec<String>,
+    casa: String,
+    /// El filtro de la caja que se está pintando y cuánto lleva su película.
+    filtro: Option<Filtro>,
+    momento: u32,
 }
 
 impl Recursos {
@@ -564,6 +587,9 @@ impl Recursos {
             cristalero: Cristalero::default(),
             texto: texto::Taller::default(),
             problemas: Vec::new(),
+            casa: String::new(),
+            filtro: None,
+            momento: 0,
         }
     }
 
@@ -577,7 +603,7 @@ impl Recursos {
         self.sombras.clear();
         for nombre in a.objetos("curva") {
             let o = a.objeto("curva", nombre, "");
-            let leida = if let Some(v) = o.texto("puntos") {
+            let leida = if let Some(v) = o.texto("puntos").filter(|v| !v.is_empty()) {
                 let mut p = [0; 4];
                 let mut n = 0;
                 for t in v.split(',') {
@@ -590,13 +616,19 @@ impl Recursos {
                 (n == 4).then(|| Curva::bezier(p))
             } else {
                 o.texto("resorte").and_then(|v| {
-                    let (k, c) = v.split_once(',')?;
-                    Some(Curva::resorte(valores::numero(k, 1, 2000).ok()?, valores::numero(c, 0, 500).ok()?))
+                    let mut t = v.split(',');
+                    let (k, c) = (valores::numero(t.next()?, 1, 2000).ok()?, valores::numero(t.next()?, 0, 500).ok()?);
+                    // Con más masa, el resorte y el freno cuentan menos.
+                    let masa = match t.next() {
+                        Some(m) => valores::centesimas(m).ok()?.clamp(10, 10_000) as i32,
+                        None => 100,
+                    };
+                    Some(Curva::resorte(k * 100 / masa, c * 100 / masa))
                 })
             };
             match leida {
                 Some(c) => self.curvas.push((String::from(nombre), Rc::new(c))),
-                None => self.decir(format!("curva.{nombre}: se esperaba puntos = x1, y1, x2, y2")),
+                None => self.decir(format!("curva.{nombre}: se esperaba puntos = x1, y1, x2, y2 o resorte = RIGIDEZ, FRENO")),
             }
         }
         for nombre in a.objetos("fotogramas") {
@@ -605,6 +637,39 @@ impl Recursos {
                 .filter_map(|p| o.texto(&p.to_string()).map(|v| (p, String::from(v))))
                 .collect();
             self.fotogramas.push(Cuadros { nombre: String::from(nombre), lista });
+        }
+    }
+
+    /// La carpeta de la persona, lo que vale `~`.
+    pub fn casa(&self) -> &str {
+        &self.casa
+    }
+
+    /// Lo que sigue se pinta para esa caja.
+    fn atender(&mut self, c: &Caja) {
+        (self.filtro, self.momento) = (c.filtro, c.momento);
+    }
+
+    /// Cuándo termina cada cuadro de una imagen animada, en milisegundos; `None`
+    /// si es de un solo cuadro.
+    pub fn pelicula(&mut self, ruta: &Rc<str>) -> Option<Rc<[u32]>> {
+        let i = self.abrir(ruta)?;
+        if i.cuadros.len() < 2 {
+            return None;
+        }
+        let mut fin = 0u32;
+        let fines = i.cuadros.iter().map(|c| {
+            fin = fin.saturating_add(c.ms.clamp(10, 60_000));
+            fin
+        });
+        Some(fines.collect())
+    }
+
+    /// La del fondo de una caja.
+    fn pelicula_de(&mut self, c: &Caja) -> Option<Rc<[u32]>> {
+        match &c.fondo.de {
+            Fuente::Imagen(ruta, _) => self.pelicula(&ruta.clone()),
+            _ => None,
         }
     }
 
@@ -721,18 +786,29 @@ impl Recursos {
 
     /// La imagen a `ancho`×`alto`, escalada una vez.
     fn escalada(&mut self, ruta: &Rc<str>, ancho: i32, alto: i32) -> Option<Rc<Vec<u32>>> {
-        if let Some(e) = self.escaladas.iter().find(|e| e.ancho == ancho && e.alto == alto && &e.ruta == ruta) {
+        let original = self.abrir(ruta)?;
+        let filtro = self.filtro;
+        let mut fin = 0u32;
+        let n = original.cuadros.iter().position(|c| {
+            fin = fin.saturating_add(c.ms.clamp(10, 60_000));
+            self.momento < fin
+        });
+        let n = n.unwrap_or(0);
+        let igual = |e: &&Escalada| (e.ancho, e.alto, e.cuadro, e.filtro) == (ancho, alto, n, filtro) && &e.ruta == ruta;
+        if let Some(e) = self.escaladas.iter().find(igual) {
             return Some(e.pixeles.clone());
         }
-        let original = self.abrir(ruta)?;
-        let cuadro = original.cuadros.first()?;
-        let pixeles =
-            Rc::new(letras::imagen::escalar(&cuadro.pixeles, original.ancho, original.alto, ancho as u32, alto as u32));
+        let cuadro = original.cuadros.get(n)?;
+        let mut pixeles = letras::imagen::escalar(&cuadro.pixeles, original.ancho, original.alto, ancho as u32, alto as u32);
+        if let Some(f) = filtro {
+            pixeles.iter_mut().for_each(|p| *p = f.color(*p));
+        }
+        let pixeles = Rc::new(pixeles);
         let mut total: usize = pixeles.len() * 4 + self.escaladas.iter().map(|e| e.pixeles.len() * 4).sum::<usize>();
-        while (total > IMAGENES || self.escaladas.len() >= 64) && !self.escaladas.is_empty() {
+        while (total > IMAGENES || self.escaladas.len() >= 256) && !self.escaladas.is_empty() {
             total -= self.escaladas.remove(0).pixeles.len() * 4;
         }
-        self.escaladas.push(Escalada { ruta: ruta.clone(), ancho, alto, pixeles: pixeles.clone() });
+        self.escaladas.push(Escalada { ruta: ruta.clone(), cuadro: n, filtro, ancho, alto, pixeles: pixeles.clone() });
         Some(pixeles)
     }
 
@@ -776,10 +852,11 @@ impl Recursos {
             imagen: &'a (Option<(Rc<Vec<u32>>, i32, i32, i32, i32)>, bool),
             r: Rect,
             giro: i32,
+            filtro: Option<Filtro>,
         ) -> Tinta<'a> {
             match f {
                 Fuente::Nada => Tinta::Color(0),
-                Fuente::Color(c) => Tinta::Color(*c),
+                Fuente::Color(c) => Tinta::Color(filtro.map_or(*c, |f| f.color(*c))),
                 Fuente::Degradado(d) => Tinta::Degradado { degradado: d, caja: r, giro },
                 Fuente::Imagen(..) => match &imagen.0 {
                     Some((pixeles, ancho, alto, x, y)) => {
@@ -792,13 +869,19 @@ impl Recursos {
                 },
             }
         }
-        let primera = tinta(&p.de, &de, r, giro);
+        // Las imágenes ya vienen filtradas; los degradados se filtran al pintar.
+        let filtro = self.filtro;
+        let primera = tinta(&p.de, &de, r, giro, filtro);
+        let del_degradado = |f: &Fuente| filtro.filter(|_| matches!(f, Fuente::Degradado(_)));
+        let filtrada = del_degradado(&p.de).map(|filtro| Tinta::Filtrada { de: &primera, filtro });
+        let primera = filtrada.as_ref().unwrap_or(&primera);
         match (&p.hacia, &a) {
             (Some((f, t)), Some(imagen)) => {
-                let segunda = tinta(f, imagen, r, giro);
-                usar(&Tinta::Mezcla { de: &primera, a: &segunda, t: *t });
+                let segunda = tinta(f, imagen, r, giro, filtro);
+                let filtrada = del_degradado(f).map(|filtro| Tinta::Filtrada { de: &segunda, filtro });
+                usar(&Tinta::Mezcla { de: primera, a: filtrada.as_ref().unwrap_or(&segunda), t: *t });
             }
-            _ => usar(&primera),
+            _ => usar(primera),
         }
     }
 
@@ -826,7 +909,8 @@ fn pintar_sombras(l: &mut Lienzo<'_>, r: Rect, c: &Caja, s: &Sombras, parte: u32
     // La primera escrita queda encima.
     for capa in s.lista().iter().rev() {
         let geometria = Geometria { radios: c.radio, exponente: c.radio_potencia, ..capa.geometria };
-        let color = atenuar(capa.color, parte * capa.peso / 256);
+        let color = c.filtro.map_or(capa.color, |f| f.color(capa.color));
+        let color = atenuar(color, parte * capa.peso / 256);
         if color >> 24 != 0 && !r.vacio() && !geometria.alcance(r).cruzar(&l.recorte()).vacio() {
             recursos.sombra(geometria, r).pintar(l, r, color);
         }
@@ -836,6 +920,7 @@ fn pintar_sombras(l: &mut Lienzo<'_>, r: Rect, c: &Caja, s: &Sombras, parte: u32
 /// Sombra, lo desenfocado de detrás, fondo, sombra interior y borde de `c` en
 /// `r` (la caja ya sin su margen).
 pub fn pintar(l: &mut Lienzo<'_>, r: Rect, c: &Caja, recursos: &mut Recursos) {
+    recursos.atender(c);
     // Un color liso, sin nada más, cuesta lo que llenar el rectángulo.
     if let Some(color) = c.fondo.lisa()
         && c.opacidad == 100
@@ -844,6 +929,7 @@ pub fn pintar(l: &mut Lienzo<'_>, r: Rect, c: &Caja, recursos: &mut Recursos) {
         && c.sombra.n == 0
         && c.sombra_interior.n == 0
         && c.desenfoque.is_none()
+        && c.filtro.is_none()
         && c.desplazar == (0, 0)
         && c.tamano_visto == 100
     {

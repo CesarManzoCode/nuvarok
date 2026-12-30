@@ -18,7 +18,6 @@ use ::escritorio::entorno::Tecla;
 use ::escritorio::estilo::Estilo;
 use ::escritorio::gestor::{Contenido, Gestor, Medidas, Zona};
 use ::escritorio::mosaico::Arbol;
-use ::escritorio::paneles::{Avisos, DatosBarra, armar_barra};
 use biblioteca as nv;
 use nv::tiempo::Instante;
 
@@ -253,8 +252,7 @@ fn exacta() -> R {
     contenido(&mut g, id, 0xff11_2233)?;
     let mut items = Vec::new();
     g.escena(0, &mut items);
-    let avisos = Avisos::default();
-    let escena = Escena { cerrojo: None, candidatas: None, estilo: &estilo, gestor: &g, items: &items, barra: None, menu: None, hijas: &[], avisos: &avisos, puntero: None };
+    let escena = Escena { estilo: &estilo, gestor: &g, items: &items, capas: None, vista: 0, esquina: (0, 0), hijas: &[], estados: None, bloqueada: false, puntero: None, ms: 0, toques: &[] };
     let mut c = Compositor::nuevo(640, 480, &estilo).ok_or_else(|| Falla::texto("sin memoria"))?;
     let mut d = Danos::nuevos(640, 480);
     d.todo();
@@ -287,23 +285,8 @@ fn medir(detalle: &mut Vec<String>) -> R {
     }
     let mut items = Vec::new();
     g.escena(0, &mut items);
-    let datos = DatosBarra { actual: 0, ocupados: 1, titulo: "Diálogo", uso: Some((12, 3)), hora: Some((12, 34)), levantado: false, wifi: None, movil: None, bluetooth: None };
-    let barra = armar_barra(&estilo, g.medidas.barra_rect(), &datos);
-    let mut avisos = Avisos::default();
-    avisos.poner("Aviso", "un aviso a la vista mientras se mide", 0);
     let (imagen, _) = cursor::imagen(Forma::Flecha, 1);
-    let escena = Escena {
-        cerrojo: None,
-        candidatas: None,
-        hijas: &[],
-        estilo: &estilo,
-        gestor: &g,
-        items: &items,
-        barra: Some(&barra),
-        menu: None,
-        avisos: &avisos,
-        puntero: Some((960, 540, &imagen)),
-    };
+    let escena = Escena { estilo: &estilo, gestor: &g, items: &items, capas: None, vista: 0, esquina: (0, 0), hijas: &[], estados: None, bloqueada: false, puntero: Some((960, 540, &imagen)), ms: 0, toques: &[] };
     let mut d = Danos::nuevos(ANCHO, ALTO);
     let mut cuadro = |c: &mut Compositor, zona: Option<Rect>, veces: u64| {
         let desde = Instante::ahora();

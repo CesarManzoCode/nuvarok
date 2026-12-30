@@ -11,7 +11,10 @@ use crate::atajos::Atajos;
 use crate::compositor::Compositor;
 use crate::dano::Danos;
 use crate::estilo::Estilo;
+use crate::conducta::Conducta;
+use crate::animaciones::Animaciones;
 use crate::gestor::Medidas;
+use crate::reglas::Reglas;
 
 use super::{Gesto, Escritorio, ahora};
 
@@ -64,16 +67,29 @@ impl Escritorio {
         }
         let (ancho, alto) = self.pantalla.tamano();
         self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
-        self.poner_forma(self.forma, true);
+        self.configurar_ventanas();
+        self.vestir_puntero();
         self.matizar();
         self.menu = None;
-        self.barra_de = None;
         let ventanas: Vec<u32> = self.enlaces.iter().map(|e| e.ventana).collect();
         for v in ventanas {
             self.enviar(v, Suceso::Tema);
         }
         self.repintar_consolas();
         self.danos.todo();
+    }
+
+    /// Lo de las ventanas y los efectos que sale de la configuración ya leída.
+    pub(super) fn configurar_ventanas(&mut self) {
+        let conducta = Conducta::de(&self.ajustes, &self.gestor.medidas);
+        let (animaciones, mut problemas) = Animaciones::leer(&self.ajustes, &mut self.recursos);
+        let (reglas, de_reglas) = Reglas::leer(&self.ajustes, &mut self.recursos);
+        problemas.extend(de_reglas);
+        self.gestor.configurar(conducta, animaciones, reglas, ahora());
+        self.configurar_efectos();
+        for p in problemas {
+            self.aviso("Configuración", &p);
+        }
     }
 
     /// La pantalla mide otra cosa: se rehace lo que depende de eso.
@@ -89,9 +105,9 @@ impl Escritorio {
         self.danos.principal = Danos::nuevos(ancho, alto);
         self.danos.todo();
         self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
+        self.repintar_fondos();
         self.ajustar_puntero();
         self.menu = None;
-        self.barra_de = None;
         self.gesto = Gesto::Nada;
     }
 
@@ -105,17 +121,27 @@ impl Escritorio {
         }
         let lugares = self.pantalla.revisar_otras(&self.estilo, de_nuevo);
         let rects: Vec<Rect> = lugares.iter().map(|l| l.1).collect();
-        if rects.is_empty() && self.danos.otras.is_empty() {
+        let solo = rects.is_empty() && self.danos.otras.is_empty();
+        if !solo {
+            self.gestor.poner_otras(&lugares, ahora());
+        }
+        // Las reglas y los fondos las conocen por su conector.
+        let mut nombres = alloc::vec![self.pantalla.nombre.clone()];
+        nombres.extend(self.pantalla.extras.iter().map(|e| e.nombre.clone()));
+        if nombres[0].is_empty() {
+            nombres[0] = String::from("principal");
+        }
+        self.gestor.nombrar_pantallas(&nombres);
+        if solo {
             return;
         }
-        self.gestor.poner_otras(&lugares, ahora());
         self.danos.poner_otras(&rects);
         self.pantalla.extras.iter_mut().for_each(|e| e.repintar());
         // Lo que se dibujaba en una que se fue no puede quedar fuera de la vista.
         self.puntero_dibujado = Rect::default();
         self.gesto = Gesto::Nada;
         self.menu = None;
-        self.barra_de = None;
+        self.repintar_fondos();
         self.ajustar_puntero();
         self.danos.todo();
     }
@@ -125,14 +151,14 @@ impl Escritorio {
         (0..self.gestor.vistas()).map(|i| self.gestor.pantalla_de(i)).collect()
     }
 
-    /// Pone el brillo y la gama en todas.
+    /// Pone el brillo, la gama y la temperatura en todas.
     pub(super) fn matizar(&mut self) {
-        let (brillo, gama) = (self.estilo.brillo, self.estilo.gama);
-        if self.pantalla.gama(brillo, gama) {
+        let matiz = self.efectos.matiz(&self.estilo);
+        if self.pantalla.matizar(matiz) {
             self.danos.principal.todo();
         }
         for (e, (_, danos)) in self.pantalla.extras.iter_mut().zip(&mut self.danos.otras) {
-            if e.matizar(brillo, gama) {
+            if e.matizar(matiz) {
                 danos.todo();
             }
         }
