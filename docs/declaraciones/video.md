@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs, usuario/video/src/cliente/, usuario/video/src/codec.rs
 depende_de: [comun, biblioteca, acpi, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: [E-193, E-201, E-272, E-288]
+errores: [E-193, E-201, E-272, E-288, E-458]
 zonas_protegidas:
   - ruta: usuario/video/src/servicio/salida.rs#liberar_pantalla
     huella: ""

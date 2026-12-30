@@ -338,7 +338,10 @@ impl Servicio {
     }
 
     pub fn edid(&mut self, conector: u32) -> Result<Vec<u8>, Fallo> {
-        Ok(self.controlador()?.edid(conector)?)
+        match self.id_principal() {
+            Some(principal) => self.edid_de(principal, conector),
+            None => Ok(self.controlador()?.edid(conector)?),
+        }
     }
 
     /// El monitor de un conector: sus bytes y lo que dicen.

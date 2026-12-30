@@ -314,7 +314,7 @@ impl Servicio {
             }
             operacion::GRAFICAS => Contesta::datos(&self.graficas()),
             operacion::PANTALLAS => Contesta::datos(&self.pantallas()?),
-            operacion::EDID_DE => Contesta { datos: self.controlador_de(p.a as u32)?.edid(p.id)?, ..Contesta::default() },
+            operacion::EDID_DE => Contesta { datos: self.edid_de(p.a as u32, p.id)?, ..Contesta::default() },
             operacion::MODOS_DE => {
                 let modos = self.modos_de(p.a as u32, p.id)?;
                 Contesta::datos(&modos.iter().map(ModoRed::from).collect::<Vec<_>>())

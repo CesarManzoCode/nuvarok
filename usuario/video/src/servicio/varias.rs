@@ -300,11 +300,24 @@ impl Servicio {
     }
 
     pub fn modos_de(&mut self, grafica: u32, conector: u32) -> Result<Vec<Modo>, Fallo> {
-        let c = self.controlador_de(grafica)?;
-        match c.modos(conector)? {
+        match self.controlador_de(grafica)?.modos(conector)? {
             Some(propios) => Ok(propios),
-            None => Ok(Edid::leer(&c.edid(conector)?)?.modos()),
+            None => Ok(Edid::leer(&self.edid_de(grafica, conector)?)?.modos()),
         }
+    }
+
+    /// Lo que dice el monitor. Se guarda mientras alguien oiga los cambios de monitor,
+    /// que es cuando se revisa si cambió.
+    pub fn edid_de(&mut self, grafica: u32, conector: u32) -> Result<Vec<u8>, Fallo> {
+        let se_revisa = self.suscritos(evento::PANTALLAS);
+        if se_revisa && let Some(e) = self.edids.get(&(grafica, conector)) {
+            return Ok(e.clone());
+        }
+        let e = self.controlador_de(grafica)?.edid(conector)?;
+        if se_revisa {
+            self.edids.insert((grafica, conector), e.clone());
+        }
+        Ok(e)
     }
 
     pub fn medidas(&mut self, id: u32) -> Result<Vec<MedidaRed>, Fallo> {
@@ -672,11 +685,13 @@ impl Servicio {
 
     /// `None`: la gráfica principal.
     pub fn avisar_conexion(&mut self, grafica: Option<u32>, conector: u32, conectado: bool) {
+        self.edids.clear();
         let Some(grafica) = grafica.or_else(|| self.id_principal()) else { return };
         self.avisar_pantalla(evento::PANTALLAS, grafica, conector, u64::from(conectado), 0);
     }
 
     pub fn avisar_grafica(&mut self, id: u32) {
+        self.edids.clear();
         let estado = self.estado_de(id);
         self.avisar_pantalla(evento::GRAFICAS, id, u32::MAX, u64::from(estado), 0);
     }

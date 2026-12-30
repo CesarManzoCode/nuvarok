@@ -370,15 +370,12 @@ fn en_disco(a: &archivos::Cliente, actual: &mut Actual, limite: u64, t: &Trozo) 
     let ruta = ruta_de(numero);
     let malo = |e| format!("guardar en {}: {}", ruta, e);
     let f = if desde == 0 { a.crear_nuevo(&ruta, 0o600) } else { a.abrir_escritura(&ruta) }.map_err(malo)?;
-    let (cabeza, cuerpo) = t.bytes.split_at(ALINEACION.min(t.bytes.len()));
-    // La cabecera al final: un trozo a medias no se lee.
-    for (en, parte) in [(desde + ALINEACION as u64, cuerpo), (desde, cabeza)] {
-        let n = f.escribir_en(en, parte).map_err(malo)?;
-        if n < parte.len() {
-            return Err(format!("guardar en {}: solo cupieron {} de {} bytes", ruta, n, parte.len()));
-        }
-        f.vaciar().map_err(malo)?;
+    let n = f.escribir_en(desde, &t.bytes).map_err(malo)?;
+    if n < t.bytes.len() {
+        return Err(format!("guardar en {}: solo cupieron {} de {} bytes", ruta, n, t.bytes.len()));
     }
+    // Una vez: el disco se detiene en cada una, y un trozo a medias se conoce por su suma.
+    f.vaciar().map_err(malo)?;
     *actual = Some((numero, desde + t.bytes.len() as u64));
     Ok(())
 }

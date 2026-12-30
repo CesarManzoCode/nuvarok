@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [entrada, comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo, bluetooth, wifi]
 decisiones: [D-029, D-035, D-038, D-045, D-056, D-059, D-065]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269, E-453, E-457]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269, E-453, E-457, E-458]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
     huella: ""
@@ -122,7 +122,7 @@ desmontar) y `PEDIDA` (la huella de la imagen, si se arrancó con la opción `me
   (`nota::queda`). En el disco, `/sistema/mediciones/<número>.medicion` (0700/0600), y antes de empezar uno se borran los más
   viejos hasta que quepa en el límite. Sin instalación, en los 21 lugares de los MiB 64–232 de `NUVAROK-PRUEBAS`
   (`Uso::Medicion`), en el más viejo.
-- La cabecera de cada trozo se escribe al final, así que uno a medias no se lee.
+- Cada trozo lleva su suma, así que uno a medias no se lee. En el disco se vacía una sola vez por trozo.
 - Si la máquina se congela se pierden como mucho los últimos 2 s de lo anotado (10 s en la USB) y 10 s de pilas y tablas
   ([E-453](../errores/E-453.md)).
 - Si no se puede guardar, lo dice, deja de medir y contesta el motivo a quien lo encendió.

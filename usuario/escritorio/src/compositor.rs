@@ -108,6 +108,19 @@ pub fn con_sombra(estilo: &Estilo, r: Rect) -> Rect {
     r.unir(&caja_de_sombra(s, r).encoger(-s.alcance - 1))
 }
 
+/// `zona` sin `t`, que está dentro, en cuatro partes; entera si `t` está vacío.
+fn alrededor(zona: Rect, t: Rect) -> [Rect; 4] {
+    if t.vacio() {
+        return [zona, Rect::default(), Rect::default(), Rect::default()];
+    }
+    [
+        Rect::nuevo(zona.x, zona.y, zona.ancho, t.y - zona.y),
+        Rect::nuevo(zona.x, t.abajo(), zona.ancho, zona.abajo() - t.abajo()),
+        Rect::nuevo(zona.x, t.y, t.x - zona.x, t.alto),
+        Rect::nuevo(t.derecha(), t.y, zona.derecha() - t.derecha(), t.alto),
+    ]
+}
+
 /// Lo que queda de `r` sin `t`, si sigue siendo un rectángulo; si no, `r`.
 fn quitar(r: Rect, t: Rect) -> Rect {
     let c = r.cruzar(&t);
@@ -1442,13 +1455,7 @@ impl Obra<'_, '_> {
             if t.vacio() {
                 continue;
             }
-            let alrededor = [
-                Rect::nuevo(zona.x, zona.y, zona.ancho, t.y - zona.y),
-                Rect::nuevo(zona.x, t.abajo(), zona.ancho, zona.abajo() - t.abajo()),
-                Rect::nuevo(zona.x, t.y, t.x - zona.x, t.alto),
-                Rect::nuevo(t.derecha(), t.y, zona.derecha() - t.derecha(), t.alto),
-            ];
-            for parte in alrededor {
+            for parte in alrededor(zona, t) {
                 self.fondo_visto(l, parte, n + 1);
             }
             return;
@@ -1500,6 +1507,19 @@ impl Obra<'_, '_> {
         pintando(pintado::VENTANAS, || self.copiar_aparte(l, v));
     }
 
+    /// Lo que una ventana pintada en una hoja deja opaco: su contenido sin las orillas,
+    /// o nada si algo se ve a través.
+    fn lleno_de(&self, v: &Vestida<'_>) -> Rect {
+        let (c, r) = (&v.c, v.r);
+        if c.opacidad < 255 || c.translucida || v.item.giro & 0xffff != 0 || self.escena.estilo.fondo() >> 24 != 255 {
+            return Rect::default();
+        }
+        let corrido = c.estado.map_or(0, |e| e.malla.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs()))) / 16;
+        let orilla = c.borde + c.radio + corrido + 8;
+        let dentro = r.encoger(orilla);
+        if dentro.vacio() { dentro } else { Rect::nuevo(dentro.x, dentro.y + c.titulo, dentro.ancho, dentro.alto - c.titulo) }
+    }
+
     /// Copia en su lugar la ventana que se pintó en una hoja.
     fn copiar_aparte(&self, l: &mut Lienzo<'_>, v: &Vestida<'_>) {
         let (c, item, r) = (&v.c, &v.item, v.r);
@@ -1510,11 +1530,17 @@ impl Obra<'_, '_> {
         if let Some(antes) = c.estado.and_then(|e| e.estela)
             && ef.estela > 0
         {
-            for k in 0..ef.estela {
-                let t = (65536 * k / ef.estela) as i32;
-                let paso = escalado(entre_rects(antes, item.rect, t), item.escala);
-                imagenes::copiar(l, paso, &imagen, item.giro, 255 * (k + 1) / (ef.estela + 1), None);
+            // Lo que la ventana va a tapar por completo no se pinta.
+            let zona = l.recorte();
+            for parte in alrededor(zona, self.lleno_de(v).cruzar(&zona)).into_iter().filter(|p| !p.vacio()) {
+                l.recortar(parte);
+                for k in 0..ef.estela {
+                    let t = (65536 * k / ef.estela) as i32;
+                    let paso = escalado(entre_rects(antes, item.rect, t), item.escala);
+                    imagenes::copiar(l, paso, &imagen, item.giro, 255 * (k + 1) / (ef.estela + 1), None);
+                }
             }
+            l.recortar(zona);
         }
         match c.estado.filter(|e| !e.malla.is_empty()).zip(ef.elastico) {
             Some((e, como)) => imagenes::copiar_deformada(l, r, &imagen, &e.malla, como.malla, 255),

@@ -121,6 +121,9 @@ pub(crate) struct Servicio {
     gestor: Option<Gestor<Video>>,
     /// Lo fijado en cada pantalla por `CAMBIAR`: gráfica y conector.
     puestas: BTreeMap<(u32, u32), Puesta>,
+    /// Lo que dijo cada monitor, por gráfica y conector: volver a leerlo por su cable
+    /// detiene la imagen unos 50 ms. Se olvida cuando algo cambia (`avisar`).
+    edids: BTreeMap<(u32, u32), Vec<u8>>,
     codecs: BTreeMap<u32, Codec>,
     siguiente_codec: u32,
     /// El canal por el que `camara` usa el ISP de una gráfica.
@@ -198,6 +201,7 @@ impl Servicio {
             ajustes: AjustesGrafica::default(),
             gestor: None,
             puestas: BTreeMap::new(),
+            edids: BTreeMap::new(),
             codecs: BTreeMap::new(),
             siguiente_codec: 1,
             puerta_isp: None,
@@ -543,6 +547,9 @@ impl Servicio {
     /// Manda un evento a quien lo pidió; a quien va lento se le guarda, salvo el
     /// vsync, que lo repone el siguiente.
     fn avisar(&mut self, tipo: u32, a: u32, b: u64) {
+        if tipo == evento::CONEXION {
+            self.edids.clear();
+        }
         let e = EventoVideo { tipo, a, b };
         for c in &mut self.conexiones {
             let Some((buzon, mascara)) = &mut c.suscripcion else { continue };
@@ -627,6 +634,8 @@ impl Servicio {
     /// superficies.
     fn reanudar(&mut self) {
         self.dormido = false;
+        // Dormida pudieron cambiarle el monitor.
+        self.edids.clear();
         if let Some(g) = &mut self.gestor {
             g.despertar();
         }
