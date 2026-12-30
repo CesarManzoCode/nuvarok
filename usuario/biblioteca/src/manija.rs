@@ -932,6 +932,11 @@ impl Espacio {
     pub fn consultar(&self, direccion: u64) -> Result<InfoRegion, Error> {
         llamada::espacio_consultar(self.en_bruto(), direccion)
     }
+
+    /// Bytes residentes de lo mapeado en ese rango.
+    pub fn residentes(&self, direccion: u64, largo: u64) -> Result<u64, Error> {
+        llamada::espacio_residentes(self.en_bruto(), direccion, largo)
+    }
 }
 
 impl Paginador {

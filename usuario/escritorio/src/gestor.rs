@@ -43,21 +43,30 @@ pub mod lado {
 /// Marco más chico al que se puede reducir una flotante.
 const MINIMO: (i32, i32) = (160, 90);
 
-/// Cuál es una imagen y qué cambió de ella desde que se subió a la gráfica. Una copia
-/// es otra.
+/// Qué imagen es y qué partes cambiaron desde que se llevó a la gráfica.
 #[derive(Debug)]
 pub struct Marca {
     numero: u64,
-    sucia: Cell<Rect>,
+    sucias: Cell<[Rect; PARTES]>,
 }
+
+/// Cuántas partes separadas se recuerdan.
+const PARTES: usize = 6;
 
 /// Cualquier imagen cabe.
 const ENTERA: Rect = Rect::nuevo(0, 0, i32::MAX, i32::MAX);
+const NINGUNA: [Rect; PARTES] = [Rect::nuevo(0, 0, 0, 0); PARTES];
+
+fn area(r: &Rect) -> i64 {
+    i64::from(r.ancho) * i64::from(r.alto)
+}
 
 impl Default for Marca {
     fn default() -> Marca {
         static SIGUIENTE: AtomicU64 = AtomicU64::new(1);
-        Marca { numero: SIGUIENTE.fetch_add(1, Ordering::Relaxed), sucia: Cell::new(ENTERA) }
+        let m = Marca { numero: SIGUIENTE.fetch_add(1, Ordering::Relaxed), sucias: Cell::new(NINGUNA) };
+        m.toda();
+        m
     }
 }
 
@@ -73,16 +82,33 @@ impl Marca {
     }
 
     pub fn toda(&self) {
-        self.sucia.set(ENTERA);
+        let mut v = NINGUNA;
+        v[0] = ENTERA;
+        self.sucias.set(v);
     }
 
     pub fn ensuciar(&self, r: Rect) {
-        self.sucia.set(self.sucia.get().unir(&r));
+        if r.vacio() {
+            return;
+        }
+        let mut v = self.sucias.get();
+        // Junto con la que menos crezca, si al juntarlas no se lleva casi nada de más o si
+        // ya no queda dónde recordarla aparte.
+        let crece = |s: &Rect| area(&s.unir(&r)) - area(s) - area(&r);
+        let libre = v.iter().position(Rect::vacio);
+        let mejor = (0..PARTES).filter(|k| !v[*k].vacio()).min_by_key(|k| crece(&v[*k]));
+        match (mejor, libre) {
+            (Some(k), _) if crece(&v[k]) <= area(&r) / 4 => v[k] = v[k].unir(&r),
+            (_, Some(k)) => v[k] = r,
+            (Some(k), None) => v[k] = v[k].unir(&r),
+            (None, None) => {}
+        }
+        self.sucias.set(v);
     }
 
     /// Lo que cambió desde la última vez.
-    pub fn tomar(&self) -> Rect {
-        self.sucia.replace(Rect::default())
+    pub fn tomar(&self) -> impl Iterator<Item = Rect> + use<> {
+        self.sucias.replace(NINGUNA).into_iter().filter(|r| !r.vacio())
     }
 }
 

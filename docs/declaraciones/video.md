@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs, usuario/video/src/cliente/, usuario/video/src/codec.rs
 depende_de: [comun, biblioteca, acpi, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: [E-193, E-201, E-272, E-288, E-458]
+errores: [E-193, E-201, E-272, E-288, E-458, E-476, E-479]
 zonas_protegidas:
   - ruta: usuario/video/src/servicio/salida.rs#liberar_pantalla
     huella: ""
@@ -103,6 +103,7 @@ Lo que una conexión crea se suelta al cerrarse.
 compilar ni probar.)
 - Una pantalla es (gráfica, conector). `GRAFICAS` y `PANTALLAS` dicen qué hay y qué sabe cada
   una; `EDID_DE` y `MODOS_DE`, lo del monitor.
+- Un cambio que solo pone otra imagen en una gráfica no se comprueba aparte: lo revisa `aplicar` ([E-476](../errores/E-476.md)).
 - `CAMBIAR` lleva una lista de `CambioPantalla` (señal, planos, cursor, gama, matriz, frecuencia
   variable) y entra entera o nada; `Cliente::comprobar` solo pregunta. Entra ya, en vsync, con
   aviso (`ENTRO` con la marca) o a mitad de cuadro. Entre gráficas distintas no hay un mismo

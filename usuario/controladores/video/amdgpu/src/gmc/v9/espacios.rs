@@ -3,9 +3,9 @@
 //! memoria de video que solo toca el manejador.
 
 use super::concentrador::Vaciado;
-use super::gart::{Gart, PAGINA, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
+use super::gart::{Gart, PAGINA, PTE_BLOQUE, PTE_BLOQUE_BITS, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
 use crate::gpu::generacion::{Generacion, Parte};
-use crate::gpu::registros::{limpiar, poner64};
+use crate::gpu::registros::{limpiar, poner64, sacar64};
 use crate::interfaz::{Bufer, Clase, EspacioGpu, Falla, R, Registros};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -116,7 +116,11 @@ impl Espacios {
             }
         };
         let pte = self.fisica(pagina) | PTE_VALIDA | PTE_LEER | PTE_ESCRIBIR | PTE_EJECUTAR;
-        arbol.poner(self, &mut arbol.raiz.borrow_mut(), direccion, NIVEL_RAIZ, hoja, pte)?;
+        {
+            let mut raiz = arbol.raiz.borrow_mut();
+            arbol.partir(self, &raiz, direccion);
+            arbol.poner(self, &mut raiz, direccion, NIVEL_RAIZ, hoja, pte)?;
+        }
         self.gart.vaciar_vmid(vmid, Vaciado::Ligero)
     }
 
@@ -152,6 +156,10 @@ impl Espacios {
 
     fn poner(&self, tabla: u32, entrada: u64, valor: u64) {
         poner64(&*self.reserva, tabla as usize * PAGINA as usize + entrada as usize * 8, valor);
+    }
+
+    fn sacar(&self, tabla: u32, entrada: u64) -> u64 {
+        sacar64(&*self.reserva, tabla as usize * PAGINA as usize + entrada as usize * 8)
     }
 }
 
@@ -195,7 +203,49 @@ fn entrada(direccion: u64, nivel: u32) -> u64 {
     direccion >> (12 + 9 * nivel) & (ENTRADAS - 1)
 }
 
+/// Dice en cada entrada de qué bloque es: el mayor con la dirección y la memoria
+/// alineadas y seguidas, sin salir de una tabla. Todas llevan los mismos permisos.
+fn en_bloques(direccion: u64, entradas: &mut [u64]) {
+    let paginas = |pte: u64| (pte & PTE_DIRECCION) / PAGINA;
+    let mut i = 0;
+    while i < entradas.len() {
+        let seguidas = 1 + entradas[i..].windows(2).take_while(|p| paginas(p[1]) == paginas(p[0]) + 1).count();
+        let fin = i + seguidas;
+        while i < fin {
+            let alineada = (direccion / PAGINA + i as u64 | paginas(entradas[i])).trailing_zeros();
+            let bloque = alineada.min((fin - i).ilog2()).min(ENTRADAS.ilog2());
+            for e in &mut entradas[i..i + (1 << bloque)] {
+                *e |= u64::from(bloque) << PTE_BLOQUE;
+            }
+            i += 1 << bloque;
+        }
+    }
+}
+
 impl Arbol {
+    /// Deshace el bloque de una página antes de cambiar o quitar solo parte de él.
+    fn partir(&self, comun: &Espacios, raiz: &Tabla, direccion: u64) {
+        let mut t = raiz;
+        for nivel in (1..=NIVEL_RAIZ).rev() {
+            match t.hijas.get(&entrada(direccion, nivel)) {
+                Some(Hija::Tabla(h)) => t = h,
+                _ => return,
+            }
+        }
+        let e = entrada(direccion, 0);
+        if !t.hijas.contains_key(&e) {
+            return;
+        }
+        let bloque = (comun.sacar(t.pagina, e) & PTE_BLOQUE_BITS) >> PTE_BLOQUE;
+        if bloque == 0 || bloque > u64::from(ENTRADAS.ilog2()) {
+            return;
+        }
+        let desde = e & !((1 << bloque) - 1);
+        for e in desde..desde + (1 << bloque) {
+            comun.poner(t.pagina, e, comun.sacar(t.pagina, e) & !PTE_BLOQUE_BITS);
+        }
+    }
+
     fn hoja(&self, direccion: u64) -> Option<Hoja> {
         fn mirar(t: &Tabla, direccion: u64, nivel: u32) -> Option<Hoja> {
             match t.hijas.get(&entrada(direccion, nivel))? {
@@ -270,6 +320,9 @@ impl Espacio {
         let mut sueltas = Vec::new();
         {
             let mut raiz = self.arbol.raiz.borrow_mut();
+            // Solo los de las orillas pueden seguir fuera de lo que se quita.
+            self.arbol.partir(&self.comun, &raiz, direccion);
+            self.arbol.partir(&self.comun, &raiz, direccion + largo - PAGINA);
             for d in (direccion..direccion + largo).step_by(PAGINA as usize) {
                 self.arbol.quitar(&self.comun, &mut raiz, d, NIVEL_RAIZ, &mut sueltas);
             }
@@ -328,6 +381,7 @@ impl EspacioGpu for Espacio {
                 }
             });
         }
+        en_bloques(direccion, &mut entradas);
         let puestas = {
             let mut raiz = self.arbol.raiz.borrow_mut();
             let pasos = (direccion..).step_by(PAGINA as usize);

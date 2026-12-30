@@ -263,6 +263,89 @@ struct Tapado {
     maximo: u32,
 }
 
+impl Difuso {
+    /// Sus constantes. `encima`: la segunda textura, dónde va y dos números suyos.
+    fn constantes(&self, cubre: Option<Cubre>, alfa: u32, corrido: (i32, i32), encima: Option<(Superficie, Rect, u32, u32)>) -> Vec<u32> {
+        let (cual, mut p, colores, toques) = (self.variante.0, self.variante.1, self.variante.2, &self.variante.3);
+        let mut k = comun(cubre, alfa);
+        k.extend_from_slice(&[i(corrido.0), i(corrido.1), i(self.x), i(self.y)]);
+        k.extend_from_slice(&[1.0 / self.reduccion as f32, 1.0 / self.textura.ancho as f32, 1.0 / self.textura.alto as f32].map(f));
+        k.push(self.ruido);
+        k.extend_from_slice(&[self.zona.x, self.zona.y, self.zona.ancho.max(1), self.zona.alto.max(1), cual].map(i));
+        if cual == 1 && self.nitida.is_none() {
+            p[2] = 0.0;
+        }
+        k.extend_from_slice(&p.map(f));
+        k.extend_from_slice(&colores);
+        k.extend_from_slice(&[0, (toques.len() / 5) as u32]);
+        match encima {
+            Some((s, r, a, b)) => {
+                k.extend_from_slice(&[1, i(r.x), i(r.y)]);
+                k.push(f(s.ancho as f32 / r.ancho.max(1) as f32));
+                k.push(f(s.alto as f32 / r.alto.max(1) as f32));
+                k.extend_from_slice(&[s.ancho, s.alto, a, b]);
+            }
+            None => k.extend_from_slice(&[0; 9]),
+        }
+        match &self.nitida {
+            Some((s, x, y)) => k.extend_from_slice(&[i(*x), i(*y), s.ancho, s.alto]),
+            None => k.extend_from_slice(&[0; 4]),
+        }
+        k
+    }
+
+    fn lee(&self, cubre: Option<Cubre>, encima: Option<Superficie>) -> Lee {
+        Lee {
+            texturas: [Some(self.textura), encima, self.nitida.as_ref().map(|n| n.0)],
+            mascara: cubre.map(|c| c.m.zona),
+            datos: self.variante.3.clone(),
+            tabla: None,
+        }
+    }
+}
+
+/// Lo difuminado y el contenido de una ventana donde los dos llegan enteros: van en una
+/// sola pasada, que escribe el destino una vez.
+#[derive(Clone, Copy)]
+struct Junto<'d> {
+    en: Rect,
+    d: &'d Difuso,
+    corrido: (i32, i32),
+    alfa: u32,
+    /// En el destino no hay nada que conservar.
+    limpio: bool,
+}
+
+/// Una hoja en su lugar.
+#[derive(Clone, Copy)]
+struct Puesta<'m> {
+    en: Rect,
+    giro: i32,
+    malla: Option<(&'m [(i32, i32)], usize)>,
+    alfa: u32,
+}
+
+impl Puesta<'_> {
+    fn alcance(&self) -> Rect {
+        let holgura = self.malla.map_or(0, |(m, _)| m.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs())) / 16 + 1);
+        imagenes::alcance(self.en, self.giro).encoger(-holgura)
+    }
+
+    /// `Aparte` de los sombreadores; su malla va detrás de lo que haya en `datos`.
+    fn constantes(&self, datos: &mut Vec<u32>) -> Vec<u32> {
+        let en = (datos.len() * 4) as u32;
+        if let Some((m, _)) = self.malla {
+            datos.extend(m.iter().flat_map(|m| [m.0, m.1].map(|v| f(v as f32 / 16.0))));
+        }
+        let mut k = comun(None, self.alfa);
+        k.extend_from_slice(&[self.en.x, self.en.y, self.en.ancho, self.en.alto].map(|v| f(v as f32)));
+        k.extend_from_slice(&[f(seno(self.giro) as f32 / 65536.0), f(coseno(self.giro) as f32 / 65536.0)]);
+        let libre = self.giro & 0xffff != 0 || self.malla.is_some();
+        k.extend_from_slice(&[self.malla.map_or(0, |m| m.1 as u32), en, u32::from(libre)]);
+        k
+    }
+}
+
 /// Con lo que se pinta en un destino: solo en `zonas`, que no se pisan.
 struct Pincel<'t> {
     t: &'t mut Taller,
@@ -273,6 +356,18 @@ struct Pincel<'t> {
 impl Pincel<'_> {
     fn en(&self, r: Rect) -> Vec<Rect> {
         self.zonas.iter().map(|z| z.cruzar(&r)).filter(|z| !z.vacio()).collect()
+    }
+
+    /// Corre `f` sin pintar en `hueco`.
+    fn sin<R>(&mut self, hueco: Rect, f: impl FnOnce(&mut Self) -> R) -> R {
+        if hueco.vacio() {
+            return f(self);
+        }
+        let partes = self.zonas.iter().flat_map(|z| alrededor(*z, hueco.cruzar(z))).filter(|z| !z.vacio()).collect();
+        let antes = core::mem::replace(&mut self.zonas, partes);
+        let r = f(self);
+        self.zonas = antes;
+        r
     }
 
     fn en_varias(&self, partes: &[Rect]) -> Vec<Rect> {
@@ -341,43 +436,30 @@ impl Pincel<'_> {
         let (orillas, medio) = Cubre::partir(cubre, r);
         for (partes, cubre) in [(&orillas[..], cubre), (&[medio][..], None)] {
             let donde = self.en_varias(partes);
-            let (cual, p, colores, toques) = &d.variante;
-            let mut k = comun(cubre, alfa);
-            k.extend_from_slice(&[i(corrido.0), i(corrido.1), i(d.x), i(d.y)]);
-            k.extend_from_slice(&[1.0 / d.reduccion as f32, 1.0 / d.textura.ancho as f32, 1.0 / d.textura.alto as f32].map(f));
-            k.push(d.ruido);
-            k.extend_from_slice(&[d.zona.x, d.zona.y, d.zona.ancho.max(1), d.zona.alto.max(1), *cual].map(i));
-            let mut p = *p;
-            if *cual == 1 && d.nitida.is_none() {
-                p[2] = 0.0;
-            }
-            k.extend_from_slice(&p.map(f));
-            k.extend_from_slice(colores);
-            k.extend_from_slice(&[0, (toques.len() / 5) as u32]);
-            match capa {
-                Some(c) => {
-                    k.extend_from_slice(&[1, i(c.rect.x), i(c.rect.y)]);
-                    k.push(f(c.textura.ancho as f32 / c.rect.ancho.max(1) as f32));
-                    k.push(f(c.textura.alto as f32 / c.rect.alto.max(1) as f32));
-                    k.extend_from_slice(&[c.textura.ancho, c.textura.alto, c.minimo, c.maximo]);
-                }
-                None => k.extend_from_slice(&[0; 9]),
-            }
-            match &d.nitida {
-                Some((s, x, y)) => k.extend_from_slice(&[i(*x), i(*y), s.ancho, s.alto]),
-                None => k.extend_from_slice(&[0; 4]),
-            }
-            let lee = Lee {
-                texturas: [Some(d.textura), capa.map(|c| c.textura), d.nitida.as_ref().map(|n| n.0)],
-                mascara: cubre.map(|c| c.m.zona),
-                datos: toques.clone(),
-                tabla: None,
-            };
+            let k = d.constantes(cubre, alfa, corrido, capa.map(|c| (c.textura, c.rect, c.minimo, c.maximo)));
+            let lee = d.lee(cubre, capa.map(|c| c.textura));
             let llena = cubre.is_none() && capa.is_none() && alfa >= 255;
             let mezcla = if llena { Mezcla::Ninguna } else { Mezcla::Premultiplicada };
             self.t.agregar(self.lote, Cual::Difuso, &donde, lee, k, mezcla)?;
         }
         Ok(())
+    }
+
+    /// Lo que junta `j`: la imagen que mide y va donde `en`, sobre lo difuminado.
+    fn puesta(&mut self, j: &Junto<'_>, s: Superficie, en: Rect, sin_alfa: bool, alfa: u32) -> Res<()> {
+        let donde = self.en(j.en);
+        let mut k = j.d.constantes(None, j.alfa, j.corrido, Some((s, en, u32::from(sin_alfa), 0)));
+        k.push(f(alfa.min(255) as f32 / 255.0));
+        let mezcla = if j.limpio || j.alfa >= 255 { Mezcla::Ninguna } else { Mezcla::Premultiplicada };
+        self.t.agregar(self.lote, Cual::Puesta, &donde, j.d.lee(None, Some(s)), k, mezcla)
+    }
+
+    /// Deja transparente lo que va a llevar algo encima.
+    fn borrar(&mut self) -> Res<()> {
+        let mut k = comun(None, 0);
+        k.extend_from_slice(&[0; 17]);
+        let zonas = self.zonas.clone();
+        self.t.agregar(self.lote, Cual::Pintar, &zonas, Lee::default(), k, Mezcla::Ninguna)
     }
 
     // --- Máscaras --------------------------------------------------------------------------
@@ -439,7 +521,8 @@ impl Pincel<'_> {
     }
 
     /// Lo que `pintar_cuerpo`: la ventana en `r`, sin su sombra ni lo de detrás.
-    fn cuerpo(&mut self, escena: &Escena<'_>, v: &Vestida<'_>, r: Rect) -> Res<()> {
+    /// `junto`: dónde su contenido se pinta con lo difuminado de detrás.
+    fn cuerpo(&mut self, escena: &Escena<'_>, v: &Vestida<'_>, r: Rect, junto: Option<Junto<'_>>) -> Res<()> {
         let (c, item) = (&v.c, &v.item);
         let (estilo, ef, ventana) = (escena.estilo, &escena.estilo.efectos, c.v);
         let dentro = r.encoger(c.borde);
@@ -452,7 +535,14 @@ impl Pincel<'_> {
         }
         let sin_alfa = ventana.aspecto.transparencia == Some(false);
         let puesto = Poner { c: &ventana.contenido, sin_alfa, estirar: item.estirar, relleno: estilo.fondo() };
-        self.contenido(puesto, escena.gestor.cliente(ventana, r), dentro, cubre, c.opacidad)?;
+        let area = escena.gestor.cliente(ventana, r);
+        self.sin(junto.map_or(Rect::default(), |j| j.en), |p| p.contenido(puesto, area, dentro, cubre, c.opacidad))?;
+        if let Some(j) = junto
+            && let Some(s) = self.t.imagen(&ventana.contenido)?
+        {
+            let en = lugar_de(&puesto, area).0;
+            self.puesta(&j, s, en, sin_alfa || !ventana.contenido.translucido, c.opacidad)?;
+        }
         self.color(dentro, cubre, ef.oscurecer_color | 0xff00_0000, c.oscuro)?;
         if let (Some(luz), Some(como)) = (&v.luz, &ef.resplandor) {
             let radio = (c.radio - c.borde).clamp(0, 256);
@@ -520,43 +610,59 @@ impl Pincel<'_> {
         self.imagen(r, None, s, r, false, !c.translucido, alfa)
     }
 
-    /// Una hoja ya pintada en `en`, girada o deformada.
-    #[allow(clippy::too_many_arguments)]
-    fn hoja(&mut self, s: Superficie, partes: &[Rect], en: Rect, giro: i32, malla: Option<(&[(i32, i32)], usize)>, alfa: u32) -> Res<()> {
-        if en.vacio() || alfa == 0 {
-            return Ok(());
-        }
-        let holgura = malla.map_or(0, |(m, _)| m.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs())) / 16 + 1);
-        let alcance = imagenes::alcance(en, giro).encoger(-holgura);
-        let donde: Vec<Rect> = self.en_varias(partes).iter().map(|p| p.cruzar(&alcance)).filter(|p| !p.vacio()).collect();
-        let datos: Vec<u32> = malla.map_or(Vec::new(), |(m, _)| m.iter().flat_map(|m| [m.0, m.1].map(|v| f(v as f32 / 16.0))).collect());
-        let mut k = comun(None, alfa);
-        k.extend_from_slice(&[en.x, en.y, en.ancho, en.alto].map(|v| f(v as f32)));
-        k.extend_from_slice(&[f(seno(giro) as f32 / 65536.0), f(coseno(giro) as f32 / 65536.0)]);
-        let libre = giro & 0xffff != 0 || malla.is_some();
-        k.extend_from_slice(&[malla.map_or(0, |m| m.1 as u32), 0, u32::from(libre)]);
-        let lee = Lee { texturas: [Some(s), None, None], datos, ..Lee::default() };
-        self.t.agregar(self.lote, Cual::Aparte, &donde, lee, k, Mezcla::Premultiplicada)
+    /// Una hoja ya pintada, girada o deformada. `opaca`: en `partes` nada se ve a través.
+    fn hoja(&mut self, s: Superficie, partes: &[Rect], h: &Puesta<'_>, opaca: bool) -> Res<()> {
+        self.con_estela(s, partes, h, &[], opaca)
     }
 
-    /// Varias copias de una hoja, cada una con su caja y su alfa, de la de más abajo a la de
-    /// más arriba y todas en un solo dibujo.
-    fn estela(&mut self, s: Superficie, partes: &[Rect], copias: &[(Rect, u32)], giro: i32) -> Res<()> {
+    /// Una hoja sobre su estela, todo en un solo dibujo: `copias` son la caja y el alfa de
+    /// cada una, de la de más abajo a la de más arriba.
+    fn con_estela(&mut self, s: Superficie, partes: &[Rect], h: &Puesta<'_>, copias: &[(Rect, u32)], opaca: bool) -> Res<()> {
         let vistas = || copias.iter().filter(|(en, alfa)| !en.vacio() && *alfa != 0);
-        let Some(alcance) = vistas().map(|(en, _)| imagenes::alcance(*en, giro)).reduce(|a, b| a.unir(&b)) else { return Ok(()) };
+        let suya = (!h.en.vacio() && h.alfa != 0).then(|| h.alcance());
+        let todas = vistas().map(|(en, _)| imagenes::alcance(*en, h.giro)).chain(suya);
+        let Some(alcance) = todas.reduce(|a, b| a.unir(&b)) else { return Ok(()) };
         let donde: Vec<Rect> = self.en_varias(partes).iter().map(|p| p.cruzar(&alcance)).filter(|p| !p.vacio()).collect();
         let mut datos = Vec::with_capacity(copias.len() * 5);
         for (en, alfa) in vistas().rev() {
             datos.extend([en.x, en.y, en.ancho, en.alto].map(|v| f(v as f32)));
             datos.push(f((*alfa).min(255) as f32 / 255.0));
         }
-        let mut k = comun(None, 255);
-        k.extend_from_slice(&[(datos.len() / 5) as u32, 0]);
-        k.extend_from_slice(&[f(seno(giro) as f32 / 65536.0), f(coseno(giro) as f32 / 65536.0)]);
-        k.push(u32::from(giro & 0xffff != 0));
+        let cuantas = (datos.len() / 5) as u32;
+        let mut k = h.constantes(&mut datos);
+        if cuantas != 0 {
+            k.extend_from_slice(&[cuantas, 0, u32::from(h.giro & 0xffff != 0)]);
+        }
+        let cual = if cuantas == 0 { Cual::Aparte } else { Cual::Estela };
         let lee = Lee { texturas: [Some(s), None, None], datos, ..Lee::default() };
-        self.t.agregar(self.lote, Cual::Estela, &donde, lee, k, Mezcla::Premultiplicada)
+        let mezcla = if opaca { Mezcla::Ninguna } else { Mezcla::Premultiplicada };
+        self.t.agregar(self.lote, cual, &donde, lee, k, mezcla)
     }
+}
+
+/// Dónde cae el primer punto de la imagen de `p` y lo que mide ahí, y la parte de `area`
+/// que llena.
+fn lugar_de(p: &Poner<'_>, area: Rect) -> (Rect, Rect) {
+    let c = p.c;
+    if p.estirar && (c.ancho, c.alto) != (area.ancho, area.alto) {
+        return (area, area);
+    }
+    (Rect::nuevo(area.x, area.y, c.ancho, c.alto), Rect::nuevo(area.x, area.y, c.ancho.min(area.ancho), c.alto.min(area.alto)))
+}
+
+/// Dónde se pueden pintar juntos lo difuminado y el contenido de una ventana puesta en `r`:
+/// entre sus esquinas, donde ninguna máscara recorta.
+fn junta(escena: &Escena<'_>, v: &Vestida<'_>, r: Rect) -> Rect {
+    let (c, ventana) = (&v.c, v.c.v);
+    let imagen = &ventana.contenido;
+    if imagen.ancho <= 0 || imagen.alto <= 0 || imagen.pixeles.len() < imagen.ancho as usize * imagen.alto as usize {
+        return Rect::default();
+    }
+    let puesto = Poner { c: imagen, sin_alfa: false, estirar: v.item.estirar, relleno: 0 };
+    let llena = lugar_de(&puesto, escena.gestor.cliente(ventana, r)).1;
+    let entre_esquinas = Rect::nuevo(r.x, r.y + c.radio, r.ancho, r.alto - 2 * c.radio);
+    let en = llena.cruzar(&r.encoger(c.borde)).cruzar(&entre_esquinas);
+    if en.vacio() { Rect::default() } else { en }
 }
 
 /// `r` sin su orilla de `n` puntos, o nada si no queda.
@@ -801,17 +907,21 @@ impl Grafica {
             self.hojas.push(None);
         }
         let hoja = t.a_medida(&mut self.hojas[n], ancho, alto, true)?.superficie;
-        let mut lote = Lote::nuevo(hoja, true);
+        let mut lote = Lote::nuevo(hoja, false);
         let r = Rect::nuevo(0, 0, ancho, alto);
         if !r.vacio() {
             let mut p = Pincel { t: &mut *t, lote: &mut lote, zonas: alloc::vec![r] };
-            if v.c.en_hoja
-                && let Some(d) = self.difuso(c, escena, v.detras)
-            {
+            let d = if v.c.en_hoja { self.difuso(c, escena, v.detras) } else { None };
+            let corrido = (v.item.rect.x, v.item.rect.y);
+            let junto = d.as_ref().map(|d| Junto { en: junta(escena, v, r), d, corrido, alfa: v.c.alfa_difuso, limpio: true });
+            let junto = junto.filter(|j| !j.en.vacio());
+            p.sin(junto.map_or(Rect::default(), |j| j.en), |p| {
+                p.borrar()?;
+                let Some(d) = &d else { return Ok(()) };
                 let cubre = p.esquinas(r, v.c.radio, v.c.potencia)?;
-                p.difuso(r, cubre, &d, (v.item.rect.x, v.item.rect.y), None, v.c.alfa_difuso)?;
-            }
-            p.cuerpo(escena, v, r)?;
+                p.difuso(r, cubre, d, corrido, None, v.c.alfa_difuso)
+            })?;
+            p.cuerpo(escena, v, r, junto)?;
         }
         t.enviar(&mut lote)?;
         Ok(hoja)
@@ -866,13 +976,18 @@ impl Grafica {
                 }
                 p.sombra(escena, v)?;
                 let d = self.difuso(c, escena, v.detras);
-                if let Some(d) = d.as_ref().filter(|_| !v.c.en_hoja) {
+                let suyo = d.as_ref().filter(|_| !v.c.en_hoja);
+                let junto = suyo
+                    .filter(|_| hoja.is_none())
+                    .map(|d| Junto { en: junta(escena, v, v.item.rect), d, corrido: (0, 0), alfa: v.c.alfa_difuso, limpio: false })
+                    .filter(|j| !j.en.vacio());
+                if let Some(d) = suyo {
                     let cubre = p.esquinas(v.r, v.radio, v.c.potencia)?;
-                    p.difuso(v.r, cubre, d, (0, 0), None, v.c.alfa_difuso)?;
+                    p.sin(junto.map_or(Rect::default(), |j| j.en), |p| p.difuso(v.r, cubre, d, (0, 0), None, v.c.alfa_difuso))?;
                 }
                 match hoja {
                     Some(s) => copiar_hoja(&mut p, escena, v, s, d.is_some(), todo),
-                    None => p.cuerpo(escena, v, v.item.rect),
+                    None => p.cuerpo(escena, v, v.item.rect, junto),
                 }
             }
             Paso::Puntero(x, y, imagen) => {
@@ -978,25 +1093,25 @@ fn fondo_visto(escena: &Escena<'_>, zona: Rect, desde: usize, borroso: bool, sal
 
 /// Copia en su lugar la ventana que se pintó en una hoja, con su estela.
 fn copiar_hoja(p: &mut Pincel<'_>, escena: &Escena<'_>, v: &Vestida<'_>, s: Superficie, con_detras: bool, todo: Rect) -> Res<()> {
-    let (c, item, r) = (&v.c, &v.item, v.r);
+    let (c, item) = (&v.c, &v.item);
     let ef = &escena.estilo.efectos;
-    if let Some(antes) = c.estado.and_then(|e| e.estela)
-        && ef.estela > 0
-    {
-        // Lo que la ventana va a tapar por completo no se pinta.
-        let partes = alrededor(todo, lleno_de(escena, v, con_detras).cruzar(&todo));
-        let copia = |k: u32| {
-            let t = (65536 * k / ef.estela) as i32;
-            (escalado(entre_rects(antes, item.rect, t), item.escala), 255 * (k + 1) / (ef.estela + 1))
-        };
-        let copias: Vec<(Rect, u32)> = (0..ef.estela).map(copia).collect();
-        p.estela(s, &partes, &copias, item.giro)?;
-    }
     let fila = |lados: usize| (lados + 1) * (lados + 1);
-    match c.estado.filter(|e| !e.malla.is_empty()).zip(ef.elastico) {
-        Some((e, como)) if e.malla.len() >= fila(como.malla) => p.hoja(s, &[todo], r, 0, Some((&e.malla, como.malla)), 255),
-        _ => p.hoja(s, &[todo], r, item.giro, None, 255),
-    }
+    let malla = c.estado.filter(|e| !e.malla.is_empty()).zip(ef.elastico).filter(|(e, como)| e.malla.len() >= fila(como.malla));
+    let h = Puesta { en: v.r, giro: if malla.is_some() { 0 } else { item.giro }, malla: malla.map(|(e, como)| (&e.malla[..], como.malla)), alfa: 255 };
+    // Donde la ventana tapa por completo no hace falta leer lo de debajo ni su estela.
+    let lleno = lleno_de(escena, v, con_detras).cruzar(&todo);
+    let lleno = if lleno.vacio() { Rect::default() } else { lleno };
+    p.hoja(s, &[lleno], &h, true)?;
+    let copias: Vec<(Rect, u32)> = match c.estado.and_then(|e| e.estela) {
+        Some(antes) => (0..ef.estela)
+            .map(|k| {
+                let t = (65536 * k / ef.estela) as i32;
+                (escalado(entre_rects(antes, item.rect, t), item.escala), 255 * (k + 1) / (ef.estela + 1))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    p.con_estela(s, &alrededor(todo, lleno), &h, &copias, false)
 }
 
 // --- Comprobación --------------------------------------------------------------------------
@@ -1075,11 +1190,17 @@ pub fn comprobar(t: &mut Taller) -> Res<()> {
         nitida: None,
     };
     p.difuso(Rect::nuevo(0, 48, PRUEBA, 8), None, &d, (0, 0), None, 255)?;
-    p.hoja(origen.superficie, &[Rect::nuevo(0, 56, PRUEBA, 8)], todo, 0, None, 255)?;
+    let entera = |alfa: u32| Puesta { en: todo, giro: 0, malla: None, alfa };
+    p.hoja(origen.superficie, &[Rect::nuevo(0, 56, PRUEBA, 8)], &entera(255), true)?;
     // La estela, sobre otro color para que se note si no pinta.
     let franja = Rect::nuevo(0, 8, PRUEBA, 8);
     p.color(franja, None, liso, 255)?;
-    p.estela(origen.superficie, &[franja], &[(todo, 128), (todo, 255)], 0)?;
+    p.con_estela(origen.superficie, &[franja], &entera(128), &[(todo, 128), (todo, 255)], false)?;
+    // La imagen sobre lo difuminado: opaca se ve ella y, transparente, lo de detrás.
+    for (y, alfa) in [(0, 255), (4, 0)] {
+        let j = Junto { en: Rect::nuevo(0, y, PRUEBA, 4), d: &d, corrido: (0, 0), alfa: 255, limpio: false };
+        p.puesta(&j, origen.superficie, todo, true, alfa)?;
+    }
     t.enviar(&mut g)?;
     t.terminar()?;
 
@@ -1089,7 +1210,7 @@ pub fn comprobar(t: &mut Taller) -> Res<()> {
         for x in 0..n {
             let suyo = patron[y * n + x];
             let va = match y {
-                48..56 => liso,
+                48..56 | 4..8 => liso,
                 16..48 if (16..48).contains(&x) => dibujo::mezclar(suyo, 0xffff_0000, 128),
                 _ => suyo,
             };

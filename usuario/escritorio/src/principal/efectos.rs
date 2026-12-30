@@ -30,6 +30,10 @@ use crate::sombreador::Programa;
 use crate::tono::Matiz;
 
 const NS: u64 = 1_000_000_000;
+/// Cada cuánto avanza lo que se mueve solo y despacio, y cuánto antes vale si ya se está
+/// dibujando.
+const DESPACIO: u64 = 30_000_000;
+const HOLGURA_DESPACIO: u64 = 2_000_000;
 /// El blanco que no cambia nada.
 const NEUTRA: u32 = 6500;
 /// Clics y pasos del puntero que se recuerdan.
@@ -334,6 +338,8 @@ pub(super) struct DeEfectos {
     pub(super) toques_hoy: Vec<Toque>,
     /// Algo avanza en cada cuadro.
     pub(super) sigue: bool,
+    /// Cuándo avanza otra vez lo que se mueve solo y despacio (0 = nada).
+    despacio: u64,
     problemas: Vec<String>,
 }
 
@@ -455,7 +461,8 @@ impl DeEfectos {
         let oculta = (p.tras != 0 && p.visible(momento)).then(|| p.movido.saturating_add(p.tras));
         // Con un cuadro en camino despierta antes la pantalla.
         let cuadro = self.sigue.then(|| momento + 4_000_000);
-        [self.fondos.plazo(momento), self.luz.plazo(momento), oculta, cuadro].into_iter().flatten().min().map(|t| t.max(momento + 1_000_000))
+        let despacio = (self.despacio != 0).then_some(self.despacio);
+        [despacio, self.fondos.plazo(momento), self.luz.plazo(momento), oculta, cuadro].into_iter().flatten().min().map(|t| t.max(momento + 1_000_000))
     }
 }
 
@@ -606,6 +613,10 @@ impl Escritorio {
         let mut sigue = self.capas.animar(momento, &mut self.danos);
         let e = &mut self.efectos;
         sigue |= e.acercar.actual != e.acercar.hasta;
+        // Lo que gira o fluye solo y despacio no se repinta en cada cuadro del monitor: entre
+        // dos no se nota la diferencia, y lo demás se queda sin ese tiempo.
+        let toca = momento.saturating_add(HOLGURA_DESPACIO) >= e.despacio;
+        let mut despacio = false;
 
         if e.estados.activos() {
             e.estados.empezar();
@@ -617,7 +628,8 @@ impl Escritorio {
                     let v = if i.fantasma { gestor.fantasma(i.id) } else { gestor.ventana(i.id) };
                     v.map_or(0, |v| gestor.borde_de(v) + v.aspecto.radio.unwrap_or(estilo.radio).max(0) + 1)
                 };
-                sigue |= e.estados.mirar(&estilo.efectos, &self.items, momento, &mut self.danos, |r| con_sombra(estilo, r), orla);
+                sigue |= e.estados.mirar(&estilo.efectos, &self.items, momento, &mut self.danos, |r| con_sombra(estilo, r), orla, toca);
+                despacio |= e.estados.despacio;
             }
             e.estados.terminar();
         }
@@ -627,8 +639,13 @@ impl Escritorio {
         e.toques.retain(|t| momento.saturating_sub(t.2) < e.dura_toque);
         e.toques_hoy.clear();
         e.toques_hoy.extend(e.toques.iter().map(|t| Toque { x: t.0, y: t.1, hace: (momento.saturating_sub(t.2) / 1_000_000) as u32 }));
-        let viva = self.estilo.desenfoque && self.estilo.efectos.desenfoque.variante.viva();
-        if viva || habia || !e.toques_hoy.is_empty() {
+        let variante = self.estilo.efectos.desenfoque.variante;
+        let viva = self.estilo.desenfoque && variante.viva();
+        let tocada = habia || !e.toques_hoy.is_empty();
+        let lenta = viva && variante.lenta() && !tocada;
+        if lenta && !toca {
+            despacio = true;
+        } else if viva || tocada {
             let mut hay = false;
             for (id, r) in self.compositor.vivos() {
                 self.danos.principal.agregar_de(id, r);
@@ -640,7 +657,12 @@ impl Escritorio {
                     hay = true;
                 }
             }
-            sigue |= hay;
+            if lenta { despacio |= hay } else { sigue |= hay }
+        }
+        if !despacio {
+            e.despacio = 0;
+        } else if toca {
+            e.despacio = momento + DESPACIO;
         }
 
         if e.fondos.activos() {

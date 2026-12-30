@@ -297,7 +297,10 @@ pub struct Pantalla {
     /// El último cuadro pedido con aviso: su marca y hasta cuándo se espera.
     aviso: Option<(u64, Instante)>,
     marca: u64,
+    /// Se pide mostrar sin que el servicio se quede esperando al monitor.
     con_aviso: bool,
+    /// Un momento en que el monitor empezó un cuadro, afinado con cada uno (0 = no se sabe).
+    compas: u64,
     /// El panel tiene brillo propio.
     con_brillo: bool,
     /// El puntero está en otra pantalla.
@@ -367,6 +370,7 @@ impl Pantalla {
             aviso: None,
             marca: 0,
             con_aviso: false,
+            compas: 0,
             con_brillo: false,
             oculto: false,
             visto: Sucesos::default(),
@@ -637,6 +641,34 @@ impl Pantalla {
         1_000_000_000_000 / u64::from(self.modo.milihertz().max(1_000))
     }
 
+    /// Un cuadro acaba de quedar a la vista: el siguiente saldrá un periodo después.
+    fn al_compas(&mut self) {
+        let (ahora, periodo) = (Instante::ahora().como_ns().max(0) as u64, self.periodo_ns());
+        let lejos = (ahora.saturating_sub(self.compas) % periodo) as i64;
+        let lejos = if lejos > periodo as i64 / 2 { lejos - periodo as i64 } else { lejos };
+        let seguido = self.compas != 0 && lejos.unsigned_abs() < periodo / 4;
+        // Quien avisa se atrasa un poco cada vez: solo se sigue parte de lo que varía.
+        self.compas = if seguido { ahora.saturating_add_signed(lejos / 4 - lejos) } else { ahora };
+    }
+
+    /// Cuándo se verá lo que se dibuje desde `ahora`. Lo que se mueve se pone donde va a
+    /// estar entonces: con la hora en que se empezó, que varía, avanzaría a tirones.
+    pub fn a_la_vista_en(&self, ahora: u64) -> u64 {
+        const DEJADO: u64 = 1_000_000_000;
+        let periodo = self.periodo_ns();
+        if self.compas == 0 || ahora.saturating_sub(self.compas) > DEJADO {
+            return ahora;
+        }
+        // Lo que falte de menos para el que empieza ya no llega a él.
+        let van = (ahora + periodo / 8).saturating_sub(self.compas).div_ceil(periodo);
+        (self.compas + van * periodo).max(ahora)
+    }
+
+    /// Si lo que avisa que entró un cuadro llega por los sucesos.
+    pub fn con_aviso(&self) -> bool {
+        self.con_aviso
+    }
+
     /// Si el servicio está esperando el vsync y no atendería nada más.
     pub fn ocupado(&self) -> bool {
         self.en_vuelo.is_some()
@@ -667,8 +699,15 @@ impl Pantalla {
         let (_, hasta) = self.aviso?;
         loop {
             self.leer_sucesos(if esperar { hasta.plazo() } else { plazo_en(Duracion::CERO) });
-            if self.aviso.is_none() || hasta.vencido() || self.sucesos.is_none() {
+            if self.aviso.is_none() {
+                self.al_compas();
+                return Some(Ok(()));
+            }
+            if hasta.vencido() || self.sucesos.is_none() {
+                // Si los avisos no llegan, se espera a cada cuadro; con otras pantallas no,
+                // que se detendrían con ella.
                 self.aviso = None;
+                self.con_aviso &= !self.extras.is_empty();
                 return Some(Ok(()));
             }
             if !esperar {
@@ -690,6 +729,9 @@ impl Pantalla {
             Err(f) => Err(ErrorVideo { error: f.error, texto: f.texto }),
         };
         self.en_vuelo = None;
+        if hecho.is_ok() {
+            self.al_compas();
+        }
         Some(hecho.map_err(|e| {
             self.oculta = 1 - self.oculta;
             self.repintar();
@@ -700,12 +742,17 @@ impl Pantalla {
     /// Pide que `id` quede a la vista en el vsync, sin esperarlo si se puede.
     /// `true` si ya está a la vista.
     fn pedir_mostrar(&mut self, id: u32) -> Result<bool, ErrorVideo> {
-        if !self.extras.is_empty() && self.con_aviso && self.sucesos.is_some() {
+        if self.con_aviso && self.sucesos.is_some() {
             let marca = self.otra_marca();
             let cambio = CambioPantalla::mostrar(self.conector, id);
-            self.video.cambiar(&[(self.grafica, cambio)], cuando::CON_AVISO, marca)?;
-            self.aviso = Some((marca, Instante::ahora().mas(PLAZO_ENTRO)));
-            return Ok(false);
+            match self.video.cambiar(&[(self.grafica, cambio)], cuando::CON_AVISO, marca) {
+                Ok(()) => {
+                    self.aviso = Some((marca, Instante::ahora().mas(PLAZO_ENTRO)));
+                    return Ok(false);
+                }
+                Err(e) if !self.extras.is_empty() => return Err(e),
+                Err(_) => self.con_aviso = false,
+            }
         }
         let Some(directo) = &self.directo else { return self.video.mostrar(id, true).map(|_| true) };
         // El cuerpo de `Peticion`: identificador, `a` = en vsync y `b`.

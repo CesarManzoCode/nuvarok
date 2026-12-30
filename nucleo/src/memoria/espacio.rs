@@ -1515,6 +1515,22 @@ impl Espacio {
         Ok(tramos.iter().map(|(raiz, a, b)| raiz.residentes_en(*a, *b) * PAGINA).sum())
     }
 
+    /// Bytes residentes de lo mapeado en `[a, b)`, contados como en `bytes_residentes`.
+    pub fn residentes_entre(&self, a: u64, b: u64) -> Result<u64, Error> {
+        let mut tramos: Vec<(Arc<ObjetoMemoria>, u64, u64)> = Vec::new();
+        for zona in self.zonas_en(a, b) {
+            let regiones = zona.regiones.lock();
+            let en = regiones.partition_point(|r| r.fin() <= a)..regiones.partition_point(|r| r.inicio < b);
+            tramos.try_reserve(en.len()).map_err(|_| Error::SinMemoria)?;
+            for r in regiones.get(en).unwrap_or_default() {
+                let desde = r.pagina_raiz + (a.max(r.inicio) - r.inicio) / PAGINA;
+                let hasta = r.pagina_raiz + (b.min(r.fin()) - r.inicio).div_ceil(PAGINA);
+                tramos.push((r.raiz().clone(), desde, hasta));
+            }
+        }
+        Ok(tramos.iter().map(|(raiz, a, b)| raiz.residentes_en(*a, *b) * PAGINA).sum())
+    }
+
     // --- Memoria de otro espacio --------------------------------------------
 
     /// Lee `destino.len()` bytes de `direccion` en este espacio, sin pasar

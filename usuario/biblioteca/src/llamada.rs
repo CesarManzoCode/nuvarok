@@ -1251,6 +1251,11 @@ pub fn espacio_consultar(espacio: Bruta, direccion: u64) -> Result<InfoRegion, E
     Ok(info)
 }
 
+/// Bytes residentes de lo mapeado entre `direccion` y `direccion + largo`.
+pub fn espacio_residentes(espacio: Bruta, direccion: u64, largo: u64) -> Result<u64, Error> {
+    sys!(Llamada::EspacioResidentes, espacio as u64, direccion, largo).valor()
+}
+
 /// Crea un paginador.
 pub fn paginador_crear(opciones: u32) -> Result<Bruta, Error> {
     sys!(Llamada::PaginadorCrear, opciones as u64).manija()

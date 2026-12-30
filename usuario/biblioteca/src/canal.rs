@@ -343,6 +343,17 @@ impl Canal {
         Ok(p)
     }
 
+    /// Manda una petición que nadie va a esperar: quien la atiende no la contesta
+    /// (`SIN_RESPUESTA`). `DebeEsperar` si el canal está lleno.
+    pub fn pedir_sin_respuesta(&self, datos: &[u8]) -> Result<(), Error> {
+        con_identificador(SIN_RESPUESTA, datos, |mensaje| self.escribir(mensaje))
+    }
+
+    /// Se atendió una petición que no se contesta.
+    pub fn atendida_sin_respuesta(&self, id: u32) {
+        medir::respuesta(self.en_bruto(), id);
+    }
+
     /// Responde una petición con el mismo identificador de transacción.
     pub fn responder(&self, id: u32, datos: &[u8]) -> Result<(), Error> {
         medir::respuesta(self.en_bruto(), id);
@@ -456,6 +467,9 @@ pub fn vaciar_buzones<'a>(puerto: &Puerto, clave: u64, buzones: impl Iterator<It
 }
 
 /// Llama a `enviar` con el identificador de transacción seguido de los bytes.
+/// Identificador de una petición que no espera respuesta; el núcleo no lo da a ninguna.
+pub const SIN_RESPUESTA: u32 = 0;
+
 fn con_identificador<R>(id: u32, datos: &[u8], enviar: impl FnOnce(&[u8]) -> R) -> R {
     let id = id.to_ne_bytes();
     let largo = id.len() + datos.len();

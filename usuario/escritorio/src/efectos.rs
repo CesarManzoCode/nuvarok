@@ -18,6 +18,9 @@ use crate::animaciones::{Animacion, Animaciones, Estilo as Modo, entre};
 use crate::dano::DanosDelPlano;
 use crate::gestor::Item;
 
+/// Una vuelta sin fin que dura al menos esto no avanza en cada cuadro del monitor.
+const VUELTA_LENTA: u64 = 5_000_000_000;
+
 /// Una pintura que no necesita archivos.
 #[derive(Clone, Debug)]
 pub enum Pinta {
@@ -420,6 +423,8 @@ pub struct Estados {
     borde: Option<Rc<Animacion>>,
     giros: [Option<Rc<Animacion>>; 3],
     hace_falta: bool,
+    /// Algo gira tan despacio que no avanza en cada cuadro.
+    pub despacio: bool,
 }
 
 impl Estados {
@@ -450,7 +455,7 @@ impl Estados {
         self.lista.iter_mut().for_each(|e| e.visto = false);
     }
 
-    /// Adelanta lo de esas ventanas (del plano) y ensucia lo que cambia. `alcance` da lo que ocupa una ventana con su sombra, y `orla`, hasta dónde se mete su borde. `true` si algo sigue.
+    /// Adelanta lo de esas ventanas (del plano) y ensucia lo que cambia. `alcance` da lo que ocupa una ventana con su sombra, y `orla`, hasta dónde se mete su borde. `toca`: avanza también lo que gira despacio. `true` si algo sigue.
     pub fn mirar(
         &mut self,
         e: &Efectos,
@@ -459,8 +464,10 @@ impl Estados {
         danos: &mut DanosDelPlano,
         alcance: impl Fn(Rect) -> Rect,
         orla: impl Fn(&Item) -> i32,
+        toca: bool,
     ) -> bool {
         let mut sigue = false;
+        self.despacio = false;
         for i in items {
             let k = match self.lista.iter().position(|x| (x.id, x.fantasma) == (i.id, i.fantasma)) {
                 Some(k) => k,
@@ -514,7 +521,10 @@ impl Estados {
                 let van = ahora.saturating_sub(x.foco);
                 let sin_fin = a.estilo == Some(Modo::SinFin);
                 let antes = x.giros[k];
-                x.giros[k] = if sin_fin {
+                let lento = sin_fin && a.ns >= VUELTA_LENTA;
+                x.giros[k] = if lento && !toca {
+                    antes
+                } else if sin_fin {
                     (u128::from(van % a.ns.max(1)) * 65536 / u128::from(a.ns.max(1))) as i32
                 } else {
                     a.progreso(x.foco, ahora).0 & 0xffff
@@ -524,10 +534,10 @@ impl Estados {
                 let mezclada = [x.borde.sigue, x.sombra.sigue, x.resplandor.sigue][k];
                 let se_ve = pintas.is_none_or(|p| mezclada || if x.activa { p.activa.gira() } else { p.inactiva.gira() });
                 let vivo = se_ve && (sin_fin || van < a.ns);
-                if vivo || (se_ve && antes != x.giros[k]) {
+                if (vivo && !lento) || (se_ve && antes != x.giros[k]) {
                     if k == 0 { orilla = true } else { entera = true }
                 }
-                sigue |= vivo;
+                if lento { self.despacio |= vivo } else { sigue |= vivo }
             }
             let movio = Rect::nuevo(i.rect.x - x.antes.x, i.rect.y - x.antes.y, i.rect.ancho - x.antes.ancho, i.rect.alto - x.antes.alto);
             // Al abrirse y cerrarse cambia de tamaño sin que nadie la mueva.
@@ -616,8 +626,10 @@ impl Estado {
             (x[0], x[1]) = (x[0].clamp(-tope, tope), x[1].clamp(-tope, tope));
         }
         // Pasos de 4 ms: con el resorte más duro no se descontrola.
-        let mut faltan = (ahora.saturating_sub(self.ultimo) / 1_000_000).min(64) as i64;
-        self.ultimo = ahora;
+        let van = ahora.saturating_sub(self.ultimo) / 1_000_000;
+        let mut faltan = van.min(64) as i64;
+        // Lo que no llega al milisegundo cuenta para el cuadro que viene.
+        self.ultimo += van * 1_000_000;
         while faltan > 0 {
             let dt = faltan.min(4);
             faltan -= dt;

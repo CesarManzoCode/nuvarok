@@ -488,8 +488,12 @@ impl Servicio {
             }
         }
         grupos.retain(|g| !g.1.is_empty());
-        for (grafica, cambios) in &grupos {
-            self.controlador_de(*grafica)?.comprobar(cambios)?;
+        // Cambiar solo lo que se ve en una gráfica, que es cada cuadro, lo revisa `aplicar`.
+        let llano = |c: &CambioPantalla| c.senal.is_none() && c.variable.is_none();
+        if solo_comprobar || grupos.len() > 1 || !grupos.iter().all(|g| g.1.iter().all(llano)) {
+            for (grafica, cambios) in &grupos {
+                self.controlador_de(*grafica)?.comprobar(cambios)?;
+            }
         }
         if solo_comprobar || grupos.is_empty() {
             return Ok(());

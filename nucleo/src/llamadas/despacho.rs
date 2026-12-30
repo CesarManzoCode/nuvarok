@@ -135,6 +135,7 @@ tabla_de_llamadas! {
     EspacioProteger => memoria::espacio_proteger,
     EspacioOperar => memoria::espacio_operar,
     EspacioConsultar => memoria::espacio_consultar,
+    EspacioResidentes => memoria::espacio_residentes,
     PaginadorCrear => memoria::paginador_crear,
     PaginadorCrearMemoria => memoria::paginador_crear_memoria,
     PaginadorProveer => memoria::paginador_proveer,

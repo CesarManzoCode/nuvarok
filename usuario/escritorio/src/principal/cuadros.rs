@@ -77,9 +77,9 @@ impl Escritorio {
         }
     }
 
-    /// Con otras pantallas, el puerto despierta cuando entra un cuadro.
+    /// Con otras pantallas, o si la gráfica avisa, el puerto despierta cuando entra un cuadro.
     pub(super) fn oir_pantallas(&mut self, s: &mut Servidor) {
-        let canal = self.pantalla.avisa_por().filter(|_| !self.pantalla.extras.is_empty());
+        let canal = self.pantalla.avisa_por().filter(|_| self.pantalla.con_aviso() || !self.pantalla.extras.is_empty());
         match canal {
             Some(c) if !self.oye_pantallas => {
                 self.oye_pantallas = s.observar(c, CLAVE_PANTALLAS, senales::LEGIBLE | senales::PAR_CERRADO).is_ok();
@@ -104,7 +104,7 @@ impl Escritorio {
             return;
         }
         let desde = nv::medir::ahora();
-        let momento = ahora();
+        let momento = self.pantalla.a_la_vista_en(ahora());
         let sigue = self.gestor.animar(momento);
         if sigue || self.animando {
             self.danos.todo();

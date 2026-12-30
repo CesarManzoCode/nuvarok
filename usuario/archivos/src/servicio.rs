@@ -892,7 +892,9 @@ impl Servicio {
     }
 
     fn responder(&mut self, clave: u64, id: u32, salida: Salida) {
-        if !self.conexiones.contains_key(&clave) {
+        let Some(conexion) = self.conexiones.get(&clave) else { return };
+        if id == nv::canal::SIN_RESPUESTA {
+            conexion.canal.atendida_sin_respuesta(id);
             return;
         }
         let mut e = Escritor::con_capacidad(crate::protocolo::BYTES_RESPUESTA + salida.cuerpo.len());

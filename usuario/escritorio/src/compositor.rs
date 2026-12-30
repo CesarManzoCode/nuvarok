@@ -289,8 +289,12 @@ impl<'a> Escena<'a> {
     /// Si entre el fondo y `r` hay alguna ventana (de las `n` primeras) o una capa de
     /// las que van debajo.
     fn hay_debajo(&self, n: usize, r: Rect) -> bool {
-        // Sin contar sombras: la que caiga detrás se pierde en el desenfoque.
-        self.items[..n].iter().any(|i| !i.rect.cruzar(&r).vacio())
+        // Sin contar sombras: la que caiga detrás se pierde en el desenfoque. Ni las de un
+        // espacio que se cruza con el suyo al cambiar: no van a quedar juntas, y desenfocar
+        // unas detrás de otras en cada cuadro se lleva el tiempo del cambio.
+        let suyo = self.items.get(n).map(|i| i.espacio).filter(|e| !self.gestor.es_especial(*e));
+        let cruza = |i: &Item| suyo.is_some_and(|e| e != i.espacio && !self.gestor.es_especial(i.espacio));
+        self.items[..n].iter().any(|i| !cruza(i) && !i.rect.cruzar(&r).vacio())
             || self.capas(Nivel::Fondo, Nivel::Abajo).any(|p| !self.aqui(p.visto).cruzar(&r).vacio())
     }
 

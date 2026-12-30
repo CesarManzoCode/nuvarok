@@ -24,6 +24,7 @@
 //! con `opcion::SIN_ESPERA` fallan. `ABRIR` y `FIN` son solo de la primera
 //! conexión.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,6 +32,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::canal::{Adjunto, Mensaje};
 use nv::interfaz::{Instante, PLAZO_INFINITO, TipoObjeto, resultado};
+use nv::sinc::Mutex;
 use nv::{Canal, Error, Memoria};
 use paquete_controladores::indice::Candidato;
 
@@ -132,14 +134,25 @@ fn leer_candidatos(cantidad: u32, mut b: &[u8]) -> Option<Vec<Candidato>> {
 }
 
 /// Una conexión con el servicio. La pueden usar varios hilos a la vez.
-#[derive(Debug)]
 pub struct Cliente {
     canal: Canal,
+    /// Lo ya contestado de cada aparato: el índice, una vez puesto, no cambia, y cada
+    /// aparato que aparece hace mirar otra vez toda la lista.
+    sabidos: Mutex<BTreeMap<Vec<u8>, Vec<Candidato>>>,
 }
+
+impl core::fmt::Debug for Cliente {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cliente").field("canal", &self.canal).finish_non_exhaustive()
+    }
+}
+
+/// Cuántos aparatos distintos se recuerdan.
+const MAX_SABIDOS: usize = 1024;
 
 impl Cliente {
     pub fn nuevo(canal: Canal) -> Cliente {
-        Cliente { canal }
+        Cliente { canal, sabidos: Mutex::new(BTreeMap::new()) }
     }
 
     fn llamar(&self, op: u32, opciones: u32, cuerpo: &[u8], canal: Option<&Canal>, plazo: Instante) -> Result<(u32, Vec<u8>, Mensaje), Fallo> {
@@ -170,8 +183,18 @@ impl Cliente {
 
     /// Los módulos que sirven para un aparato, el mejor primero.
     pub fn candidatos(&self, id: &Identidad) -> Result<Vec<Candidato>, Fallo> {
-        let (cantidad, cuerpo, _) = self.llamar(operacion::CONSULTAR, 0, &id.a_bytes(), None, Self::enseguida())?;
-        leer_candidatos(cantidad, &cuerpo).ok_or_else(|| Fallo::protocolo("la lista de candidatos del catálogo está mal formada"))
+        let clave = id.a_bytes();
+        if let Some(c) = self.sabidos.tomar().get(&clave[..]) {
+            return Ok(c.clone());
+        }
+        let (cantidad, cuerpo, _) = self.llamar(operacion::CONSULTAR, 0, &clave, None, Self::enseguida())?;
+        let lista = leer_candidatos(cantidad, &cuerpo)
+            .ok_or_else(|| Fallo::protocolo("la lista de candidatos del catálogo está mal formada"))?;
+        let mut sabidos = self.sabidos.tomar();
+        if sabidos.len() < MAX_SABIDOS {
+            sabidos.insert(clave.to_vec(), lista.clone());
+        }
+        Ok(lista)
     }
 
     fn contenido(&self, op: u32, nombre: &str, esperar: bool) -> Result<(Memoria, Vec<u8>), Fallo> {

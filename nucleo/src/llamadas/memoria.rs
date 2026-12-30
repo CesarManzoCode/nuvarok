@@ -8,7 +8,8 @@
 //!   `MemoriaClonar` `LEER`; `MemoriaTamano` `LEER_PROPIEDADES`;
 //!   `MemoriaCache` `ESCRIBIR_PROPIEDADES`; mapear `MAPEAR` (y los permisos
 //!   del mapeo salen de `LEER`/`ESCRIBIR`/`EJECUTAR`).
-//! - Espacio: los cambios piden `MAPEAR`; `EspacioConsultar` `LEER`.
+//! - Espacio: los cambios piden `MAPEAR`; `EspacioConsultar` y
+//!   `EspacioResidentes`, `LEER`.
 //! - Paginador: `ESCRIBIR`; el puerto de `PaginadorCrearMemoria` `ESCRIBIR`;
 //!   la memoria fuente de `PaginadorProveer` `LEER | ESCRIBIR`.
 //! - `MemoriaContigua`: el dominio DMA `ESCRIBIR`.
@@ -332,6 +333,14 @@ pub fn espacio_consultar(marco: &mut MarcoInterrupcion) -> Resultado {
     let info: InfoRegion = espacio.consultar(direccion)?;
     usuario::escribir(destino, &info)?;
     Ok(Salida::NADA)
+}
+
+/// `EspacioResidentes(espacio, direccion, largo) -> bytes`.
+pub fn espacio_residentes(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [e, direccion, largo, ..] = argumentos(marco);
+    let espacio = espacio_con(&*proceso()?, e, derechos::LEER)?;
+    let hasta = direccion.checked_add(largo).ok_or(Error::ArgumentoInvalido)?;
+    Ok(Salida::uno(espacio.residentes_entre(direccion, hasta)?))
 }
 
 // ---------------------------------------------------------------------------

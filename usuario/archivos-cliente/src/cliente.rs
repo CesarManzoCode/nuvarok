@@ -395,7 +395,14 @@ impl Cliente {
         })
     }
 
+    /// Cierra sin esperar a que esté hecho: lo que se pida después por esta conexión se
+    /// atiende después.
     pub fn cerrar(&self, manija: u32) -> R<()> {
+        let mut e = Escritor::con_capacidad(crate::protocolo::BYTES_PETICION);
+        Peticion { manija, ..Peticion::con(operacion::CERRAR) }.escribir(&mut e);
+        if self.canal.pedir_sin_respuesta(&e.en_bytes()).is_ok() {
+            return Ok(());
+        }
         self.simple(operacion::CERRAR, manija, 0, 0, 0, &[])?;
         Ok(())
     }

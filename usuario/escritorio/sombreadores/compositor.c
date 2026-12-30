@@ -78,12 +78,17 @@ struct Aparte {
     int lados, malla, orilla;
 };
 
+struct Puesta {
+    // La imagen va donde la capa: su lugar y su medida; `minimo` es si no se mira su alfa.
+    struct Difuso d;
+    float alfa;
+};
+
 struct Estela {
-    struct Comun k;
-    // De cada copia van cinco números en los datos: su caja y cuánto se ve.
-    int copias, datos;
-    float seno, coseno;
-    int orilla;
+    // La ventana, y detrás sus copias: de cada una van cinco números en los datos, su caja
+    // y cuánto se ve.
+    struct Aparte v;
+    int copias, datos, giradas;
 };
 
 struct Reducir { struct Comun k; int x, y, f, x1, y1; float iw, ih; };
@@ -338,15 +343,14 @@ DENTRO v4 variante(Tabla t, const FIJA struct Difuso *k, int px, int py) {
     }
 }
 
-PROGRAMA difuso(Tabla t, int px, int py) {
-    const FIJA struct Difuso *k = (const FIJA struct Difuso *)(t + CONSTANTES);
-    float a = cubre(t, &k->k, px, py);
-    if (k->con_capa) {
-        // Bajo lo opaco no se va a ver, y bajo lo que no se pinta no va.
-        int x = (int)piso((float)(px - k->cx) * k->cfx + 0.001f), y = (int)piso((float)(py - k->cy) * k->cfy + 0.001f);
-        int suyo = (int)(punto(t, 1, dentro(x, 0, k->cw - 1), dentro(y, 0, k->ch - 1)).w * 255.0f + 0.5f);
-        if (suyo < k->minimo || suyo > k->maximo) return (v4){0.0f, 0.0f, 0.0f, 0.0f};
-    }
+// Lo que la segunda textura tiene en ese punto.
+DENTRO v4 de_encima(Tabla t, const FIJA struct Difuso *k, int px, int py) {
+    int x = (int)piso((float)(px - k->cx) * k->cfx + 0.001f), y = (int)piso((float)(py - k->cy) * k->cfy + 0.001f);
+    return punto(t, 1, dentro(x, 0, k->cw - 1), dentro(y, 0, k->ch - 1));
+}
+
+// Lo difuminado con su variante y su grano, sin mirar qué lo cubre.
+DENTRO v4 vestido(Tabla t, const FIJA struct Difuso *k, int px, int py) {
     px += k->dx;
     py += k->dy;
     v4 c = variante(t, k, px, py);
@@ -356,15 +360,38 @@ PROGRAMA difuso(Tabla t, int px, int py) {
         float g = (float)((int)((h >> 16) % (uint)(2 * k->ruido + 1)) - k->ruido) * (1.0f / 255.0f);
         c = (v4){uno(c.x + g), uno(c.y + g), uno(c.z + g), 1.0f};
     }
+    return c;
+}
+
+PROGRAMA difuso(Tabla t, int px, int py) {
+    const FIJA struct Difuso *k = (const FIJA struct Difuso *)(t + CONSTANTES);
+    float a = cubre(t, &k->k, px, py);
+    if (k->con_capa) {
+        // Bajo lo opaco no se va a ver, y bajo lo que no se pinta no va.
+        int suyo = (int)(de_encima(t, k, px, py).w * 255.0f + 0.5f);
+        if (suyo < k->minimo || suyo > k->maximo) return (v4){0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    v4 c = vestido(t, k, px, py);
     return (v4){c.x * a, c.y * a, c.z * a, a};
+}
+
+// Lo difuminado y la imagen que va encima, en una pasada: el destino se escribe una vez y,
+// si lo difuminado es opaco, no se lee.
+PROGRAMA puesta(Tabla t, int px, int py) {
+    const FIJA struct Puesta *k = (const FIJA struct Puesta *)(t + CONSTANTES);
+    v4 c = de_encima(t, &k->d, px, py);
+    if (k->d.minimo) c.w = 1.0f;
+    c = premultiplicar(c, k->alfa);
+    if (c.w >= 1.0f) return c;
+    v4 b = vestido(t, &k->d, px, py);
+    return c + b * (k->d.k.alfa * (1.0f - c.w));
 }
 
 // Cuánto de un punto cae dentro de un largo.
 DENTRO float cae(float v, float largo) { return uno(menor(v + 0.5f, largo - v + 0.5f)); }
 
 // Una ventana ya pintada en su hoja, girada, estirada o deformada.
-PROGRAMA aparte(Tabla t, int px, int py) {
-    const FIJA struct Aparte *k = (const FIJA struct Aparte *)(t + CONSTANTES);
+DENTRO v4 hoja(Tabla t, const FIJA struct Aparte *k, int px, int py) {
     float x = (float)px + 0.5f - k->x, y = (float)py + 0.5f - k->y, a = k->k.alfa;
     if (k->lados) {
         float n = (float)k->lados;
@@ -384,32 +411,38 @@ PROGRAMA aparte(Tabla t, int px, int py) {
         y = my * k->coseno - mx * k->seno + k->h * 0.5f;
     }
     if (k->orilla) a *= cae(x, k->w) * cae(y, k->h);
+    else if (x < 0.0f || y < 0.0f || x >= k->w || y >= k->h) a = 0.0f;
+    if (a <= 0.0f) return (v4){0.0f, 0.0f, 0.0f, 0.0f};
     return suave(t, 0, x / k->w, y / k->h) * a;
 }
 
-// Todas las copias de la estela de una hoja en una pasada, de la de más arriba (la primera)
-// a la de más abajo: el destino se lee y se escribe una vez, y no una por copia.
+PROGRAMA aparte(Tabla t, int px, int py) {
+    return hoja(t, (const FIJA struct Aparte *)(t + CONSTANTES), px, py);
+}
+
+// Una hoja con toda su estela en una pasada, de lo de más arriba (la ventana, y luego la
+// primera copia) a lo de más abajo: el destino se lee y se escribe una vez, y no una por
+// copia.
 PROGRAMA estela(Tabla t, int px, int py) {
     const FIJA struct Estela *k = (const FIJA struct Estela *)(t + CONSTANTES);
-    v4 c = (v4){0.0f, 0.0f, 0.0f, 0.0f};
-    for (int n = 0; n < k->copias; n++) {
+    v4 c = hoja(t, &k->v, px, py);
+    // Lo que falta ya no llega a medio nivel de color.
+    for (int n = 0; n < k->copias && c.w <= 0.998f; n++) {
         uint i = (uint)k->datos + (uint)n * 20;
         float w = dato(t, i + 8), h = dato(t, i + 12), a = dato(t, i + 16);
         float x = (float)px + 0.5f - dato(t, i), y = (float)py + 0.5f - dato(t, i + 4);
-        if (k->orilla) {
+        if (k->giradas) {
             float mx = x - w * 0.5f, my = y - h * 0.5f;
-            x = mx * k->coseno + my * k->seno + w * 0.5f;
-            y = my * k->coseno - mx * k->seno + h * 0.5f;
+            x = mx * k->v.coseno + my * k->v.seno + w * 0.5f;
+            y = my * k->v.coseno - mx * k->v.seno + h * 0.5f;
             a *= cae(x, w) * cae(y, h);
         } else if (x < 0.0f || y < 0.0f || x >= w || y >= h) {
             a = 0.0f;
         }
         if (a <= 0.0f) continue;
         c += suave(t, 0, x / w, y / h) * (a * (1.0f - c.w));
-        // Lo que falta ya no llega a medio nivel de color.
-        if (c.w > 0.998f) break;
     }
-    return c * k->k.alfa;
+    return c;
 }
 
 // Un punto de lo reducido: el promedio de los suyos.

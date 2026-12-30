@@ -692,28 +692,20 @@ impl EspacioLinux {
 
     /// Bytes de la zona que están en la memoria de la máquina.
     fn residentes(&self, z: &Zona) -> u64 {
-        let mut dir = z.inicio;
-        let mut suma = 0;
-        // Una zona puede ser varias regiones del núcleo.
-        while dir < z.fin {
-            match self.espacio.consultar(dir) {
-                Ok(r) if r.inicio + r.largo > dir => {
-                    suma += r.residente;
-                    dir = r.inicio + r.largo;
-                }
-                _ => break,
-            }
-        }
-        suma.min(z.largo())
+        self.espacio.residentes(z.inicio, z.largo()).unwrap_or(0).min(z.largo())
     }
 
     /// Bytes mapeados, residentes, de datos y de código (`/proc/<pid>/statm`).
     pub fn cuentas(&self) -> [u64; 4] {
         let zonas: Vec<Zona> = self.zonas.tomar().todas().cloned().collect();
         let mut c = [0u64; 4];
+        // De una vez: quien vigila a otros programas pregunta por todos, muchas veces por
+        // segundo, y cada uno tiene cientos de zonas.
+        if let (Some(a), Some(b)) = (zonas.first(), zonas.last()) {
+            c[1] = self.espacio.residentes(a.inicio, b.fin - a.inicio).unwrap_or(0);
+        }
         for z in &zonas {
             c[0] += z.largo();
-            c[1] += self.residentes(z);
             if z.privada() && z.permisos & prot::ESCRIBIR != 0 {
                 c[2] += z.largo();
             }

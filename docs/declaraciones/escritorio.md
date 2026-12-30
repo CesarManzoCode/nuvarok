@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065, D-066]
-errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465, E-467, E-473]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465, E-467, E-473, E-475, E-476, E-477]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -101,6 +101,11 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - `MOSTRAR` se pide sin esperar el vsync: hasta su respuesta no se compone otro
   cuadro ni se mueve el cursor de la gráfica (el servicio no lo atendería), y se
   sigue atendiendo teclado, ratón y programas. Un fallo llega con la respuesta.
+- Si la gráfica avisa cuando entra un cuadro, se pide con aviso y el servicio no se detiene; si un aviso no llega, se vuelve a `MOSTRAR`. Lo que se
+  mueve se calcula para el vsync en que se va a ver (`Pantalla::a_la_vista_en`; [E-476](../errores/E-476.md); 2026-12-30, compila, sin probar en la
+  máquina real).
+- Lo que gira o fluye solo y despacio avanza cada 30 ms, y no en cada cuadro ([E-477](../errores/E-477.md); 2026-12-30, compila, sin probar en la
+  máquina real).
 - El estado de `sistema` y el de `ancla` se piden sin esperar; `ancla.aviso` se
   toma de la configuración ya leída mientras lleguen sus cambios.
 - Al puente de la gráfica solo se le lleva lo del cuadro en curso (conserva lo
@@ -124,8 +129,11 @@ real el 2026-12-30: 0,3 % de 230 432 cuadros tarde; los del cambio de espacio, [
 - Los sombreadores están en `usuario/escritorio/sombreadores/` (C, para LLVM); `generar.sh` los pasa a palabras en
   `src/compositor/programas.rs`, que es lo que lleva la imagen: construir no los ensambla. Se cambian los dos a la vez, y con ellos las
   constantes que arma `grafica`.
-- La estela de una ventana es un solo dibujo, con todas sus copias (`Pincel::estela`, [E-473](../errores/E-473.md); 2026-12-30, compila, sin probar en
-  la máquina real).
+- Cada punto se escribe las menos veces que se pueda ([I-142](../investigacion/propia/I-142.md)): la ventana y todas sus copias de estela son un solo
+  dibujo (`Pincel::con_estela`, [E-473](../errores/E-473.md)), y lo difuminado con el contenido encima, otro (`Pincel::puesta`, `junta` dice dónde cabe).
+  Un desenfoque no cuenta como «debajo» las ventanas del espacio que se cruza al cambiar ([E-475](../errores/E-475.md); 2026-12-30, compila, sin probar
+  en la máquina real).
+- `Marca` recuerda hasta seis partes cambiadas de cada imagen, y se suben solo esas (2026-12-30, compila, sin probar en la máquina real).
 - Antes de usarla pasa por casi todos los programas y compara lo que dejaron, punto por punto (`comprobar`).
 - **Vuelta al procesador:** si la gráfica no es GFX9, si algo falla (con un aviso que dice qué; el mismo cuadro lo rehace el procesador), si
   la persona puso un programa de sombreado de pantalla, o en las pantallas de otra gráfica. Se vuelve a intentar cuando la gráfica se
@@ -232,7 +240,7 @@ puntero.
 
 - Los daños de las demás pantallas, `Pantalla::extras` y las vistas del gestor van en el mismo
   orden: tras cualquier cambio de la principal va `revisar_otras`, que los rehace juntos.
-- `MOSTRAR` en vsync detiene al servicio: con más de una pantalla se pide con aviso, y las demás
+- `MOSTRAR` en vsync detiene al servicio: con aviso no, y con más de una pantalla las demás
   se atienden antes que la principal.
 
 ### Lo que falta
@@ -240,6 +248,8 @@ puntero.
 - Con la gráfica: RDNA (sus sombreadores no están hechos), dibujar en una gráfica lo de las pantallas de otra y los programas de sombreado de
   la persona. La medición no separa ahí lo que se pinta de cada cosa.
 - Con el procesador, la estela sigue siendo una pasada por copia.
+- El contenido de una ventana se copia dos veces: de la memoria del programa a la del escritorio, y de ahí a la de la gráfica.
+- La hoja de una ventana deformada se rehace en cada cuadro aunque su contenido no cambie: lleva dentro lo difuminado, que depende de dónde está.
 - En la gráfica los desenfoques se guían por la misma cuenta que en el procesador, pero siempre se rehacen enteros.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.

@@ -517,13 +517,16 @@ impl Atender for Escritorio {
         // El teclado puede pedir antes (teclas lentas, repetición propia).
         let teclado = self.teclado.proximo_plazo();
         let paneles = self.plazo_de_paneles().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
-        let efectos = (!apagada).then(|| self.efectos.plazo(ahora())).flatten().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
+        // Con un cuadro en camino y una sola pantalla, los efectos esperan a que entre.
+        let dibuja = !apagada && !(self.pantalla.mostrando() && self.pantalla.extras.is_empty());
+        let efectos = dibuja.then(|| self.efectos.plazo(ahora())).flatten().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
         let mando = self.plazo_de_mando().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
         let antes = |plazo: Instante| {
             let plazo = [paneles, efectos, mando].into_iter().flatten().fold(plazo, |a, t| a.min(t));
             teclado.map_or(plazo, |t| plazo.min(t.plazo()))
         };
-        if apagada || self.pantalla.extras.is_empty() || self.pantalla.ocupado() {
+        let sin_aviso = !self.pantalla.con_aviso() || !self.pantalla.mostrando();
+        if apagada || (self.pantalla.extras.is_empty() && sin_aviso) || self.pantalla.ocupado() {
             return antes(plazo_en(CADA_VISTAZO));
         }
         // Con algo por dibujar se espera a que la pantalla quede libre: si nadie avisa que

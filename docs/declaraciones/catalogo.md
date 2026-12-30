@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/catalogo
 depende_de: [comun, biblioteca, controlador, disco, usb, fat, paquetes, empaquetar-controladores]
 decisiones: [D-017, D-021, D-029, D-031, D-035, D-061]
-errores: []
+errores: [E-479]
 zonas_protegidas: []
 ---
 
@@ -42,6 +42,9 @@ texto del fallo detrás) y un valor.
 | `CONECTAR` (4) | otra conexión |
 | `ABRIR` (5), `FIN` (6) | dónde buscar; solo por la primera conexión, la de `inicio` |
 | `ESTADO` (7) | lo que sabe, en texto, y si abrió el paquete |
+
+El cliente recuerda lo contestado por `CONSULTAR` para cada identidad ([E-479](../errores/E-479.md); 2026-12-30, compila, sin probar en la máquina real):
+vale porque el índice se pone una sola vez.
 
 Un contenido que no está da `NoEncontrado` y dice cuál: no estaba en la máquina que
 armó los paquetes, o ningún módulo lo declara.

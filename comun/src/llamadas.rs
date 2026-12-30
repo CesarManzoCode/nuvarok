@@ -524,6 +524,8 @@ pub enum Llamada {
     EspacioOperar = 115,
     /// (espacio, direccion, *InfoRegion) -> 0. Región que contiene la dirección.
     EspacioConsultar = 116,
+    /// (espacio, direccion, largo) -> bytes residentes de lo mapeado en ese rango.
+    EspacioResidentes = 117,
 
     /// (opciones) -> manija paginador.
     PaginadorCrear = 120,

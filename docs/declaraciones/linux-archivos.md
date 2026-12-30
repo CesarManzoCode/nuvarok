@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474, E-478]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -151,7 +151,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - Lo que se guarda entre llamadas ([E-474](../errores/E-474.md); 2026-12-30, compila, sin probar en la máquina real): los atributos de cada cosa abierta
   y, de las lecturas de hasta 8 KiB que van en secuencia, bloques de 32 KiB, 256 como mucho, comunes a todos los programas de la distribución. Todo lleva
   la versión con que lo dio el servicio y antes de usarse se compara con la de ahora (`archivos-cliente`, `versiones`): lo que otro cambió se ve
-  enseguida. Lo que falta: abrir, cerrar y `stat` por ruta siguen siendo un viaje cada uno.
+  enseguida. Lo que falta: abrir y `stat` por ruta siguen siendo un viaje cada uno; cerrar se manda sin esperar respuesta.
 - Los mapeos de un archivo comparten un objeto de memoria con `read` y `write`;
   se desmapea en el servicio cuando ninguna zona lo sostiene.
 - Cuánto se le pregunta al servicio (2026-12-23, escrito, sin probar en la

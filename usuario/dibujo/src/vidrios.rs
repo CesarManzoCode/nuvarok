@@ -86,6 +86,11 @@ impl Variante {
         }
     }
 
+    /// Si se mueve tan despacio que de un cuadro del monitor al siguiente no se nota.
+    pub fn lenta(&self) -> bool {
+        matches!(*self, Variante::Aurora { velocidad, .. } if velocidad <= 200)
+    }
+
     /// Cuánto dura un toque, si los atiende.
     pub fn dura(&self) -> u32 {
         match *self {

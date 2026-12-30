@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/video/amdgpu/src/gpu/, usuario/controladores/video/amdgpu/src/gfx/v9/, usuario/controladores/video/amdgpu/src/gmc/, usuario/controladores/video/amdgpu/src/sdma/, usuario/controladores/video/amdgpu/src/psp/, usuario/controladores/video/amdgpu/src/smu/, usuario/controladores/video/amdgpu/src/ih/
 depende_de: [ctl-video-amdgpu]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217, E-467, E-468]
+errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217, E-467, E-468, E-475]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/gmc/v9/concentrador.rs#programar
     huella: ""
@@ -103,6 +103,9 @@ trabajo sigue ([E-206](../errores/E-206.md)). Mientras no se le da, el motor est
 Para que el fallo salga con reintento, una entrada vacía nunca va en cero: lleva la marca de página en
 las tablas intermedias y la de ejecución en la última ([E-208](../errores/E-208.md)).
 Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
+Las páginas seguidas y alineadas dicen en su entrada de qué bloque son (hasta 2 MiB, `en_bloques`), y la TLB guarda el bloque en una sola traducción. Antes
+de cambiar o quitar solo parte de un bloque se deshace (`Arbol::partir`): si no, la traducción vieja seguiría alcanzando la página quitada. Los búferes de
+video de 64 KiB o más se piden alineados para eso ([E-475](../errores/E-475.md); 2026-12-30, compila, sin probar en la máquina real).
 
 ### Recuperación
 Un paso por llamada, para que el servicio siga contestando ([E-201](../errores/E-201.md)). Gráficos y

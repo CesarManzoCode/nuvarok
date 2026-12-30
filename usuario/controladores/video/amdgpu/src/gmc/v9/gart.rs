@@ -32,6 +32,10 @@ pub const PTE_HOJA: u64 = 1 << 54;
 /// Sin caché en la gráfica (MTYPE 3).
 const PTE_SIN_CACHE: u64 = 3 << 57;
 pub const PTE_DIRECCION: u64 = 0x0000_ffff_ffff_f000;
+/// Cuántas páginas seguidas y alineadas forman un bloque con la misma traducción, en
+/// potencias de dos: la TLB lo guarda en una sola entrada.
+pub const PTE_BLOQUE: u32 = 7;
+pub const PTE_BLOQUE_BITS: u64 = 0x1f << PTE_BLOQUE;
 
 pub const PTE_GART: u64 =
     PTE_VALIDA | PTE_SISTEMA | PTE_ESPIADA | PTE_EJECUTAR | PTE_LEER | PTE_ESCRIBIR | PTE_SIN_CACHE;

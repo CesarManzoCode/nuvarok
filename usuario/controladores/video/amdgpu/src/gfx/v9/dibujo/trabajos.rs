@@ -36,7 +36,7 @@ const LARGO_ORDENES: usize = 96 * 1024;
 const LARGO_TABLAS: usize = 128 * 1024;
 const LARGO_RANURA: usize = LARGO_ORDENES + LARGO_TABLAS;
 /// Trabajos que un cliente puede tener en curso a la vez.
-const RANURAS: usize = 4;
+const RANURAS: usize = 8;
 const RANURAS_SERVICIO: usize = 4;
 /// Palabras que caben en una orden de cliente, dejando sitio para el estado
 /// limpio que va delante y el cierre.

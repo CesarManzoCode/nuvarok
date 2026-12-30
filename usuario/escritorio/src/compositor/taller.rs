@@ -59,6 +59,7 @@ pub enum Cual {
     Pintar = 1,
     Imagen,
     Difuso,
+    Puesta,
     Aparte,
     Estela,
     Reducir,
@@ -66,11 +67,12 @@ pub enum Cual {
     Rematar,
 }
 
-const PROGRAMAS: [&Ensamblado; 9] = [
+const PROGRAMAS: [&Ensamblado; 10] = [
     &programas::VERTICES,
     &programas::PINTAR,
     &programas::IMAGEN,
     &programas::DIFUSO,
+    &programas::PUESTA,
     &programas::APARTE,
     &programas::ESTELA,
     &programas::REDUCIR,
@@ -457,7 +459,9 @@ impl Taller {
         };
         self.subidas[k].usada = self.cuadro;
         let lamina = self.subidas[k].lamina;
-        self.volcar(&lamina, &c.pixeles, c.marca.tomar());
+        for r in c.marca.tomar() {
+            self.volcar(&lamina, &c.pixeles, r);
+        }
         Ok(Some(lamina.superficie))
     }
 

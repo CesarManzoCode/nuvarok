@@ -41,6 +41,9 @@ sigue igual. La general se lee antes de pedir y la de la casilla la da la respue
 revés. Cada proceso pide la memoria una vez (`Cliente::versiones`); quien no la pide no paga nada. Qué cuenta como cambio lo dice
 [archivos](archivos.md).
 
+**`cerrar`** no espera a que esté hecho (2026-12-30, compila, sin probar en la máquina real): lo que se pida después por la misma conexión se atiende
+después. Si el canal está lleno, espera como antes. Soltar un `Archivo` sí espera siempre.
+
 ## Se toca libremente
 Métodos nuevos del cliente.
 

@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266, E-286, E-287, E-291, E-461]
+errores: [E-238, E-241, E-266, E-286, E-287, E-291, E-461, E-478]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -396,7 +396,7 @@ En el arranque en la máquina de César:
   `leer_parcial`/`escribir_parcial` (bytes hasta el primer hueco; escribir
   solo donde la manija de memoria tenía escritura), `clave_compartida(dir)`
   (objeto raíz y desplazamiento, para esperas rápidas compartidas),
-  `direccion_pagina_tiempo()`, `bytes_residentes()` (una anfitriona compartida
+  `direccion_pagina_tiempo()`, `residentes_entre(a, b)` ([E-478](../errores/E-478.md)), `bytes_residentes()` (una anfitriona compartida
   cuenta solo en el espacio que la creó), `fallos_de_pagina()`,
   `marcar_critico_memoria()`.
 - `id_de_zona(dir)` (nunca se repite; clave de las esperas rápidas privadas),

@@ -1737,7 +1737,12 @@ impl ControladorVideo for Radeon {
                 (Almacen::Sistema(Rc::new(b)), d, l, rebanada)
             }
             Donde::Video => {
-                let b = memorias.reservar_video(bytes as usize, 4096).map_err(memoria)?;
+                // Con la memoria alineada, la gráfica la traduce en bloques grandes.
+                let alineada = if bytes >= 2 << 20 { 2 << 20 } else if bytes >= 64 << 10 { 64 << 10 } else { 4096 };
+                let b = memorias
+                    .reservar_video(bytes as usize, alineada)
+                    .or_else(|_| memorias.reservar_video(bytes as usize, 4096))
+                    .map_err(memoria)?;
                 let rebanada = clonar(memorias.vram.memoria(), b.desplazamiento(), b.largo())?;
                 let (d, l) = (b.direccion(), b.largo());
                 (Almacen::Video(Rc::new(b)), d, l, rebanada)
