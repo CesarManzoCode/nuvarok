@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::configuracion::{Configuracion, color};
 use crate::llamar::R;
@@ -12,6 +13,12 @@ use crate::llamar::R;
 #[derive(Clone, Debug, Default)]
 pub struct Ajustes {
     pares: BTreeMap<String, String>,
+    sello: u64,
+}
+
+fn sello_nuevo() -> u64 {
+    static VAN: AtomicU64 = AtomicU64::new(1);
+    VAN.fetch_add(1, Ordering::Relaxed)
 }
 
 fn si(v: Option<&str>, fabrica: bool) -> bool {
@@ -51,7 +58,13 @@ impl Ajustes {
     }
 
     pub fn de(pares: Vec<(String, String)>) -> Ajustes {
-        Ajustes { pares: pares.into_iter().collect() }
+        Ajustes { pares: pares.into_iter().collect(), sello: sello_nuevo() }
+    }
+
+    /// Dos copias con el mismo sello dicen lo mismo: lo que se saque de ellas vale
+    /// mientras no cambie.
+    pub fn sello(&self) -> u64 {
+        self.sello
     }
 
     /// Por la clave completa.
@@ -78,12 +91,16 @@ impl Ajustes {
 
     /// Pone lo que no esté: para quien trae sus propios valores de fábrica.
     pub fn completar(&mut self, clave: String, valor: String) {
-        self.pares.entry(clave).or_insert(valor);
+        if let alloc::collections::btree_map::Entry::Vacant(v) = self.pares.entry(clave) {
+            v.insert(valor);
+            self.sello = sello_nuevo();
+        }
     }
 
     /// Pone ese valor, esté o no.
     pub fn sustituir(&mut self, clave: &str, valor: &str) {
         self.pares.insert(String::from(clave), String::from(valor));
+        self.sello = sello_nuevo();
     }
 
     /// Los de ese tipo, en el orden en que están escritos.

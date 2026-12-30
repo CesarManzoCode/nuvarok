@@ -3,7 +3,7 @@
 //! superelipse.
 
 use crate::degradados::Tinta;
-use crate::entero::potencia;
+use crate::entero::{Curva, potencia};
 use crate::{Lienzo, Rect};
 
 /// Exponente de la esquina circular, en centésimas.
@@ -18,22 +18,26 @@ pub enum Trazo {
     Doble,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Forma {
     pub r: Rect,
     /// `(horizontal, vertical)` de arriba izquierda, arriba derecha, abajo
     /// derecha y abajo izquierda.
     esquinas: [(i32, i32); 4],
     exponente: u32,
+    curva: Option<&'static Curva>,
 }
 
 /// Si la muestra a `(a, b)` del centro de la esquina cae dentro.
-fn dentro(a: i64, b: i64, ra: i64, rb: i64, exponente: u32) -> bool {
+fn dentro(a: i64, b: i64, ra: i64, rb: i64, exponente: u32, curva: Option<&Curva>) -> bool {
     let (a, b) = (a.max(0), b.max(0));
     if exponente == CIRCULO {
         a * a * rb * rb + b * b * ra * ra <= ra * ra * rb * rb
     } else {
-        let p = |v: i64, r: i64| u64::from(potencia(((v << 16) / r) as u32, exponente));
+        let p = |v: i64, r: i64| {
+            let v = ((v << 16) / r) as u32;
+            u64::from(curva.map_or_else(|| potencia(v, exponente), |c| c.en(v)))
+        };
         p(a, ra) + p(b, rb) <= 65536
     }
 }
@@ -55,7 +59,9 @@ impl Forma {
             let v = ((i64::from(v) * factor) >> 16) as i32;
             (v, v)
         });
-        Forma { r, esquinas, exponente: exponente.clamp(50, 1000) }
+        let exponente = exponente.clamp(50, 1000);
+        let curva = if exponente == CIRCULO || radios == [0; 4] { None } else { Curva::de(exponente) };
+        Forma { r, esquinas, exponente, curva }
     }
 
     /// Cuánto (0 a 255) del píxel `(x, y)` cubre.
@@ -73,17 +79,17 @@ impl Forma {
             }
             let (ra, rb) = (i64::from(rx) * 8, i64::from(ry) * 8);
             let (a, b) = (ra - i64::from(dx) * 8, rb - i64::from(dy) * 8);
-            let e = self.exponente;
-            if dentro(a - 1, b - 1, ra, rb, e) {
+            let (e, k) = (self.exponente, self.curva);
+            if dentro(a - 1, b - 1, ra, rb, e, k) {
                 return 255;
             }
-            if !dentro(a - 7, b - 7, ra, rb, e) {
+            if !dentro(a - 7, b - 7, ra, rb, e, k) {
                 return 0;
             }
             let mut n = 0;
             for my in [1, 3, 5, 7] {
                 for mx in [1, 3, 5, 7] {
-                    n += u32::from(dentro(a - mx, b - my, ra, rb, e));
+                    n += u32::from(dentro(a - mx, b - my, ra, rb, e, k));
                 }
             }
             return n * 255 / 16;
@@ -108,7 +114,7 @@ impl Forma {
                 *e = (0, 0);
             }
         }
-        Forma { r, esquinas, exponente: self.exponente }
+        Forma { r, esquinas, exponente: self.exponente, curva: self.curva }
     }
 
     /// Los anchos de las esquinas de la izquierda y de la derecha en el renglón `y`.

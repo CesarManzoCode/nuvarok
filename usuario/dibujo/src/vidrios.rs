@@ -2,6 +2,7 @@
 //! vidrio, agua, gotas… Todo sale de la posición, del tiempo y de los toques,
 //! sin guardar nada de un cuadro a otro.
 
+use crate::cuadrilla::por_tiras;
 use crate::efectos::{Imagen, color_entre};
 use crate::entero::seno;
 use crate::imagenes::muestra;
@@ -73,148 +74,181 @@ impl Variante {
         matches!(self, Variante::Agua { .. })
     }
 
-    /// Pinta en `salida`, que mide lo que `difusa`. `nitida` es lo mismo sin
-    /// desenfocar; `ms`, el tiempo.
-    pub fn aplicar(&self, difusa: &Imagen<'_>, nitida: &Imagen<'_>, salida: &mut [u32], ms: u64, toques: &[Toque]) {
+    /// Si se ve igual hecha sobre lo reducido: todo en ella es suave.
+    pub fn suave(&self) -> bool {
+        matches!(
+            self,
+            Variante::Ninguna
+                | Variante::Aurora { .. }
+                | Variante::Bruma { .. }
+                | Variante::Calor { .. }
+                | Variante::Onda { .. }
+                | Variante::Agua { .. }
+        )
+    }
+
+    /// Pinta en `salida`, que mide lo que `difusa`, reducida `reduccion` veces.
+    /// `nitida` es lo mismo sin desenfocar; `ms`, el tiempo; los toques, en
+    /// puntos sin reducir.
+    pub fn aplicar(
+        &self,
+        difusa: &Imagen<'_>,
+        nitida: &Imagen<'_>,
+        reduccion: usize,
+        salida: &mut [u32],
+        ms: u64,
+        toques: &[Toque],
+    ) {
         let (w, h) = (difusa.ancho, difusa.alto);
         if w <= 0 || h <= 0 || nitida.ancho < w || nitida.alto < h || salida.len() < w as usize * h as usize {
             return;
         }
+        let ancho = w as usize;
+        por_tiras(&mut salida[..ancho * h as usize], ancho * 12, |tira, filas| {
+            for (k, fila) in filas.chunks_exact_mut(ancho).enumerate() {
+                self.renglon(difusa, nitida, reduccion.max(1) as i32, (tira * 12 + k) as i32, fila, ms, toques);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn renglon(&self, difusa: &Imagen<'_>, nitida: &Imagen<'_>, f: i32, cy: i32, fila: &mut [u32], ms: u64, toques: &[Toque]) {
+        // Las medidas de la zona sin reducir.
+        let (w, h) = (difusa.ancho * f, difusa.alto * f);
         // Una vuelta cada segundo con velocidad 100.
         let fase = |velocidad: u32| (ms % 1_000_000 * u64::from(velocidad) * 65536 / 100_000) as i32;
+        // Reducida, `x` e `y` ya son el centro del punto.
+        let centro = if f == 1 { 32768 } else { 0 };
         let en = |x: i32, y: i32, dx: i32, dy: i32| {
             // Corrido en Q8.
-            muestra(
-                difusa,
-                (i64::from(x) << 16) + 32768 + (i64::from(dx) << 8),
-                (i64::from(y) << 16) + 32768 + (i64::from(dy) << 8),
-            )
+            let situar = |v: i32, d: i32| ((i64::from(v) << 16) + centro + (i64::from(d) << 8)) / i64::from(f);
+            muestra(difusa, situar(x, dx), situar(y, dy))
         };
-        for (y, fila) in salida.chunks_exact_mut(w as usize).take(h as usize).enumerate() {
-            let y = y as i32;
-            for (x, p) in fila.iter_mut().enumerate() {
-                let x = x as i32;
-                *p = match *self {
-                    Variante::Ninguna => difusa.renglon(y)[x as usize],
-                    Variante::Acrilico { refraccion, borde, claridad, aberracion, tinte } => {
-                        let lados = [x, y, w - 1 - x, h - 1 - y];
-                        let d = lados.into_iter().min().unwrap_or(0);
-                        let borde = borde.max(1);
-                        let k = if d < borde { (borde - d) * 256 / borde } else { 0 };
-                        // Cada vez más hacia la orilla, y hacia dentro.
-                        let fuerza = (k * k >> 8) * refraccion;
-                        let (nx, ny) = match lados.into_iter().position(|l| l == d) {
-                            Some(0) => (1, 0),
-                            Some(1) => (0, 1),
-                            Some(2) => (-1, 0),
-                            _ => (0, -1),
-                        };
-                        let mut c = en(x, y, nx * fuerza, ny * fuerza);
-                        if aberracion != 0 && fuerza != 0 {
-                            let a = fuerza * aberracion as i32 / 100;
-                            let rojo = en(x, y, nx * (fuerza + a), ny * (fuerza + a));
-                            let azul = en(x, y, nx * (fuerza - a), ny * (fuerza - a));
-                            c = c & 0xff00_ff00 | rojo & 0x00ff_0000 | azul & 0x0000_00ff;
-                        }
-                        if claridad != 0 {
-                            c = color_entre(c, nitida.renglon(y)[x as usize], claridad.min(100) * 256 / 100);
-                        }
-                        tenir(c, tinte, 256) | 0xff00_0000
+        let y = cy * f + f / 2;
+        let llana = difusa.renglon(cy);
+        let nitida = nitida.renglon(cy);
+        for (col, p) in fila.iter_mut().enumerate() {
+            let x = col as i32 * f + f / 2;
+            *p = match *self {
+                Variante::Ninguna => llana[col],
+                Variante::Acrilico { refraccion, borde, claridad, aberracion, tinte } => {
+                    let lados = [x, y, w - 1 - x, h - 1 - y];
+                    let d = lados.into_iter().min().unwrap_or(0);
+                    let borde = borde.max(1);
+                    let k = if d < borde { (borde - d) * 256 / borde } else { 0 };
+                    // Cada vez más hacia la orilla, y hacia dentro.
+                    let fuerza = (k * k >> 8) * refraccion;
+                    let (nx, ny) = match lados.into_iter().position(|l| l == d) {
+                        Some(0) => (1, 0),
+                        Some(1) => (0, 1),
+                        Some(2) => (-1, 0),
+                        _ => (0, -1),
+                    };
+                    let mut c = en(x, y, nx * fuerza, ny * fuerza);
+                    if aberracion != 0 && fuerza != 0 {
+                        let a = fuerza * aberracion as i32 / 100;
+                        let rojo = en(x, y, nx * (fuerza + a), ny * (fuerza + a));
+                        let azul = en(x, y, nx * (fuerza - a), ny * (fuerza - a));
+                        c = c & 0xff00_ff00 | rojo & 0x00ff_0000 | azul & 0x0000_00ff;
                     }
-                    Variante::Aurora { color_1, color_2, intensidad, velocidad } => {
-                        let c = difusa.renglon(y)[x as usize];
-                        let u = x * 65536 / w.max(1);
-                        let t = fase(velocidad) / 8;
-                        let cortina = |de: i32| {
-                            let borde = 32768 + (seno(u + t + de) >> 3) + (seno(u * 3 - t * 2 + de) >> 4);
-                            let v = y * 65536 / h.max(1);
-                            // Brilla en su borde y se apaga hacia arriba y hacia abajo.
-                            (256 - ((v - borde).abs() >> 7)).max(0) * intensidad.min(100) as i32 / 100
-                        };
-                        let rayo = 200 + (seno(u * 9 + t * 3) * 56 >> 16);
-                        let c = tenir(c, color_1, cortina(0) * rayo / 256);
-                        tenir(c, color_2, cortina(21_845) * rayo / 256)
+                    if claridad != 0 {
+                        c = color_entre(c, nitida[col], claridad.min(100) * 256 / 100);
                     }
-                    Variante::Gotas { velocidad } => {
-                        const CELDA: i32 = 56;
-                        let baja = (ms % 10_000_000 * u64::from(velocidad) / 10_000) as i32;
-                        let columna = x.div_euclid(CELDA);
-                        // Cada columna cae a su paso.
-                        let paso = 1 + (azar(columna, 7) & 3) as i32;
-                        let v = y - baja * paso / 4 + (azar(columna, 3) & 63) as i32;
-                        let renglon = v.div_euclid(CELDA);
-                        let a = azar(columna, renglon);
-                        let r = 5 + (a & 15) as i32;
-                        let cx = r + (a >> 8 & 63) as i32 % (CELDA - 2 * r).max(1);
-                        let cy = r + (a >> 16 & 63) as i32 % (CELDA - 2 * r).max(1);
-                        let (dx, dy) = (x.rem_euclid(CELDA) - cx, v.rem_euclid(CELDA) - cy);
-                        let d = dx * dx + dy * dy;
-                        if a >> 24 > 150 || d >= r * r {
-                            difusa.renglon(y)[x as usize]
-                        } else {
-                            // Una lente que da vuelta a lo de detrás, con su brillo.
-                            let c = en(x, y, -dx * 768, -dy * 768);
-                            let luz = (d * 96 / (r * r) - (dx + dy) * 48 / r).clamp(0, 96);
-                            tenir(c, 0xffff_ffff, luz)
-                        }
+                    tenir(c, tinte, 256) | 0xff00_0000
+                }
+                Variante::Aurora { color_1, color_2, intensidad, velocidad } => {
+                    let c = llana[col];
+                    let u = x * 65536 / w.max(1);
+                    let t = fase(velocidad) / 8;
+                    let cortina = |de: i32| {
+                        let borde = 32768 + (seno(u + t + de) >> 3) + (seno(u * 3 - t * 2 + de) >> 4);
+                        let v = y * 65536 / h.max(1);
+                        // Brilla en su borde y se apaga hacia arriba y hacia abajo.
+                        (256 - ((v - borde).abs() >> 7)).max(0) * intensidad.min(100) as i32 / 100
+                    };
+                    let rayo = 200 + (seno(u * 9 + t * 3) * 56 >> 16);
+                    let c = tenir(c, color_1, cortina(0) * rayo / 256);
+                    tenir(c, color_2, cortina(21_845) * rayo / 256)
+                }
+                Variante::Gotas { velocidad } => {
+                    const CELDA: i32 = 56;
+                    let baja = (ms % 10_000_000 * u64::from(velocidad) / 10_000) as i32;
+                    let columna = x.div_euclid(CELDA);
+                    // Cada columna cae a su paso.
+                    let paso = 1 + (azar(columna, 7) & 3) as i32;
+                    let v = y - baja * paso / 4 + (azar(columna, 3) & 63) as i32;
+                    let renglon = v.div_euclid(CELDA);
+                    let a = azar(columna, renglon);
+                    let r = 5 + (a & 15) as i32;
+                    let cx = r + (a >> 8 & 63) as i32 % (CELDA - 2 * r).max(1);
+                    let cy = r + (a >> 16 & 63) as i32 % (CELDA - 2 * r).max(1);
+                    let (dx, dy) = (x.rem_euclid(CELDA) - cx, v.rem_euclid(CELDA) - cy);
+                    let d = dx * dx + dy * dy;
+                    if a >> 24 > 150 || d >= r * r {
+                        llana[col]
+                    } else {
+                        // Una lente que da vuelta a lo de detrás, con su brillo.
+                        let c = en(x, y, -dx * 768, -dy * 768);
+                        let luz = (d * 96 / (r * r) - (dx + dy) * 48 / r).clamp(0, 96);
+                        tenir(c, 0xffff_ffff, luz)
                     }
-                    Variante::Frasco { color, distorsion, lleno, turbulencia, velocidad } => {
-                        let t = fase(velocidad) / 4;
-                        let u = x * 256;
-                        let onda = (seno(u + t) + seno(u * 2 - t * 3) / 2) / 4096 * turbulencia.min(500) as i32 / 100;
-                        let nivel = h - h * lleno.min(100) as i32 / 100 + onda;
-                        if y < nivel {
-                            difusa.renglon(y)[x as usize]
-                        } else {
-                            let dx = seno(y * 700 + t * 2) * distorsion / 256;
-                            let dy = seno(x * 500 - t) * distorsion / 256;
-                            let c = en(x, y, dx, dy);
-                            // La orilla del líquido se ve más clara.
-                            let c = if y - nivel < 3 { tenir(c, 0xffff_ffff, 64) } else { c };
-                            tenir(c, color, 256)
-                        }
-                    }
-                    Variante::Vidrio { refraccion, relieve, tamano } => {
-                        let k = 65536 / tamano.max(2);
-                        let fuerza = refraccion * relieve.min(1000) as i32 / 100;
-                        let dx = (seno(x * k + seno(y * k / 2) / 4) * fuerza) >> 8;
-                        let dy = (seno(y * k + seno(x * k / 2) / 4) * fuerza) >> 8;
-                        let luz = (dx + dy) >> 6;
+                }
+                Variante::Frasco { color, distorsion, lleno, turbulencia, velocidad } => {
+                    let t = fase(velocidad) / 4;
+                    let u = x * 256;
+                    let onda = (seno(u + t) + seno(u * 2 - t * 3) / 2) / 4096 * turbulencia.min(500) as i32 / 100;
+                    let nivel = h - h * lleno.min(100) as i32 / 100 + onda;
+                    if y < nivel {
+                        llana[col]
+                    } else {
+                        let dx = seno(y * 700 + t * 2) * distorsion / 256;
+                        let dy = seno(x * 500 - t) * distorsion / 256;
                         let c = en(x, y, dx, dy);
-                        if luz > 0 { tenir(c, 0xffff_ffff, luz.min(28)) } else { c }
+                        // La orilla del líquido se ve más clara.
+                        let c = if y - nivel < 3 { tenir(c, 0xffff_ffff, 64) } else { c };
+                        tenir(c, color, 256)
                     }
-                    Variante::Bruma { intensidad, irisado } => {
-                        let a = x * 40 + y * 64 + seno(x * 90 + y * 30) / 4;
-                        let canal = |de: i32| (192 + ((seno(a + de) * irisado.min(100) as i32 / 100) >> 10)).clamp(0, 255) as u32;
-                        let nacar = 0xff00_0000 | canal(0) << 16 | canal(21_845) << 8 | canal(43_690);
-                        tenir(difusa.renglon(y)[x as usize], nacar, intensidad.min(100) as i32 * 256 / 100)
-                    }
-                    Variante::Calor { velocidad } => {
-                        let t = fase(velocidad);
-                        let dx = (seno(y * 1800 + t) + seno(y * 700 - t / 2)) >> 7;
-                        let dy = seno(x * 900 + y * 400 + t) >> 8;
-                        en(x, y, dx, dy)
-                    }
-                    Variante::Onda { ms: dura, radio, fuerza, ancho } => {
-                        let (dx, dy) = aros(x, y, toques, |hace| {
-                            let van = (i64::from(hace) * 256 / i64::from(dura.max(1))) as i32;
-                            (radio * van / 256, ancho.max(1), fuerza * (256 - van).max(0) / 256)
-                        });
-                        en(x, y, dx, dy)
-                    }
-                    Variante::Agua { ms: dura, radio, fuerza, velocidad, amortiguacion } => {
-                        let (dx, dy) = aros(x, y, toques, |hace| {
-                            let van = (i64::from(hace) * 256 / i64::from(dura.max(1))) as i32;
-                            // Con más amortiguación se apaga antes.
-                            let queda = (256 - van).max(0);
-                            let queda = queda * (256 - van * amortiguacion.min(100) as i32 / 100).max(0) / 256;
-                            let lejos = (i64::from(hace) * i64::from(velocidad) / 1000) as i32;
-                            (lejos, radio.max(1), fuerza * queda / 256)
-                        });
-                        en(x, y, dx, dy)
-                    }
-                };
-            }
+                }
+                Variante::Vidrio { refraccion, relieve, tamano } => {
+                    let k = 65536 / tamano.max(2);
+                    let fuerza = refraccion * relieve.min(1000) as i32 / 100;
+                    let dx = (seno(x * k + seno(y * k / 2) / 4) * fuerza) >> 8;
+                    let dy = (seno(y * k + seno(x * k / 2) / 4) * fuerza) >> 8;
+                    let luz = (dx + dy) >> 6;
+                    let c = en(x, y, dx, dy);
+                    if luz > 0 { tenir(c, 0xffff_ffff, luz.min(28)) } else { c }
+                }
+                Variante::Bruma { intensidad, irisado } => {
+                    let a = x * 40 + y * 64 + seno(x * 90 + y * 30) / 4;
+                    let canal = |de: i32| (192 + ((seno(a + de) * irisado.min(100) as i32 / 100) >> 10)).clamp(0, 255) as u32;
+                    let nacar = 0xff00_0000 | canal(0) << 16 | canal(21_845) << 8 | canal(43_690);
+                    tenir(llana[col], nacar, intensidad.min(100) as i32 * 256 / 100)
+                }
+                Variante::Calor { velocidad } => {
+                    let t = fase(velocidad);
+                    let dx = (seno(y * 1800 + t) + seno(y * 700 - t / 2)) >> 7;
+                    let dy = seno(x * 900 + y * 400 + t) >> 8;
+                    en(x, y, dx, dy)
+                }
+                Variante::Onda { ms: dura, radio, fuerza, ancho } => {
+                    let (dx, dy) = aros(x, y, toques, |hace| {
+                        let van = (i64::from(hace) * 256 / i64::from(dura.max(1))) as i32;
+                        (radio * van / 256, ancho.max(1), fuerza * (256 - van).max(0) / 256)
+                    });
+                    en(x, y, dx, dy)
+                }
+                Variante::Agua { ms: dura, radio, fuerza, velocidad, amortiguacion } => {
+                    let (dx, dy) = aros(x, y, toques, |hace| {
+                        let van = (i64::from(hace) * 256 / i64::from(dura.max(1))) as i32;
+                        // Con más amortiguación se apaga antes.
+                        let queda = (256 - van).max(0);
+                        let queda = queda * (256 - van * amortiguacion.min(100) as i32 / 100).max(0) / 256;
+                        let lejos = (i64::from(hace) * i64::from(velocidad) / 1000) as i32;
+                        (lejos, radio.max(1), fuerza * queda / 256)
+                    });
+                    en(x, y, dx, dy)
+                }
+            };
         }
     }
 }

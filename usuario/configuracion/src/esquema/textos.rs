@@ -41,7 +41,7 @@ pub fn archivos_iniciales(cambios: &[(&str, &str)]) -> Vec<(&'static str, String
                 let completa = format!("{}.{}", sec.nombre, c.nombre);
                 let de_fabrica = if c.fabrica.is_empty() { "vacío" } else { c.fabrica };
                 let marca = if protegida(&completa) { "; protegida: cambiarla pide super sudo" } else { "" };
-                let _ = write!(s, "# {} (fábrica: {}{})\n{}\n", c.corta, de_fabrica, marca, linea(c.nombre, c.fabrica));
+                let _ = write!(s, "# {} {}{}{})\n{}\n", c.corta, DE_FABRICA, de_fabrica, marca, linea(c.nombre, c.fabrica));
             }
         }
         v.push((t.archivo, s));
@@ -107,6 +107,13 @@ pub fn archivos_personales() -> Vec<(&'static str, String)> {
     v
 }
 
+/// Con qué dice un archivo inicial el valor de fábrica de cada clave: distingue lo que
+/// escribió el servicio.
+pub const DE_FABRICA: &str = "(fábrica: ";
+
+/// Con lo que empieza el `LEEME.txt` que escribe el servicio.
+pub const LEEME_EMPIEZA: &str = "CONFIGURACIÓN DE NUVAROK";
+
 /// El `LEEME.txt` de la carpeta de la máquina o de la de una persona.
 pub fn leeme(personal: bool) -> String {
     let donde = if personal {
@@ -116,7 +123,10 @@ pub fn leeme(personal: bool) -> String {
         "Esta es la configuración de la máquina. Cada persona tiene además la suya en ~/.config/nuvarok/.\n\
          «guia/» explica cada clave."
     };
-    let mut s = format!("CONFIGURACIÓN DE NUVAROK (no es Linux)\n\n{}\n\nARCHIVOS (vale cualquier .txt; se leen todos, menos este)\n", donde);
+    let mut s = format!("{} (no es Linux)\n\n{}\n\nCÓMO SE CAMBIA\n\
+         Cada tema tiene su archivo, ya con todas sus claves: se edita ahí mismo, en su sitio, y no en un archivo aparte.\n\
+         Un .txt más también se lee, para un tema de colores que se pone y se quita; si una clave está en dos, se dice como problema.\n\
+         \nARCHIVOS\n", LEEME_EMPIEZA, donde);
     for t in temas().filter(|t| !t.vacio()) {
         if personal || !t.personal {
             let _ = writeln!(s, "  {}{}: {}", if personal && !t.personal { "sistema/" } else { "" }, t.archivo, t.para);

@@ -1,7 +1,9 @@
 //! Copiar una imagen con escala, giro libre, opacidad y recorte redondo, con
 //! filtro bilineal.
 
-use crate::efectos::Imagen;
+use alloc::vec::Vec;
+
+use crate::efectos::{Imagen, color_entre};
 use crate::entero::{coseno, seno};
 use crate::formas::Forma;
 use crate::{Lienzo, Rect, mezclar};
@@ -19,14 +21,15 @@ pub fn muestra(imagen: &Imagen<'_>, u: i64, v: i64) -> u32 {
     let fil = |y: i32| imagen.renglon(y.clamp(0, imagen.alto - 1));
     let (a, b) = (fil(y), fil(y + 1));
     let p = [a[col(x)], a[col(x + 1)], b[col(x)], b[col(x + 1)]];
+    // Con el mismo alfa los cuatro pesan lo que su sitio.
+    if (p[0] ^ p[1] | p[0] ^ p[2] | p[0] ^ p[3]) >> 24 == 0 {
+        return color_entre(color_entre(p[0], p[1], fx), color_entre(p[2], p[3], fx), fy);
+    }
     let w = [(256 - fx) * (256 - fy), fx * (256 - fy), (256 - fx) * fy, fx * fy];
     let canal = |s: u32, pesos: &[u32; 4], total: u32| {
-        let suma: u64 = (0..4).map(|k| u64::from(p[k] >> s & 0xff) * u64::from(pesos[k])).sum();
-        (suma / u64::from(total)) as u32
+        // 255 × 65536 por punto y los cuatro pesos suman 65536: cabe.
+        (0..4).map(|k| (p[k] >> s & 0xff) * pesos[k]).sum::<u32>() / total
     };
-    if p.iter().all(|p| p >> 24 == 255) {
-        return 0xff00_0000 | canal(16, &w, 65536) << 16 | canal(8, &w, 65536) << 8 | canal(0, &w, 65536);
-    }
     let mut pesos = [0; 4];
     for k in 0..4 {
         pesos[k] = w[k] * (p[k] >> 24) / 255;
@@ -64,6 +67,12 @@ pub fn copiar(
     if destino.vacio() || origen.ancho <= 0 || origen.alto <= 0 || opacidad == 0 {
         return;
     }
+    if giro & 0xffff == 0 {
+        if (destino.ancho, destino.alto) == (origen.ancho, origen.alto) && recorte.is_none() {
+            return l.imagen(destino.x, destino.y, origen, opacidad);
+        }
+        return estirar(l, destino, origen, opacidad, recorte);
+    }
     let (w, h) = (i64::from(destino.ancho), i64::from(destino.alto));
     let (ow, oh) = (i64::from(origen.ancho), i64::from(origen.alto));
     let (s, c) = (i64::from(seno(giro)), i64::from(coseno(giro)));
@@ -89,6 +98,25 @@ pub fn copiar(
             }
             let color = muestra(origen, u * ow / (2 * w), v * oh / (2 * h));
             *p = mezclar(*p, color, cobertura * opacidad.min(255) / 255);
+        }
+    }
+}
+
+/// `copiar` sin giro: lo de cada renglón se calcula una vez.
+fn estirar(l: &mut Lienzo<'_>, destino: Rect, origen: &Imagen<'_>, opacidad: u32, recorte: Option<&Forma>) {
+    let visto = destino.cruzar(&l.recorte());
+    let paso_x = (i64::from(origen.ancho) << 32) / i64::from(destino.ancho);
+    let paso_y = (i64::from(origen.alto) << 32) / i64::from(destino.alto);
+    for y in visto.y..visto.abajo() {
+        let Some((x0, p)) = l.renglon(y, visto.x, visto.ancho) else { continue };
+        let v = (i64::from(y - destino.y) * paso_y + paso_y / 2) >> 16;
+        let mut u = i64::from(x0 - destino.x) * paso_x + paso_x / 2;
+        for (i, p) in p.iter_mut().enumerate() {
+            let cobertura = recorte.map_or(255, |f| f.cobertura(x0 + i as i32, y));
+            if cobertura != 0 {
+                *p = mezclar(*p, muestra(origen, u >> 16, v), cobertura * opacidad.min(255) / 255);
+            }
+            u += paso_x;
         }
     }
 }
@@ -120,28 +148,30 @@ pub fn copiar_deformada(
         let p = (v * n * 256 / largo).clamp(0, n * 256 - 1);
         ((p >> 8) as usize, p & 0xff)
     };
+    // La celda de cada columna y su fracción, y lo corrido en los nudos del renglón.
+    let columnas: Vec<(usize, i64)> = (visto.x..visto.derecha()).map(|x| situar(i64::from(x - destino.x), w)).collect();
+    let mut nudos = alloc::vec![(0i64, 0i64); fila];
+    let igual = (w, h) == (ow, oh);
     for y in visto.y..visto.abajo() {
         let Some((x0, p)) = l.renglon(y, visto.x, visto.ancho) else { continue };
         let v = i64::from(y - destino.y);
         let (fy, ty) = situar(v, h);
-        for (i, p) in p.iter_mut().enumerate() {
-            let u = i64::from(x0 - destino.x) + i as i64;
-            let (fx, tx) = situar(u, w);
-            let k = fy * fila + fx;
-            let mezcla = |de: fn(&Corrido) -> i32| {
-                let en = |k: usize| i64::from(de(&malla[k]));
-                let arriba = en(k) * (256 - tx) + en(k + 1) * tx;
-                let abajo = en(k + fila) * (256 - tx) + en(k + fila + 1) * tx;
-                // De dieciseisavos por 2^16 a Q16.
-                (arriba * (256 - ty) + abajo * ty) >> 4
-            };
-            // De dónde vino este píxel.
-            let su = (u << 16) + 32768 - mezcla(|m| m.0);
-            let sv = (v << 16) + 32768 - mezcla(|m| m.1);
+        for (c, n) in nudos.iter_mut().enumerate() {
+            let (a, b) = (malla[fy * fila + c], malla[(fy + 1) * fila + c]);
+            let entre = |a: i32, b: i32| i64::from(a) * (256 - ty) + i64::from(b) * ty;
+            *n = (entre(a.0, b.0), entre(a.1, b.1));
+        }
+        let (de_u, de_v) = (i64::from(x0 - destino.x), (v << 16) + 32768);
+        for (i, (p, &(fx, tx))) in p.iter_mut().zip(&columnas).enumerate() {
+            let (a, b) = (nudos[fx], nudos[fx + 1]);
+            // De dónde vino este píxel: de dieciseisavos por 2^16 a Q16.
+            let su = ((de_u + i as i64) << 16) + 32768 - ((a.0 * (256 - tx) + b.0 * tx) >> 4);
+            let sv = de_v - ((a.1 * (256 - tx) + b.1 * tx) >> 4);
             let dentro = |t: i64, largo: i64| (t + 32768).min((largo << 16) - t + 32768).clamp(0, 65536);
             let cubre = ((dentro(su, w) * dentro(sv, h)) >> 24).min(255) as u32;
             if cubre != 0 {
-                *p = mezclar(*p, muestra(origen, su * ow / w, sv * oh / h), cubre * opacidad.min(255) / 255);
+                let color = if igual { muestra(origen, su, sv) } else { muestra(origen, su * ow / w, sv * oh / h) };
+                *p = mezclar(*p, color, cubre * opacidad.min(255) / 255);
             }
         }
     }

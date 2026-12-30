@@ -157,12 +157,12 @@ pub fn vestir(a: &mut Ajustes, tipo: &str, estilo: &Estilo, escala_c: i32) {
     }
     pon("titulo", "", "color", &lamina::color(estilo.acento()));
     pon("titulo", "", "relleno", &format!("0 {}", pt(8)));
-    pon("titulo", "", "alto", &fila);
+    pon("titulo", "", "alto_minimo", &fila);
     if tipo == "salida" {
         pon("titulo", "", "margen", &format!("0 0 {} 0", pt(4)));
     }
     pon("pestana", "", "color", &lamina::color(estilo.tenue()));
-    pon("pestana", "", "alto", &fila);
+    pon("pestana", "", "alto_minimo", &fila);
     pon("pestana", "", "margen", &format!("0 {}", pt(6)));
     pon("pestana", "", "relleno", &format!("0 {}", pt(6)));
     pon("pestana", "", "borde", &format!("0 {} {} {}", cero, pt(2), cero));
@@ -171,7 +171,7 @@ pub fn vestir(a: &mut Ajustes, tipo: &str, estilo: &Estilo, escala_c: i32) {
     pon("pestana", "elegida", "borde_color", &lamina::color(estilo.acento()));
     pon("campo", "", "fondo", &lamina::color(estilo.realce()));
     pon("campo", "", "radio", &medio);
-    pon("campo", "", "alto", &fila);
+    pon("campo", "", "alto_minimo", &fila);
     pon("campo", "", "margen", &format!("{} 0", pt(4)));
     pon("campo", "", "relleno", &format!("0 {}", pt(8)));
     pon("campo", "vacio", "color", &lamina::color(estilo.tenue()));
@@ -480,6 +480,24 @@ impl Menu {
         let detalle = self.si("detalle", false);
         let extra_detalle = if detalle { 16 * escala } else { 0 };
         let fila = if arriba { icono + fila_base + extra_detalle } else { (fila_base + extra_detalle).max(icono + 8) };
+        // Lo que de verdad ocupan una fila, sus letras y la ventana con lo que se haya
+        // escrito: de fábrica sale lo de siempre.
+        let caja_de = |objeto: &str, r: &mut Recursos| Caja::de(&self.a.objeto(tipo, objeto, ""), escala_c, r);
+        let (caja_fila, caja_texto, ventana) = (caja_de("fila", r), caja_de("texto", r), caja_de("ventana", r));
+        let lados = |c: &Caja| {
+            let l = |i: usize| c.borde[i] + c.relleno[i] + c.margen[i];
+            (l(1) + l(3), l(0) + l(2))
+        };
+        let (fila_x, fila_y) = lados(&caja_fila);
+        let (texto_x, texto_y) = lados(&caja_texto);
+        let ventana_x = ventana.borde[1] + ventana.borde[3] + ventana.relleno[1] + ventana.relleno[3];
+        let mut letras_y = medir_texto("Ág", &caja_texto, r).1 + texto_y;
+        if detalle {
+            let c = caja_de("detalle", r);
+            letras_y += medir_texto("Ág", &c, r).1 + lados(&c).1;
+        }
+        let contenido = if arriba { icono + letras_y } else { letras_y.max(icono) };
+        let fila = fila.max(contenido + fila_y);
 
         let disposicion = String::from(self.texto("disposicion"));
         self.columnas = match disposicion.as_str() {
@@ -494,23 +512,23 @@ impl Menu {
         let letra_pestana = Caja::de(&self.a.objeto(tipo, "pestana", ""), escala_c, r);
         let anchos: Vec<i32> = nombres.iter().map(|n| medir_texto(n, &letra_pestana, r).0 + 24).collect();
         if self.ancho == 0 {
-            let letra = Caja::de(&self.a.objeto(tipo, "texto", ""), escala_c, r);
             let mut largo = 0;
             for e in self.entradas.iter().take(MEDIDAS) {
-                largo = largo.max(medir_texto(&e.texto, &letra, r).0);
+                largo = largo.max(medir_texto(&e.texto, &caja_texto, r).0);
             }
+            largo += texto_x;
+            let junto = if arriba { largo.max(icono) } else { largo + if icono > 0 { icono + px(8) } else { 0 } } + fila_x;
             let base = px(self.entero("ancho_base", 360));
             self.ancho = if en_celdas {
-                let celda = if arriba { largo.max(icono) + 24 } else { largo + icono + 32 };
+                let celda = if arriba { largo.max(icono) + 24 } else { largo + icono + 32 }.max(junto);
                 let minimo = if disposicion == "rejilla" { base } else { 0 };
-                (celda.saturating_mul(self.columnas as i32) + 16).max(minimo)
+                (celda.saturating_mul(self.columnas as i32) + ventana_x).max(minimo)
             } else {
-                (largo + icono + 80).max(base)
+                (largo + icono + 80).max(junto + ventana_x).max(base)
             };
             if pestanas {
-                self.ancho = self.ancho.max(anchos.iter().sum::<i32>() + 16);
+                self.ancho = self.ancho.max(anchos.iter().sum::<i32>() + ventana_x);
             }
-            let ventana = Caja::de(&self.a.objeto(tipo, "ventana", ""), escala_c, r);
             // Lo puesto aquí la vez anterior no es lo escrito: se vuelve a calcular.
             self.ancho_propio |= ventana.ancho.is_none();
             let escrito = ventana.ancho.filter(|_| !self.ancho_propio);
@@ -519,10 +537,10 @@ impl Menu {
                 self.a.sustituir(&format!("{tipo}.ventana.ancho"), &pt(self.ancho).to_string());
             }
             if en_celdas {
-                let celda = (self.ancho - 16) / self.columnas as i32;
-                lamina::defecto(&mut self.a, tipo, "fila", "", "ancho", &pt(celda).to_string());
+                let celda = (self.ancho - ventana_x) / self.columnas as i32 - caja_fila.margen[1] - caja_fila.margen[3];
+                lamina::defecto(&mut self.a, tipo, "fila", "", "ancho", &pt(celda.max(1)).to_string());
             }
-            lamina::defecto(&mut self.a, tipo, "renglon", "", "alto", &pt(fila).to_string());
+            lamina::defecto(&mut self.a, tipo, "renglon", "", "alto_minimo", &pt(fila).to_string());
             if icono > 0 {
                 for clave in ["ancho", "alto"] {
                     lamina::defecto(&mut self.a, tipo, "icono", "", clave, &pt(icono).to_string());
@@ -549,7 +567,7 @@ impl Menu {
             // Si no caben todas, se corren para que se vea la elegida.
             let secciones = self.secciones();
             let actual = secciones.iter().position(|s| *s == self.seccion.as_deref()).unwrap_or(0);
-            let hueco = self.ancho - 16;
+            let hueco = self.ancho - ventana_x;
             let mut desde = 0;
             while desde < actual && anchos[desde..=actual].iter().sum::<i32>() > hueco {
                 desde += 1;

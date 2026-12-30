@@ -2,7 +2,9 @@
 //! (simples, múltiples, alternas, de ligadura y de contexto) y el interletraje de
 //! `GPOS` o `kern`.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use crate::sfnt::{i16_en, u16_en, u32_en};
 
@@ -166,8 +168,92 @@ pub(crate) fn busquedas(d: &[u8], rasgos: &[([u8; 4], u32)]) -> Vec<(u16, u32)> 
     salida
 }
 
-/// Una búsqueda: su tipo, sus banderas y sus subtablas (ya sin la extensión).
-fn busqueda(d: &[u8], indice: u16, extension: u16) -> Option<(u16, u16, Vec<usize>)> {
+/// Una búsqueda ya leída.
+struct Busqueda {
+    tipo: u16,
+    banderas: u16,
+    /// Ya sin la extensión.
+    subtablas: Vec<usize>,
+    /// Los glifos con los que puede empezar, un bit cada uno; `None`: cualquiera.
+    primeros: Option<Box<[u64]>>,
+}
+
+impl Busqueda {
+    fn empieza(&self, g: u16) -> bool {
+        self.primeros.as_ref().is_none_or(|p| p.get(usize::from(g / 64)).is_some_and(|v| v >> (g % 64) & 1 != 0))
+    }
+}
+
+/// Las búsquedas de una tabla `GSUB` o `GPOS`, leídas cada una la primera vez que se usa.
+struct Busquedas {
+    extension: u16,
+    hechas: Vec<OnceCell<Option<Busqueda>>>,
+}
+
+impl Busquedas {
+    fn nuevas(d: &[u8], extension: u16) -> Busquedas {
+        let n = if d.len() < 10 { 0 } else { desvio(d, 0, 8).and_then(|l| u16_en(d, l)).unwrap_or(0) };
+        Busquedas { extension, hechas: (0..n).map(|_| OnceCell::new()).collect() }
+    }
+
+    fn dar(&self, d: &[u8], indice: u16) -> Option<&Busqueda> {
+        self.hechas.get(usize::from(indice))?.get_or_init(|| busqueda(d, indice, self.extension)).as_ref()
+    }
+}
+
+/// Lo que se saca una sola vez de las tablas de una letra.
+pub(crate) struct Preparadas {
+    gsub: Busquedas,
+    gpos: Busquedas,
+    /// Las de `kern` en `GPOS`.
+    kern: Vec<(u16, u32)>,
+}
+
+impl Preparadas {
+    pub fn nuevas(gsub: &[u8], gpos: &[u8]) -> Preparadas {
+        Preparadas {
+            gsub: Busquedas::nuevas(gsub, 7),
+            gpos: Busquedas::nuevas(gpos, 9),
+            kern: if gpos.len() >= 10 { busquedas(gpos, &[(*b"kern", 1)]) } else { Vec::new() },
+        }
+    }
+}
+
+/// Los glifos que tienen las coberturas con que empiezan las subtablas. Pueden
+/// sobrar, nunca faltar; `None` si son demasiados para apuntarlos.
+fn primeros(d: &[u8], tipo: u16, subtablas: &[usize]) -> Option<Box<[u64]>> {
+    let mut bits: Vec<u64> = Vec::new();
+    let mut poner = |g: u16| {
+        let k = usize::from(g / 64);
+        if k >= bits.len() {
+            bits.resize(k + 1, 0);
+        }
+        bits[k] |= 1u64 << (g % 64);
+    };
+    let mut queda = 200_000usize;
+    for &s in subtablas {
+        let lugar = match (tipo, u16_en(d, s)) {
+            (5, Some(3)) => s + 6,
+            (6, Some(3)) => s + 6 + 2 * usize::from(u16_en(d, s + 2).unwrap_or(0)),
+            _ => s + 2,
+        };
+        let Some(en) = desvio(d, s, lugar) else { continue };
+        let (Some(formato), Some(n)) = (u16_en(d, en), u16_en(d, en + 2)) else { continue };
+        for k in 0..usize::from(n) {
+            let (desde, hasta) = match formato {
+                1 => (u16_en(d, en + 4 + 2 * k), u16_en(d, en + 4 + 2 * k)),
+                2 => (u16_en(d, en + 4 + 6 * k), u16_en(d, en + 6 + 6 * k)),
+                _ => break,
+            };
+            let (Some(desde), Some(hasta)) = (desde, hasta) else { break };
+            queda = queda.checked_sub(1 + usize::from(hasta.saturating_sub(desde)))?;
+            (desde..=hasta).for_each(&mut poner);
+        }
+    }
+    Some(bits.into_boxed_slice())
+}
+
+fn busqueda(d: &[u8], indice: u16, extension: u16) -> Option<Busqueda> {
     let lista = desvio(d, 0, 8)?;
     if indice >= u16_en(d, lista)? {
         return None;
@@ -180,7 +266,8 @@ fn busqueda(d: &[u8], indice: u16, extension: u16) -> Option<(u16, u16, Vec<usiz
         tipo = u16_en(d, *subtablas.first()? + 2)?;
         subtablas = subtablas.iter().filter_map(|&s| Some(s + u32_en(d, s + 4)? as usize)).collect();
     }
-    Some((tipo, banderas, subtablas))
+    let primeros = primeros(d, tipo, &subtablas);
+    Some(Busqueda { tipo, banderas, subtablas, primeros })
 }
 
 /// Cómo se compara cada paso de una secuencia de contexto.
@@ -213,18 +300,20 @@ struct Regla {
 struct Gsub<'a> {
     d: &'a [u8],
     gdef: &'a [u8],
+    busquedas: &'a Busquedas,
     valor: u32,
 }
 
 impl Gsub<'_> {
     /// Aplica la búsqueda en `i`; devuelve dónde seguir.
     fn en(&self, b: &mut Vec<G>, i: usize, indice: u16, hondura: u32) -> Option<usize> {
-        let (tipo, banderas, subtablas) = busqueda(self.d, indice, 7)?;
-        let salto = Salto { gdef: self.gdef, banderas };
-        if salto.salta(b.get(i)?.gid) {
+        let q = self.busquedas.dar(self.d, indice)?;
+        let salto = Salto { gdef: self.gdef, banderas: q.banderas };
+        let g = b.get(i)?.gid;
+        if !q.empieza(g) || salto.salta(g) {
             return None;
         }
-        subtablas.into_iter().find_map(|s| self.subtabla(b, i, tipo, s, salto, hondura))
+        q.subtablas.iter().find_map(|&s| self.subtabla(b, i, q.tipo, s, salto, hondura))
     }
 
     fn subtabla(&self, b: &mut Vec<G>, i: usize, tipo: u16, s: usize, salto: Salto<'_>, hondura: u32) -> Option<usize> {
@@ -278,21 +367,23 @@ impl Gsub<'_> {
                     if !(1..=32).contains(&n) {
                         continue;
                     }
-                    let mut usados = Vec::with_capacity(n);
+                    let mut usados = [0usize; 32];
+                    let mut hallados = 0;
                     let mut p = i;
                     for c in 0..n - 1 {
                         let Some(q) = salto.siguiente(b, p) else { break };
                         if u16_en(d, liga + 4 + 2 * c) != Some(b[q].gid) {
                             break;
                         }
-                        usados.push(q);
+                        usados[c] = q;
+                        hallados += 1;
                         p = q;
                     }
-                    if usados.len() != n - 1 {
+                    if hallados != n - 1 {
                         continue;
                     }
                     b[i].gid = u16_en(d, liga)?;
-                    for &q in usados.iter().rev() {
+                    for &q in usados[..hallados].iter().rev() {
                         b.remove(q);
                     }
                     return Some(i + 1);
@@ -443,15 +534,19 @@ impl Gsub<'_> {
     }
 }
 
-pub(crate) fn sustituir(gsub: &[u8], gdef: &[u8], b: &mut Vec<G>, rasgos: &[([u8; 4], u32)]) {
-    if gsub.len() < 10 {
-        return;
-    }
+/// Aplica las búsquedas de `plan` (lo que dio `busquedas` para `gsub`).
+pub(crate) fn sustituir(gsub: &[u8], gdef: &[u8], p: &Preparadas, plan: &[(u16, u32)], b: &mut Vec<G>) {
     let mut pasos = 0usize;
-    for (indice, valor) in busquedas(gsub, rasgos) {
-        let s = Gsub { d: gsub, gdef, valor };
+    for &(indice, valor) in plan {
+        let Some(q) = p.gsub.dar(gsub, indice) else { continue };
+        let s = Gsub { d: gsub, gdef, busquedas: &p.gsub, valor };
         let mut i = 0;
         while i < b.len() && pasos < 200_000 {
+            // Casi ninguna búsqueda empieza con los glifos del texto.
+            if !q.empieza(b[i].gid) {
+                i += 1;
+                continue;
+            }
             pasos += 1;
             i = s.en(b, i, indice, 0).unwrap_or(i + 1);
         }
@@ -524,24 +619,20 @@ fn par(d: &[u8], s: usize, a: u16, b: u16) -> Option<(i32, i32)> {
 
 /// El interletraje entre cada glifo y el siguiente: (desplazamiento, avance) en
 /// unidades de la fuente, que se suman en `salida`.
-pub(crate) fn interletrar(gpos: &[u8], kern: &[u8], gdef: &[u8], b: &[G], rasgos: &[([u8; 4], u32)], salida: &mut [(i32, i32)]) {
+pub(crate) fn interletrar(gpos: &[u8], kern: &[u8], gdef: &[u8], p: &Preparadas, b: &[G], rasgos: &[([u8; 4], u32)], salida: &mut [(i32, i32)]) {
     if b.len() < 2 || rasgos.iter().any(|r| &r.0 == b"kern" && r.1 == 0) {
         return;
     }
-    let lista = if gpos.len() >= 10 { busquedas(gpos, &[(*b"kern", 1)]) } else { Vec::new() };
-    if !lista.is_empty() {
-        for (indice, _) in lista {
-            let Some((tipo, banderas, subtablas)) = busqueda(gpos, indice, 9) else { continue };
-            if tipo != 2 {
-                continue;
-            }
-            let salto = Salto { gdef, banderas };
+    if !p.kern.is_empty() {
+        for &(indice, _) in &p.kern {
+            let Some(q) = p.gpos.dar(gpos, indice).filter(|q| q.tipo == 2) else { continue };
+            let salto = Salto { gdef, banderas: q.banderas };
             for i in 0..b.len() {
-                if salto.salta(b[i].gid) {
+                if !q.empieza(b[i].gid) || salto.salta(b[i].gid) {
                     continue;
                 }
                 let Some(j) = salto.siguiente(b, i) else { continue };
-                if let Some((x, avance)) = subtablas.iter().find_map(|&s| par(gpos, s, b[i].gid, b[j].gid)) {
+                if let Some((x, avance)) = q.subtablas.iter().find_map(|&s| par(gpos, s, b[i].gid, b[j].gid)) {
                     salida[i].0 += x;
                     salida[i].1 += avance;
                 }

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
 decisiones: [D-009, D-029, D-033, D-035, D-063]
-errores: [E-236, E-261, E-288]
+errores: [E-236, E-261, E-288, E-452]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
     huella: ""
@@ -32,7 +32,9 @@ Todo lo que el usuario decide está en archivos de texto, uno por cosa, y cada c
   heredar de otra (`terminal.fondo` de `programa.fondo`, y esa de `colores.fondo`).
 - `[variables]` con `$nombre`, e `[incluir]` para traer otros archivos.
 - Los nombres de antes siguen valiendo como alias. El `/sistema/configuracion.txt` de antes se reparte solo la primera vez y
-  queda guardado como `/sistema/configuracion-anterior.txt`.
+  queda guardado como `/sistema/configuracion-anterior.txt`. Las claves que escribió el servicio y ya no existen las quita él
+  al arrancar ([E-452](../errores/E-452.md)).
+- El LEEME dice que cada cosa se cambia en el archivo de su tema y no en uno aparte; el servicio lo pone al día si es suyo.
 
 - `formato`: `[seccion]`, `nombre = valor`, comentarios con `#`. `#` abre un
   comentario al principio de la línea o tras un espacio, salvo que empiece un

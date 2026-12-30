@@ -905,14 +905,22 @@ fn pintar_imagen(l: &mut Lienzo<'_>, r: Rect, imagen: &Imagen, sucio: Rect) {
     if r.ancho <= 0 || r.alto <= 0 || w == 0 {
         return;
     }
+    // La columna de cada píxel avanza sumando, sin dividir.
+    let ancho = i64::from(r.ancho);
+    let (paso, resto) = (w / ancho, w % ancho);
     for y in zona.y..zona.abajo() {
         let fila = i64::from(y - r.y) * h / i64::from(r.alto);
         let desde = (fila * w) as usize;
         let Some(origen) = imagen.pixeles.get(desde..desde + w as usize) else { continue };
         let Some((x0, destino)) = l.renglon(y, zona.x, zona.ancho) else { continue };
-        for (i, p) in destino.iter_mut().enumerate() {
-            let columna = i64::from(x0 - r.x + i as i32) * w / i64::from(r.ancho);
+        let primera = i64::from(x0 - r.x) * w;
+        let (mut columna, mut sobra) = (primera / ancho, primera % ancho);
+        for p in destino {
             *p = origen.get(columna as usize).map_or(0, |c| c | 0xff00_0000);
+            (columna, sobra) = (columna + paso, sobra + resto);
+            if sobra >= ancho {
+                (columna, sobra) = (columna + 1, sobra - ancho);
+            }
         }
     }
 }

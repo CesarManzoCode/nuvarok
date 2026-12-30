@@ -110,9 +110,9 @@ pub fn vestir_candidatas(a: &mut Ajustes, estilo: &Estilo, escala_c: i32) {
     pon("ventana", "", "relleno", &format!("{} {}", pt(8), pt(10)));
     pon("ventana", "", "ancho_minimo", &pt(160 * e));
     pon("titulo", "", "color", &acento);
-    pon("titulo", "", "alto", &pt(16 * e + 4));
+    pon("titulo", "", "alto_minimo", &pt(16 * e + 4));
     pon("titulo", "", "relleno", &format!("0 {}", pt(4)));
-    pon("opcion", "", "alto", &pt(16 * e + 4));
+    pon("opcion", "", "alto_minimo", &pt(16 * e + 4));
     pon("opcion", "", "relleno", &format!("0 {}", pt(3)));
     pon("opcion", "", "borde", &pt(1));
     pon("opcion", "elegida", "borde_color", &acento);

@@ -15,7 +15,8 @@ use crate::atajos::{Accion, accion};
 use crate::barras::datos::{Obrero, fuente};
 use crate::barras::modulos::{Contexto, Datos, Estado, Mundo, Tipo, Ventanita, Wifi};
 use crate::barras::{self, Cambio, Efecto, Lienzos, Raton};
-use crate::capas::{Capa, Nivel};
+use crate::capas::{Capa, Capas, Nivel};
+use crate::dano::DanosDelPlano;
 use crate::gestor::Contenido;
 use crate::indicador_bluetooth::Indicador as IndicadorBluetooth;
 use crate::indicador_wifi::Novedad;
@@ -26,6 +27,7 @@ use super::{CLAVE_ANCLA, CLAVE_BLUETOOTH, CLAVE_DATOS, CLAVE_ESTADO, CLAVE_MODEM
 /// Alto de los iconos dibujados, en puntos.
 const LADO_ICONO: u32 = 26;
 const CADA_DISCO_NS: u64 = 30_000_000_000;
+const CUADRO_NS: u64 = 16_000_000;
 
 #[derive(Default)]
 pub(super) struct Barras {
@@ -35,6 +37,10 @@ pub(super) struct Barras {
     obrero: Option<Obrero>,
     /// Lo del gestor y la hora con que están puestas.
     huella: u64,
+    /// Algún reloj muestra los segundos.
+    con_segundos: bool,
+    /// La última pasada movió algo.
+    movio: bool,
     reservas: Vec<[i32; 4]>,
     proximo_disco: u64,
     probado_bluetooth: bool,
@@ -45,6 +51,19 @@ pub(super) struct Barras {
 
 fn mezclar(h: u64, b: &[u8]) -> u64 {
     b.iter().fold(h ^ 0xff, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Cambia la imagen de una capa y ensucia solo donde difiere de la que tenía.
+pub(super) fn cambiar_imagen(capas: &mut Capas, danos: &mut DanosDelPlano, id: u64, nueva: Contenido) {
+    let mut zonas = Vec::new();
+    capas.repintar(id, danos, |en: &mut Contenido| {
+        zonas = barras::diferencias(en, &nueva);
+        *en = nueva;
+        zonas.pop().unwrap_or_default()
+    });
+    for z in zonas {
+        capas.repintar(id, danos, |_: &mut Contenido| z);
+    }
 }
 
 impl Escritorio {
@@ -72,6 +91,9 @@ impl Escritorio {
         }
         (self.proximo_estado, self.proximo_ancla, self.barras.proximo_disco) = (0, 0, 0);
         self.barras.fuentes = fuentes;
+        self.barras.con_segundos = self.barras.b.modulos.iter().any(|m| {
+            m.tipo == Tipo::Reloj && self.ajustes.objeto("modulo", &m.nombre, "").texto("formato").is_some_and(|f| f.contains("{segundo"))
+        });
         let nombres: Vec<String> = self.barras.b.modulos.iter().map(|m| m.nombre.clone()).collect();
         self.cancelar_ordenes_de_modulos(&nombres);
     }
@@ -92,14 +114,25 @@ impl Escritorio {
             self.barras.huella = huella;
             self.componer_barras(momento);
         }
+        // Con un cuadro en camino, lo que se pintara no se vería.
+        if self.pantalla.mostrando() || self.pantalla.apagada() {
+            return;
+        }
         let cambios = self.barras.b.animar(momento / 1_000_000);
+        self.barras.movio = !cambios.is_empty();
         for (id, zona) in cambios {
-            self.repintar_barra(id, alloc::vec![zona]);
+            self.repintar_barra(id, zona);
         }
     }
 
     pub(super) fn barras_en_marcha(&self) -> bool {
-        self.barras.b.en_marcha()
+        self.barras.movio && self.barras.b.en_marcha()
+    }
+
+    /// Lo que sigue en marcha sin que el último cuadro cambiara vuelve al siguiente.
+    pub(super) fn plazo_de_barras(&self) -> Option<u64> {
+        let espera = !self.pantalla.mostrando() && !self.pantalla.apagada() && self.barras.b.en_marcha();
+        espera.then(|| ahora() + CUADRO_NS)
     }
 
     fn leer_de_servicios(&mut self, s: &mut Servidor, momento: u64) {
@@ -425,11 +458,8 @@ impl Escritorio {
         h = mezclar(h, &[u8::from(self.teclado.bloqueo_mayusculas()), u8::from(self.teclado.bloqueo_numerico())]);
         h = mezclar(h, &self.avisos.lista.len().to_le_bytes());
         // El reloj cambia al minuto, salvo que alguno muestre los segundos.
-        let segundos = self.barras.b.modulos.iter().any(|m| {
-            m.tipo == Tipo::Reloj && self.ajustes.objeto("modulo", &m.nombre, "").texto("formato").is_some_and(|f| f.contains("{segundo"))
-        });
         let s = nv::tiempo::pared() / 1_000_000_000;
-        mezclar(h, &(if segundos { s } else { s / 60 }).to_le_bytes())
+        mezclar(h, &(if self.barras.con_segundos { s } else { s / 60 }).to_le_bytes())
     }
 
     fn mundo(&self) -> Mundo {
@@ -487,32 +517,33 @@ impl Escritorio {
                     };
                     self.capas.poner(capa, &mut self.danos, momento);
                 }
-                Cambio::Repintar(zonas) => {
-                    let id = b.id;
-                    let (barras_, recursos) = (&mut self.barras.b, &mut *l.recursos);
-                    self.capas.repintar(id, &mut self.danos, |en: &mut Contenido| barras_.pintar(id, en, recursos, &zonas));
-                }
+                Cambio::Repintar(contenido) => cambiar_imagen(&mut self.capas, &mut self.danos, b.id, contenido),
                 Cambio::Quitar => self.capas.quitar(b.id, &mut self.danos, momento),
             }
         }
         let vistas = &self.gestor;
-        if let Some((Cambio::Poner(contenido), pantalla)) = self.barras.b.componer_tarjeta(&c, |v| vistas.pantalla_de(v), &mut l)
+        if let Some((cambio, pantalla)) = self.barras.b.componer_tarjeta(&c, |v| vistas.pantalla_de(v), &mut l)
             && let Some(t) = &self.barras.b.tarjeta
         {
-            let capa = Capa {
-                id: t.id,
-                nombre: String::from("barra.emergente"),
-                vista: pantalla,
-                nivel: Nivel::Encima,
-                rect: t.rect,
-                contenido,
-                opacidad: 255,
-                desenfoque: false,
-                entrada: true,
-            };
-            self.capas.poner(capa, &mut self.danos, momento);
+            match cambio {
+                Cambio::Poner(contenido) => {
+                    let capa = Capa {
+                        id: t.id,
+                        nombre: String::from("barra.emergente"),
+                        vista: pantalla,
+                        nivel: Nivel::Encima,
+                        rect: t.rect,
+                        contenido,
+                        opacidad: 255,
+                        desenfoque: false,
+                        entrada: true,
+                    };
+                    self.capas.poner(capa, &mut self.danos, momento);
+                }
+                Cambio::Repintar(contenido) => cambiar_imagen(&mut self.capas, &mut self.danos, t.id, contenido),
+                Cambio::Nada | Cambio::Quitar => {}
+            }
         }
-        self.barras.b.anotar(&c);
         // La tarjeta pudo no tener nada que mostrar.
         for id in core::mem::take(&mut self.barras.b.sobran) {
             self.capas.quitar(id, &mut self.danos, momento);
@@ -527,9 +558,9 @@ impl Escritorio {
         }
     }
 
-    fn repintar_barra(&mut self, id: u64, zonas: Vec<dibujo::Rect>) {
+    fn repintar_barra(&mut self, id: u64, zona: dibujo::Rect) {
         let (barras_, recursos) = (&mut self.barras.b, &mut self.recursos);
-        self.capas.repintar(id, &mut self.danos, |en: &mut Contenido| barras_.pintar(id, en, recursos, &zonas));
+        self.capas.repintar(id, &mut self.danos, |en: &mut Contenido| barras_.pintar(id, en, recursos, &[zona]));
     }
 
     pub(super) fn raton_en_barra(&mut self, s: &mut Servidor, id: u64, x: i32, y: i32, suceso: SucesoDeCapa) {
@@ -543,10 +574,7 @@ impl Escritorio {
         let momento = ahora();
         let mundo = self.mundo();
         let c = Contexto { ajustes: &self.ajustes, datos: &self.barras.datos, mundo: &mundo, lado: LADO_ICONO };
-        let (efectos, repintar) = self.barras.b.raton(id, x, y, suceso, &c, momento);
-        if repintar {
-            self.repintar_barra(id, Vec::new());
-        }
+        let efectos = self.barras.b.raton(id, x, y, suceso, &c, momento);
         self.hacer_de_barra(s, efectos);
     }
 

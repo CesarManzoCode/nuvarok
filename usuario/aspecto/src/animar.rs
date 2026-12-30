@@ -307,6 +307,7 @@ impl Animador {
             {
                 m.inicio = ahora;
             }
+            let antes = (v.transicion.is_some() || v.marcha.is_some()).then(|| (v.rect, v.actual.clone()));
             if let Some(inicio) = v.transicion {
                 let dura = u64::from(v.hacia.transicion.max(1));
                 let van = ahora.saturating_sub(inicio);
@@ -320,7 +321,6 @@ impl Animador {
                     v.rect = rect_entre(v.rect_desde, v.rect_hacia, t);
                     self.en_marcha = true;
                 }
-                cambia = true;
             }
             if let (Some(m), Some(a)) = (&v.marcha, &v.hacia.animacion) {
                 let dura = u64::from(a.ms.max(1));
@@ -341,8 +341,9 @@ impl Animador {
                     v.actual = entre(c0, c1, t);
                     self.en_marcha = true;
                 }
-                cambia = true;
             }
+            // La cola de una curva o un tramo quieto dan cuadros iguales: no se repintan.
+            cambia |= antes.is_some_and(|(rect, caja)| rect != v.rect || !caja.se_ve_como(&v.actual));
             if let Some(fines) = &v.hacia.pelicula {
                 let entera = u64::from(fines.last().copied().unwrap_or(1).max(1));
                 let van = (ahora.saturating_sub(v.pelicula) % entera) as u32;
@@ -353,7 +354,7 @@ impl Animador {
                 self.en_marcha = true;
             }
             if cambia {
-                let nuevo = v.actual.alcance(v.rect);
+                let nuevo = v.actual.alcance_con_texto(v.rect);
                 if !v.dibujado.vacio() && !v.dibujado.cruzar(&nuevo).vacio() {
                     self.sucios.push(v.dibujado.unir(&nuevo));
                 } else {

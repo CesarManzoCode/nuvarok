@@ -5,10 +5,12 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use aspecto::arbol::{ClaseGrafica, Nodo, Que};
 use biblioteca::tiempo::FechaHora;
 use entorno::ajustes::Ajustes;
+use letras::imagen::Cuadro;
 
 use super::datos::{Interfaz, Leido, fuente};
 use super::formato::{Marcas, acotar, duracion, llenar, sin_marcas, tamano};
@@ -55,6 +57,9 @@ pub struct Propio {
     pub corriendo: bool,
 }
 
+/// Con qué se dibujó un icono: su lado, la señal y sus colores.
+type Receta = (u32, Option<iconos::Senal>, [u32; 3]);
+
 pub struct Modulo {
     pub nombre: String,
     pub tipo: Tipo,
@@ -66,8 +71,8 @@ pub struct Modulo {
     pub propio: Propio,
     /// Milésimas, la más nueva al final.
     pub historia: Vec<i32>,
-    /// Lo puesto la última vez, para repintar solo si cambia.
-    pub puesto: Option<Nodo>,
+    /// Su último icono dibujado: mientras no cambie es el mismo, y el nodo sale igual.
+    icono: RefCell<Option<(Receta, Rc<Cuadro>, u32, u32)>>,
 }
 
 impl Modulo {
@@ -85,7 +90,7 @@ impl Modulo {
             abierto: false,
             propio: Propio::default(),
             historia: Vec::new(),
-            puesto: None,
+            icono: RefCell::new(None),
         })
     }
 
@@ -644,8 +649,14 @@ fn color(c: &Contexto<'_>, nombre: &str, estado: &str, clave: &str) -> u32 {
     t.unwrap_or_else(|| c.ajustes.color(clave, 0xffc0_caf5))
 }
 
-fn icono(clave: u64, objeto: &str, dibujo_: iconos::Dibujo) -> Nodo {
-    Nodo::nuevo(clave, "modulo", objeto, Que::Pixeles(Rc::new(dibujo_.cuadro), dibujo_.ancho, dibujo_.alto))
+fn icono(clave: u64, m: &Modulo, receta: Receta, dibujar: impl FnOnce() -> iconos::Dibujo) -> Nodo {
+    let mut hecho = m.icono.borrow_mut();
+    if hecho.as_ref().is_none_or(|h| h.0 != receta) {
+        let d = dibujar();
+        *hecho = Some((receta, Rc::new(d.cuadro), d.ancho, d.alto));
+    }
+    let que = hecho.as_ref().map_or(Que::Nada, |(_, cuadro, ancho, alto)| Que::Pixeles(cuadro.clone(), *ancho, *alto));
+    Nodo::nuevo(clave, "modulo", &m.nombre, que)
 }
 
 /// El nodo del módulo `indice`; `vertical` es el de su barra.
@@ -657,11 +668,18 @@ pub fn nodo(modulos: &[Modulo], indice: usize, c: &Contexto<'_>, vertical: bool,
     let mut v = valor(m, c)?;
     let escrito = por_estado(a, &m.nombre, &v.estados, "formato").is_some();
     let mut n = match m.tipo {
-        Tipo::Programas if !escrito => icono(clave, &m.nombre, iconos::programas(c.lado, color(c, &m.nombre, "", "colores.acento"))),
-        Tipo::Salir if !escrito => icono(clave, &m.nombre, iconos::apagar(c.lado, color(c, &m.nombre, "", "colores.error"))),
+        Tipo::Programas if !escrito => {
+            let color = color(c, &m.nombre, "", "colores.acento");
+            icono(clave, m, (c.lado, None, [color; 3]), || iconos::programas(c.lado, color))
+        }
+        Tipo::Salir if !escrito => {
+            let color = color(c, &m.nombre, "", "colores.error");
+            icono(clave, m, (c.lado, None, [color; 3]), || iconos::apagar(c.lado, color))
+        }
         Tipo::Wifi if !escrito && !m.alterno => {
             let colores = [a.color("colores.acento", 0xff7a_a2f7), a.color("colores.error", 0xfff7_768e), a.color("colores.tenue", 0xff56_5f89)];
-            icono(clave, &m.nombre, iconos::wifi(c.lado, c.datos.wifi.senal?, colores))
+            let senal = c.datos.wifi.senal?;
+            icono(clave, m, (c.lado, Some(senal), colores), || iconos::wifi(c.lado, senal, colores))
         }
         Tipo::Espacios => espacios(m, clave, c, vertical),
         Tipo::Ventanas => {

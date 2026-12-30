@@ -1,7 +1,10 @@
 //! Una letra abierta: sus medidas, sus contornos, sus dibujos en color y las tablas
 //! con que se forma el texto.
 
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use rasterizar::camino::{Camino, Matriz};
 use rasterizar::fuentes::cff::Cff;
@@ -9,6 +12,7 @@ use rasterizar::fuentes::truetype::{TrueType, glifo_en_cmap};
 use rasterizar::fuentes::variacion::Variacion;
 
 use crate::Lector;
+use crate::formar::Preparadas;
 use crate::sfnt::{Archivo, Info, Tablas, i16_en, u16_en};
 
 pub(crate) enum Contornos {
@@ -30,6 +34,9 @@ pub(crate) struct Cara {
     pub unidades: i32,
     pub glifos: u16,
     cmap: Vec<u8>,
+    /// Lo ya buscado en `cmap`, de 256 en 256 caracteres: el glifo, `SIN_GLIFO` o
+    /// `SIN_BUSCAR`.
+    hallados: RefCell<BTreeMap<u32, Box<[u32; 256]>>>,
     hmtx: Vec<u8>,
     anchos: u16,
     pub subida: i32,
@@ -42,10 +49,14 @@ pub(crate) struct Cara {
     pub gpos: Vec<u8>,
     pub gdef: Vec<u8>,
     pub kern: Vec<u8>,
+    pub preparadas: Preparadas,
     fvar: Vec<u8>,
     avar: Vec<u8>,
     gvar: Vec<u8>,
 }
+
+const SIN_BUSCAR: u32 = u32::MAX;
+const SIN_GLIFO: u32 = u32::MAX - 1;
 
 /// Un `sfnt` con solo las tablas dadas, para quien lee el archivo entero.
 fn armar(tablas: &[([u8; 4], &[u8])]) -> Vec<u8> {
@@ -117,10 +128,12 @@ impl Cara {
         };
         let variable = t.tiene(b"fvar") && t.tiene(b"gvar");
         let si = |n: &[u8; 4]| if variable { cargar(n) } else { Vec::new() };
+        let (gsub, gpos) = (cargar(b"GSUB"), cargar(b"GPOS"));
         Some(Cara {
             unidades,
             glifos,
             cmap,
+            hallados: RefCell::new(BTreeMap::new()),
             hmtx,
             anchos,
             subida,
@@ -128,8 +141,9 @@ impl Cara {
             hueco: hueco.max(0),
             contornos,
             color,
-            gsub: cargar(b"GSUB"),
-            gpos: cargar(b"GPOS"),
+            preparadas: Preparadas::nuevas(&gsub, &gpos),
+            gsub,
+            gpos,
             gdef: cargar(b"GDEF"),
             kern: cargar(b"kern"),
             fvar: si(b"fvar"),
@@ -139,7 +153,13 @@ impl Cara {
     }
 
     pub fn glifo(&self, c: char) -> Option<u16> {
-        glifo_en_cmap(&self.cmap, u32::from(c))
+        let u = u32::from(c);
+        let mut hallados = self.hallados.borrow_mut();
+        let v = &mut hallados.entry(u >> 8).or_insert_with(|| Box::new([SIN_BUSCAR; 256]))[(u & 255) as usize];
+        if *v == SIN_BUSCAR {
+            *v = glifo_en_cmap(&self.cmap, u).map_or(SIN_GLIFO, u32::from);
+        }
+        u16::try_from(*v).ok()
     }
 
     pub fn variacion(&self, peso: u16) -> Option<Variacion> {

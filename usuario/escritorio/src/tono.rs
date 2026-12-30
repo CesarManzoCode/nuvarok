@@ -5,10 +5,13 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use dibujo::Rect;
+use dibujo::cuadrilla::{Prestado, repartir};
 use video::cliente::Superficie;
 
 use crate::pantalla::{bytes, exponencial, logaritmo};
 
+/// Los renglones que pasa un hilo de una vez.
+const RENGLONES: usize = 32;
 /// Lo más claro de lo normal en HDR, en cd/m².
 pub const BLANCO: u32 = 203;
 
@@ -175,29 +178,36 @@ impl Paso {
             return;
         }
         let (mw, mh) = self.modo;
-        let mut fila: Vec<u32> = Vec::with_capacity(mw.max(0) as usize);
+        // SEGURIDAD: cada parte escribe solo sus renglones de la superficie.
+        let s = unsafe { Prestado::nuevo((self, s)) };
         for &zona in zonas {
             let r = self.zona(zona);
-            for py in r.y..r.abajo() {
-                fila.clear();
-                // El punto de la imagen derecha que cae en (px, py).
-                let punto = |ox: i32, oy: i32| {
-                    let (x, y) = (self.columnas[ox as usize] as usize, self.renglones[oy as usize] as usize);
-                    lienzo[y * self.ancho + x]
-                };
-                match self.giro {
-                    90 => fila.extend((r.x..r.derecha()).map(|px| punto(py, mw - 1 - px))),
-                    180 => fila.extend((r.x..r.derecha()).map(|px| punto(mw - 1 - px, mh - 1 - py))),
-                    270 => fila.extend((r.x..r.derecha()).map(|px| punto(mh - 1 - py, px))),
-                    _ if self.ancho == mw as usize => {
-                        let y = self.renglones[py as usize] as usize * self.ancho;
-                        fila.extend_from_slice(&lienzo[y + r.x as usize..y + r.derecha() as usize]);
+            let partes = (r.alto.max(0) as usize).div_ceil(RENGLONES);
+            repartir(partes, &|parte: usize| {
+                let (yo, s) = s.ver();
+                let mut fila: Vec<u32> = Vec::with_capacity(mw.max(0) as usize);
+                let desde = r.y + (parte * RENGLONES) as i32;
+                for py in desde..r.abajo().min(desde + RENGLONES as i32) {
+                    fila.clear();
+                    // El punto de la imagen derecha que cae en (px, py).
+                    let punto = |ox: i32, oy: i32| {
+                        let (x, y) = (yo.columnas[ox as usize] as usize, yo.renglones[oy as usize] as usize);
+                        lienzo[y * yo.ancho + x]
+                    };
+                    match yo.giro {
+                        90 => fila.extend((r.x..r.derecha()).map(|px| punto(py, mw - 1 - px))),
+                        180 => fila.extend((r.x..r.derecha()).map(|px| punto(mw - 1 - px, mh - 1 - py))),
+                        270 => fila.extend((r.x..r.derecha()).map(|px| punto(mh - 1 - py, px))),
+                        _ if yo.ancho == mw as usize => {
+                            let y = yo.renglones[py as usize] as usize * yo.ancho;
+                            fila.extend_from_slice(&lienzo[y + r.x as usize..y + r.derecha() as usize]);
+                        }
+                        _ => fila.extend((r.x..r.derecha()).map(|px| punto(px, py))),
                     }
-                    _ => fila.extend((r.x..r.derecha()).map(|px| punto(px, py))),
+                    yo.tono.renglon(&mut fila);
+                    s.escribir(py as usize * s.datos.paso as usize + r.x as usize * 4, bytes(&fila));
                 }
-                self.tono.renglon(&mut fila);
-                s.escribir(py as usize * s.datos.paso as usize + r.x as usize * 4, bytes(&fila));
-            }
+            });
         }
     }
 }

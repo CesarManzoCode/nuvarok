@@ -450,8 +450,16 @@ impl Estados {
         self.lista.iter_mut().for_each(|e| e.visto = false);
     }
 
-    /// Adelanta lo de esas ventanas (del plano) y ensucia lo que cambia. `alcance` da lo que ocupa una ventana con su sombra. `true` si algo sigue.
-    pub fn mirar(&mut self, e: &Efectos, items: &[Item], ahora: u64, danos: &mut DanosDelPlano, alcance: impl Fn(Rect) -> Rect) -> bool {
+    /// Adelanta lo de esas ventanas (del plano) y ensucia lo que cambia. `alcance` da lo que ocupa una ventana con su sombra, y `orla`, hasta dónde se mete su borde. `true` si algo sigue.
+    pub fn mirar(
+        &mut self,
+        e: &Efectos,
+        items: &[Item],
+        ahora: u64,
+        danos: &mut DanosDelPlano,
+        alcance: impl Fn(Rect) -> Rect,
+        orla: impl Fn(&Item) -> i32,
+    ) -> bool {
         let mut sigue = false;
         for i in items {
             let k = match self.lista.iter().position(|x| (x.id, x.fantasma) == (i.id, i.fantasma)) {
@@ -511,8 +519,12 @@ impl Estados {
                 } else {
                     a.progreso(x.foco, ahora).0 & 0xffff
                 };
-                let vivo = sin_fin || van < a.ns;
-                if vivo || antes != x.giros[k] {
+                // En la que no gira, dar la vuelta no se ve.
+                let pintas = [Some(&e.borde), Some(&e.sombra.pintas), e.resplandor.as_ref().map(|r| &r.pintas)][k];
+                let mezclada = [x.borde.sigue, x.sombra.sigue, x.resplandor.sigue][k];
+                let se_ve = pintas.is_none_or(|p| mezclada || if x.activa { p.activa.gira() } else { p.inactiva.gira() });
+                let vivo = se_ve && (sin_fin || van < a.ns);
+                if vivo || (se_ve && antes != x.giros[k]) {
                     if k == 0 { orilla = true } else { entera = true }
                 }
                 sigue |= vivo;
@@ -540,16 +552,19 @@ impl Estados {
             if entera {
                 danos.agregar(alcance(i.rect));
             } else if orilla {
-                // Solo el marco: lo de dentro no cambia.
+                // Solo el marco: lo de dentro no cambia. Las franjas no se pisan, o se
+                // juntarían en la ventana entera.
                 let r = i.rect;
-                let g = 96.min(r.ancho / 2).min(r.alto / 2).max(1);
+                let (medio, lado) = (r.alto / 2, r.ancho / 2);
+                let g = orla(i).min(medio).max(1);
+                let ancho = orla(i).min(lado).max(1);
                 for parte in [
                     Rect::nuevo(r.x, r.y, r.ancho, g),
                     Rect::nuevo(r.x, r.abajo() - g, r.ancho, g),
-                    Rect::nuevo(r.x, r.y, g, r.alto),
-                    Rect::nuevo(r.derecha() - g, r.y, g, r.alto),
+                    Rect::nuevo(r.x, r.y + g, ancho, r.alto - 2 * g),
+                    Rect::nuevo(r.derecha() - ancho, r.y + g, ancho, r.alto - 2 * g),
                 ] {
-                    danos.agregar(parte);
+                    danos.agregar_de(u64::from(i.id), parte);
                 }
             }
             sigue |= x.borde.sigue || x.opacidad.sigue || x.sombra.sigue || x.resplandor.sigue || x.oscuro.sigue;

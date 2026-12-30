@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/aplicaciones
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, compresion, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057, D-063]
-errores: [E-235, E-280, E-445]
+errores: [E-235, E-280, E-445, E-451]
 zonas_protegidas:
   - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
     huella: ""
@@ -35,6 +35,9 @@ muestra entero y el programa sigue.
 - **Terminal** (`ventana_terminal.rs`, `terminal/`): `[terminal]` y perfiles `[terminal.NOMBRE]`. Letras, cursor, historial,
   ratón, campana, pestañas y divisiones con acomodos, colores, fondo, acciones, modos, sesiones y control por órdenes.
   De fábrica solo tiene los cuatro atajos de siempre; pestañas y divisiones aparecen al darles uno.
+  Solo rehace lo que cambia: el tramo distinto de cada renglón, la estela y el cursor; al correr el texto sobre un fondo liso se
+  copian los píxeles ([E-451](../errores/E-451.md); 2026-12-29, escrito, sin probar en la máquina real). Con un cuadro modal
+  abierto se repinta toda la ventana en cada latido del cursor.
 
 - **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
   registrar (avisa cada toque), listar, borrar, y si con ellas se entra o se levanta el super

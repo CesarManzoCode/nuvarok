@@ -25,6 +25,7 @@ use crate::cursor::{self, FORMAS, Forma, LADO, Vestido};
 use crate::efectos::Estados;
 use crate::estilo::Estilo;
 use crate::fondo::{Donde, Fondos};
+use crate::gestor::Item;
 use crate::sombreador::Programa;
 use crate::tono::Matiz;
 
@@ -611,7 +612,12 @@ impl Escritorio {
             for i in 0..vistas {
                 gestor.escena_de(i, momento, &mut self.items);
                 let estilo = &self.estilo;
-                sigue |= e.estados.mirar(&estilo.efectos, &self.items, momento, &mut self.danos, |r| con_sombra(estilo, r));
+                // En las esquinas el borde se mete lo que su radio.
+                let orla = |i: &Item| {
+                    let v = if i.fantasma { gestor.fantasma(i.id) } else { gestor.ventana(i.id) };
+                    v.map_or(0, |v| gestor.borde_de(v) + v.aspecto.radio.unwrap_or(estilo.radio).max(0) + 1)
+                };
+                sigue |= e.estados.mirar(&estilo.efectos, &self.items, momento, &mut self.danos, |r| con_sombra(estilo, r), orla);
             }
             e.estados.terminar();
         }
@@ -624,13 +630,13 @@ impl Escritorio {
         let viva = self.estilo.desenfoque && self.estilo.efectos.desenfoque.variante.viva();
         if viva || habia || !e.toques_hoy.is_empty() {
             let mut hay = false;
-            for r in self.compositor.vivos() {
-                self.danos.principal.agregar(r);
+            for (id, r) in self.compositor.vivos() {
+                self.danos.principal.agregar_de(id, r);
                 hay = true;
             }
             for (x, (_, danos)) in self.pantalla.extras.iter().zip(&mut self.danos.otras) {
-                for r in x.compositor.vivos() {
-                    danos.agregar(r);
+                for (id, r) in x.compositor.vivos() {
+                    danos.agregar_de(id, r);
                     hay = true;
                 }
             }

@@ -1511,6 +1511,10 @@ impl Escritorio {
     }
 
     fn animar_paneles(&mut self, momento: u64) {
+        // Con un cuadro en camino, lo que se pintara no se vería.
+        if self.pantalla.mostrando() || self.pantalla.apagada() {
+            return;
+        }
         let laminas = self
             .menu
             .as_mut()

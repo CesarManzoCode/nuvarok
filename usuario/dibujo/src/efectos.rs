@@ -3,9 +3,10 @@
 
 use alloc::vec::Vec;
 
+use crate::cuadrilla::{Prestado, repartir};
 use crate::degradados::Tinta;
 use crate::entero::potencia;
-use crate::{Lienzo, Rect, cobertura, mezclar};
+use crate::{Lienzo, Rect, cobertura, mezclar, mezclar_renglon, opaco};
 
 /// Hacia dónde cambia un degradado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,13 +18,12 @@ pub enum Sentido {
 }
 
 /// El color a `t` (0 a 256) del camino de `de` a `a`, canal por canal.
+#[inline(always)]
 pub fn color_entre(de: u32, a: u32, t: u32) -> u32 {
     let t = t.min(256);
-    let mut c = 0;
-    for s in [0, 8, 16, 24] {
-        c |= (((de >> s & 0xff) * (256 - t) + (a >> s & 0xff) * t) >> 8) << s;
-    }
-    c
+    let bajos = (de & 0x00ff_00ff) * (256 - t) + (a & 0x00ff_00ff) * t;
+    let altos = (de >> 8 & 0x00ff_00ff) * (256 - t) + (a >> 8 & 0x00ff_00ff) * t;
+    bajos >> 8 & 0x00ff_00ff | altos & 0xff00_ff00
 }
 
 /// Matriz de tramado: sin ella un degradado oscuro se ve a franjas.
@@ -150,6 +150,8 @@ impl Lienzo<'_> {
                     let c = cobertura(&r, radio, x0 + i as i32, fila) * opacidad / 255;
                     *p = mezclar(*p, *o, c);
                 }
+            } else if p.len() >= 8 && opaco(p) {
+                mezclar_renglon(p, origen, opacidad);
             } else {
                 for (p, o) in p.iter_mut().zip(origen) {
                     *p = mezclar(*p, *o, opacidad);
@@ -335,127 +337,41 @@ pub fn caja(pixeles: &mut [u32], ancho: usize, alto: usize, radio: usize, veces:
     }
 }
 
+/// Renglones que se llevan de una vez.
+const JUNTOS: usize = 16;
+
 fn pasada(de: &[u32], a: &mut [u32], ancho: usize, alto: usize, radio: usize) {
     let radio = radio.min(127);
     let n = 2 * radio as u32 + 1;
     let inverso = (1u64 << 32) / u64::from(n) + 1;
     let dividir = |v: u32| ((u64::from(v) * inverso) >> 32) as u32;
-    for y in 0..alto {
-        let fila = &de[y * ancho..(y + 1) * ancho];
-        let en = |x: isize| fila[x.clamp(0, ancho as isize - 1) as usize];
-        // Rojo y azul juntos en carriles de 16 bits (255 × 255 cabe).
-        let (mut rb, mut g) = (0u32, 0u32);
-        for k in -(radio as isize)..=radio as isize {
-            let p = en(k);
-            rb += p & 0x00ff_00ff;
-            g += p >> 8 & 0xff;
-        }
-        for x in 0..ancho {
-            a[x * alto + y] = 0xff00_0000 | dividir(rb >> 16) << 16 | dividir(g) << 8 | dividir(rb & 0xffff);
-            let (entra, sale) = (en(x as isize + radio as isize + 1), en(x as isize - radio as isize));
-            rb = rb + (entra & 0x00ff_00ff) - (sale & 0x00ff_00ff);
-            g = g + (entra >> 8 & 0xff) - (sale >> 8 & 0xff);
-        }
-    }
-}
-
-/// Desenfoque amplio y barato de una zona: se reduce a la cuarta parte, se
-/// desenfoca en caja tres veces y se amplía suavizado. Reusa sus búferes.
-#[derive(Default)]
-pub struct Desenfoque {
-    chico: Vec<u32>,
-    aux: Vec<u32>,
-    renglon: Vec<u32>,
-}
-
-/// Cuánto se reduce cada lado.
-const REDUCCION: usize = 4;
-
-impl Desenfoque {
-    /// Deja en `destino` (de `zona.ancho`×`zona.alto`) la zona desenfocada de
-    /// una imagen de `paso` píxeles por renglón; `zona` tiene que caber en ella.
-    pub fn aplicar(&mut self, origen: &[u32], paso: usize, zona: Rect, destino: &mut Vec<u32>) {
-        destino.clear();
-        if self.reducir(origen, paso, zona) {
-            self.ampliar(zona.ancho as usize, zona.alto as usize, destino);
-        }
-    }
-
-    /// Como `aplicar`, para un `destino` que ya tiene el resultado anterior de
-    /// una zona igual: si la imagen reducida sale como la de `antes`, se deja.
-    /// Quien llama vacía `antes` cuando la zona cambia de medidas o de sitio.
-    pub fn rehacer(&mut self, origen: &[u32], paso: usize, zona: Rect, antes: &mut Vec<u32>, destino: &mut Vec<u32>) {
-        if !self.reducir(origen, paso, zona) {
-            antes.clear();
-            destino.clear();
-            return;
-        }
-        let (ancho, alto) = (zona.ancho as usize, zona.alto as usize);
-        if destino.len() == ancho * alto && *antes == self.chico {
-            return;
-        }
-        antes.clone_from(&self.chico);
-        self.ampliar(ancho, alto, destino);
-    }
-
-    /// Deja en `chico` la zona a la cuarta parte; `false` si no cabe en `origen`.
-    fn reducir(&mut self, origen: &[u32], paso: usize, zona: Rect) -> bool {
-        if zona.vacio() || zona.x < 0 || zona.y < 0 || zona.derecha() as usize > paso {
-            return false;
-        }
-        let (ancho, alto) = (zona.ancho as usize, zona.alto as usize);
-        let (x0, y0) = (zona.x as usize, zona.y as usize);
-        if origen.len() < (y0 + alto - 1) * paso + x0 + ancho {
-            return false;
-        }
-        let (cw, ch) = (ancho.div_ceil(REDUCCION), alto.div_ceil(REDUCCION));
-        self.chico.clear();
-        self.chico.resize(cw * ch, 0);
-        for cy in 0..ch {
-            let filas = (cy * REDUCCION..alto.min((cy + 1) * REDUCCION)).map(|y| (y0 + y) * paso + x0);
-            for cx in 0..cw {
-                let columnas = cx * REDUCCION..ancho.min((cx + 1) * REDUCCION);
-                let (mut rb, mut g, mut n) = (0u32, 0u32, 0u32);
-                for fila in filas.clone() {
-                    for p in &origen[fila + columnas.start..fila + columnas.end] {
-                        rb += p & 0x00ff_00ff;
-                        g += p >> 8 & 0xff;
-                        n += 1;
-                    }
-                }
-                self.chico[cy * cw + cx] = 0xff00_0000 | ((rb >> 16) / n) << 16 | (g / n) << 8 | ((rb & 0xffff) / n);
+    assert!(de.len() >= ancho * alto && a.len() >= ancho * alto);
+    // SEGURIDAD: cada renglón escribe solo su columna del traspuesto.
+    let sale = unsafe { Prestado::nuevo(a.as_mut_ptr()) };
+    let filas = |desde: usize, hasta: usize| {
+        for y in desde..hasta {
+            let fila = &de[y * ancho..(y + 1) * ancho];
+            let (primero, ultimo) = (fila[0], fila[ancho - 1]);
+            // Rojo y azul juntos en carriles de 16 bits (255 × 255 cabe).
+            let (mut rb, mut g) = ((primero & 0x00ff_00ff) * (radio as u32 + 1), (primero >> 8 & 0xff) * (radio as u32 + 1));
+            for k in 1..=radio {
+                let p = fila[k.min(ancho - 1)];
+                rb += p & 0x00ff_00ff;
+                g += p >> 8 & 0xff;
+            }
+            for x in 0..ancho {
+                let v = 0xff00_0000 | dividir(rb >> 16) << 16 | dividir(g) << 8 | dividir(rb & 0xffff);
+                // SEGURIDAD: `x < ancho` e `y < alto`, y `a` mide `ancho * alto`.
+                unsafe { sale.ver().add(x * alto + y).write(v) };
+                let entra = fila.get(x + radio + 1).copied().unwrap_or(ultimo);
+                let va = if x >= radio { fila[x - radio] } else { primero };
+                rb = rb + (entra & 0x00ff_00ff) - (va & 0x00ff_00ff);
+                g = g + (entra >> 8 & 0xff) - (va >> 8 & 0xff);
             }
         }
-        true
+    };
+    if ancho * alto < 24 * 1024 {
+        return filas(0, alto);
     }
-
-    /// Desenfoca `chico` y lo amplía suavizado a `ancho`×`alto`.
-    fn ampliar(&mut self, ancho: usize, alto: usize, destino: &mut Vec<u32>) {
-        let (cw, ch) = (ancho.div_ceil(REDUCCION), alto.div_ceil(REDUCCION));
-        caja(&mut self.chico, cw, ch, 3, 3, &mut self.aux);
-
-        destino.resize(ancho * alto, 0);
-        self.renglon.clear();
-        self.renglon.resize(cw, 0);
-        // Posición en octavos de píxel chico del centro de cada píxel grande.
-        let situar = |v: usize, n: usize| {
-            let p = (2 * v as isize - 3).clamp(0, (n as isize - 1) * 8) as usize;
-            (p / 8, (p / 8 + 1).min(n - 1), (p % 8) as u32)
-        };
-        let entre = |a: u32, b: u32, t: u32| {
-            let rb = ((a & 0x00ff_00ff) * (8 - t) + (b & 0x00ff_00ff) * t) >> 3 & 0x00ff_00ff;
-            let g = ((a & 0x0000_ff00) * (8 - t) + (b & 0x0000_ff00) * t) >> 3 & 0x0000_ff00;
-            0xff00_0000 | rb | g
-        };
-        for y in 0..alto {
-            let (a, b, t) = situar(y, ch);
-            for (x, r) in self.renglon.iter_mut().enumerate() {
-                *r = entre(self.chico[a * cw + x], self.chico[b * cw + x], t);
-            }
-            for (x, d) in destino[y * ancho..(y + 1) * ancho].iter_mut().enumerate() {
-                let (a, b, t) = situar(x, cw);
-                *d = entre(self.renglon[a], self.renglon[b], t);
-            }
-        }
-    }
+    repartir(alto.div_ceil(JUNTOS), &|i| filas(i * JUNTOS, alto.min((i + 1) * JUNTOS)));
 }

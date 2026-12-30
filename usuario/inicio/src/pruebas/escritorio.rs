@@ -11,7 +11,8 @@ use ::escritorio::atajos::{Accion, Atajos, Direccion};
 use ::escritorio::compositor::{Compositor, Escena};
 use ::escritorio::cursor::{self, Forma};
 use ::escritorio::dano::Danos;
-use ::escritorio::dibujo::efectos::{Desenfoque, Sentido, Sombra, caja};
+use ::escritorio::dibujo::borroso::{Cristal, Cristalero};
+use ::escritorio::dibujo::efectos::{Sentido, Sombra, caja};
 use ::escritorio::dibujo::rejilla::Rejilla;
 use ::escritorio::dibujo::{Lienzo, Rect, mezclar, mezclar_opaco};
 use ::escritorio::entorno::Tecla;
@@ -147,8 +148,9 @@ fn formas() -> R {
     let mut aux = Vec::new();
     caja(&mut uno, 64, 48, 5, 3, &mut aux);
     exigir(uno.iter().all(|&c| c == 0xff40_8020), || String::from("la caja cambia un color liso"))?;
-    let mut borroso = Vec::new();
-    Desenfoque::default().aplicar(&uno, 64, Rect::nuevo(3, 3, 41, 33), &mut borroso);
+    let mut cristalero = Cristalero::default();
+    let cristal = Cristal { tamano: 12, ..Cristal::default() };
+    let borroso = cristalero.aplicar(&uno, 64, Rect::nuevo(3, 3, 41, 33), &cristal).ok_or_else(|| Falla::texto("no hay desenfoque"))?;
     exigir(borroso.len() == 41 * 33 && borroso.iter().all(|&c| c == 0xff40_8020), || String::from("el desenfoque cambia un color liso"))?;
     Ok(dice("redondo, mezcla, degradado, sombra y desenfoque", "píxeles exactos"))
 }

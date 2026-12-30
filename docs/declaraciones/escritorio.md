@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063]
-errores: [E-235, E-236, E-272, E-288, E-307]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -106,7 +106,10 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   anterior); la gráfica copia a cada superficie todo su daño pendiente.
 - No se pinta el fondo ni los elementos que otro de encima tapa por completo,
   salvo que en la zona haya un desenfoque por rehacer, que lee los vecinos.
-- El desenfoque sobre ventanas se rehace solo si la imagen reducida cambió.
+- El desenfoque sobre ventanas se rehace solo si cambió algo de lo que está debajo y su imagen reducida ya no es la misma.
+- `pintar` arma la lista de pasos en orden y la corta donde un desenfoque necesita ver compuesto lo de debajo. Cada parte se
+  pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md); 2026-12-29,
+  escrito, sin probar en la máquina real).
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
@@ -136,7 +139,8 @@ acciones, y descarta las teclas anteriores a la apertura. Se pide también desde
 el menú de salida.
 
 ## Todo se configura
-[D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real. De fábrica se ve y se comporta como antes; todo se puede apagar por separado, y apagado
+[D-063](../decisiones/D-063.md); César lo probó el 2026-12-29 en la máquina real y salieron
+[E-450](../errores/E-450.md) y [E-451](../errores/E-451.md), cuyo arreglo falta probar. De fábrica se ve y se comporta como antes; todo se puede apagar por separado, y apagado
 no cuesta. Las claves y sus explicaciones están solo en la guía de [configuracion](configuracion.md).
 
 - **Ventanas** (`gestor`, `acomodos`, `reglas`, `grupos`, `conducta`, `adornos`): mitades, maestro, columnas, una sola, rejilla
@@ -184,7 +188,11 @@ puntero.
 - El desenfoque de lo que hay sobre otras ventanas lee lo ya compuesto: su
   rectángulo entero tiene que repintarse cuando cambia algo dentro
   (`Compositor::preparar`).
-- No se reserva memoria en cada cuadro.
+- Lo que cambia dentro de una ventana, capa o hija se ensucia con `agregar_de` y su número; `agregar` es para lo que puede
+  notar cualquiera, y rehace todos los desenfoques que toca.
+- Al pintar una tira solo se lee: lo que haya que calcular o guardar (sombras, ventanas aparte) se hace antes, en `pasos`.
+- Las medidas que ponen los paneles son mínimas: el relleno, la letra y los márgenes los decide la configuración.
+- La memoria grande de un cuadro se conserva para el siguiente.
 - Sin ratón o sin teclado todo lo de salir tiene que seguir alcanzable.
 - Lo que el escritorio le pide a un servicio con `pedir` lo detiene entero mientras espera. Lo que dependa del medio se manda
   y se recoge después: las aplicaciones de Linux se agregan al menú, ya abierto, cuando llegan
@@ -196,7 +204,7 @@ puntero.
   se atienden antes que la principal.
 
 ### Lo que falta
-- Lo del 2026-12-26 y lo de D-063: compila, sin probar en la máquina real.
+- Lo del 2026-12-26 y los arreglos de E-450 y E-451: compila, sin probar en la máquina real.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.
 - Una gráfica sin aviso de cambio: las demás pantallas esperan un cuadro por tiempo y pueden

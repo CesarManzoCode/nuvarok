@@ -75,7 +75,7 @@ const MAX_CACHE: usize = 16 << 20;
 const MAX_ARCHIVOS: usize = 2000;
 const MAX_LETRAS: usize = 128;
 /// Textos formados que se guardan por generación.
-const MAX_TEXTOS: usize = 512;
+const MAX_TEXTOS: usize = 1024;
 const MAX_TEXTO: usize = 4096;
 
 /// Una letra a un tamaño: lo que distingue a sus glifos.
@@ -88,6 +88,19 @@ struct Instancia {
     cursiva: bool,
     peso: u16,
     variacion: Option<Rc<Variacion>>,
+    /// Los avances ya calculados con esa variación, en unidades de la fuente.
+    avances: BTreeMap<u16, i32>,
+    /// Dónde está cada glifo en `Almacen::glifos`, de 256 en 256; `SIN_DIBUJAR` si no está.
+    paginas: Vec<Option<Box<[u32; 256]>>>,
+}
+
+const SIN_DIBUJAR: u32 = u32::MAX;
+
+impl Instancia {
+    fn donde(&self, gid: u32) -> Option<usize> {
+        let k = self.paginas.get((gid >> 8) as usize)?.as_ref()?[(gid & 255) as usize];
+        (k != SIN_DIBUJAR).then_some(k as usize)
+    }
 }
 
 struct Almacen {
@@ -97,7 +110,7 @@ struct Almacen {
     caras: Vec<Info>,
     abiertas: BTreeMap<usize, Option<Rc<Cara>>>,
     instancias: Vec<Instancia>,
-    glifos: BTreeMap<(u32, u32), Glifo>,
+    glifos: Vec<Glifo>,
     bytes: usize,
     /// Qué letra de la máquina tiene cada carácter que faltó (y si se quería en color).
     faltantes: BTreeMap<(char, bool), Option<usize>>,
@@ -255,40 +268,56 @@ impl Almacen {
             Some(i) if peso > 0 => self.abrir(i).and_then(|c| c.variacion(peso)).map(Rc::new),
             _ => None,
         };
-        self.instancias.push(Instancia { cara, tamano, negrita, cursiva, peso, variacion });
+        self.instancias.push(Instancia { cara, tamano, negrita, cursiva, peso, variacion, avances: BTreeMap::new(), paginas: Vec::new() });
         (self.instancias.len() - 1) as u32
     }
 
     /// El glifo, dibujado ahora si no estaba. En la de puntos, `gid` es el carácter.
     fn glifo(&mut self, inst: u32, gid: u32) -> Option<&Glifo> {
-        if !self.glifos.contains_key(&(inst, gid)) {
-            let i = self.instancias.get(inst as usize)?;
-            let (cara, negrita, cursiva, tamano) = (i.cara, i.negrita, i.cursiva, i.tamano);
-            let variacion = i.variacion.clone();
-            let g = match cara {
-                None => glifo::de_puntos(char::from_u32(gid).unwrap_or('\u{fffd}'), (tamano + 50) / 100, negrita, cursiva),
-                Some(c) => match self.abrir(c) {
-                    Some(c) => {
-                        let px = f64::from(tamano) / 100.0;
-                        let forma = Forma {
-                            px,
-                            negrita: if negrita { (tamano * 8 / 100).max(64) as u32 } else { 0 },
-                            cursiva,
-                            variacion: variacion.as_deref(),
-                        };
-                        glifo::crear(&c, gid as u16, &forma)
-                    }
-                    None => Glifo::vacio(),
-                },
-            };
-            if self.bytes + g.bytes() > MAX_CACHE {
-                self.glifos.clear();
-                self.bytes = 0;
-            }
-            self.bytes += g.bytes();
-            self.glifos.insert((inst, gid), g);
+        let i = self.instancias.get(inst as usize)?;
+        if let Some(k) = i.donde(gid) {
+            return self.glifos.get(k);
         }
-        self.glifos.get(&(inst, gid))
+        let (cara, negrita, cursiva, tamano) = (i.cara, i.negrita, i.cursiva, i.tamano);
+        let variacion = i.variacion.clone();
+        let g = match cara {
+            None => glifo::de_puntos(char::from_u32(gid).unwrap_or('\u{fffd}'), (tamano + 50) / 100, negrita, cursiva),
+            Some(c) => match self.abrir(c) {
+                Some(c) => {
+                    let px = f64::from(tamano) / 100.0;
+                    let forma = Forma {
+                        px,
+                        negrita: if negrita { (tamano * 8 / 100).max(64) as u32 } else { 0 },
+                        cursiva,
+                        variacion: variacion.as_deref(),
+                    };
+                    glifo::crear(&c, gid as u16, &forma)
+                }
+                None => Glifo::vacio(),
+            },
+        };
+        if self.bytes + g.bytes() > MAX_CACHE {
+            self.glifos.clear();
+            self.instancias.iter_mut().for_each(|i| i.paginas.clear());
+            self.bytes = 0;
+        }
+        self.bytes += g.bytes();
+        let i = self.instancias.get_mut(inst as usize)?;
+        let pagina = (gid >> 8) as usize;
+        if i.paginas.len() <= pagina {
+            i.paginas.resize_with(pagina + 1, || None);
+        }
+        i.paginas[pagina].get_or_insert_with(|| Box::new([SIN_DIBUJAR; 256]))[(gid & 255) as usize] = self.glifos.len() as u32;
+        self.glifos.push(g);
+        self.glifos.last()
+    }
+
+    /// El avance de un glifo en unidades de la fuente.
+    fn avance(&mut self, inst: u32, c: &Cara, gid: u16) -> i32 {
+        match self.instancias.get_mut(inst as usize) {
+            Some(Instancia { variacion: Some(v), avances, .. }) => *avances.entry(gid).or_insert_with(|| c.avance(gid, Some(&**v))),
+            _ => c.avance(gid, None),
+        }
     }
 }
 
@@ -307,7 +336,7 @@ impl Coleccion {
             caras: Vec::new(),
             abiertas: BTreeMap::new(),
             instancias: Vec::new(),
-            glifos: BTreeMap::new(),
+            glifos: Vec::new(),
             bytes: 0,
             faltantes: BTreeMap::new(),
         };
@@ -385,19 +414,25 @@ struct Guardados {
 }
 
 impl Guardados {
-    fn tiene(&self, t: &str) -> bool {
-        self.nuevos.contains_key(t) || self.viejos.contains_key(t)
+    /// Si `t` está; lo de la generación vieja que se vuelve a usar pasa a la nueva.
+    fn tiene(&mut self, t: &str) -> bool {
+        if self.nuevos.contains_key(t) {
+            return true;
+        }
+        let Some((t, f)) = self.viejos.remove_entry(t) else { return false };
+        self.guardar(t, f);
+        true
     }
 
     fn dar(&self, t: &str) -> Option<&Formado> {
-        self.nuevos.get(t).or_else(|| self.viejos.get(t))
+        self.nuevos.get(t)
     }
 
-    fn poner(&mut self, t: &str, f: Formado) {
+    fn guardar(&mut self, t: String, f: Formado) {
         if self.nuevos.len() >= MAX_TEXTOS {
             self.viejos = core::mem::take(&mut self.nuevos);
         }
-        self.nuevos.insert(String::from(t), f);
+        self.nuevos.insert(t, f);
     }
 }
 
@@ -413,6 +448,8 @@ pub struct Letra {
     textos: Guardados,
     /// Los de `dibujar_celdas`, formados sin interletraje.
     celdas: Guardados,
+    /// Las búsquedas de `GSUB` que tocan en cada letra con los rasgos del pedido.
+    planes: BTreeMap<usize, Rc<[(u16, u32)]>>,
 }
 
 /// Lo que se pega a lo de antes y va con su misma letra.
@@ -466,6 +503,7 @@ impl Letra {
             celda: (px / 2).max(1),
             textos: Guardados::default(),
             celdas: Guardados::default(),
+            planes: BTreeMap::new(),
         };
         if let Some(i) = letra.elegidas[0].0 {
             let cara = letra.almacen.borrow_mut().abrir(i);
@@ -544,9 +582,20 @@ impl Letra {
         (a.instancia(None, &self.pedido, self.tamano), None, false)
     }
 
-    fn formar(&self, t: &str, por_celdas: bool) -> Formado {
+    /// Lo que hay que buscar en `GSUB` de la letra `k`, ya abierta en `c`.
+    fn plan(&mut self, k: usize, c: &Cara) -> Rc<[(u16, u32)]> {
+        if let Some(p) = self.planes.get(&k) {
+            return Rc::clone(p);
+        }
+        let p: Rc<[(u16, u32)]> = if c.gsub.len() < 10 { Rc::new([]) } else { formar::busquedas(&c.gsub, &self.rasgos()).into() };
+        self.planes.insert(k, Rc::clone(&p));
+        p
+    }
+
+    fn formar(&mut self, t: &str, por_celdas: bool) -> Formado {
         let letras: Vec<char> = t.chars().take(MAX_TEXTO).collect();
-        let mut a = self.almacen.borrow_mut();
+        let almacen = Rc::clone(&self.almacen);
+        let mut a = almacen.borrow_mut();
         // Qué letra toca a cada carácter.
         let mut de: Vec<(u32, Option<usize>, bool)> = Vec::with_capacity(letras.len());
         for (i, &c) in letras.iter().enumerate() {
@@ -560,7 +609,6 @@ impl Letra {
             };
             de.push(esta);
         }
-        let rasgos = self.rasgos();
         let mut salida = Formado::default();
         let mut pluma = 0i64;
         let espaciado = i64::from(self.pedido.espaciado) * 64 / 100;
@@ -572,9 +620,9 @@ impl Letra {
                 j += 1;
             }
             let negrita = a.instancias.get(inst as usize).is_some_and(|x| x.negrita);
-            let abierta = cara.and_then(|k| a.abrir(k));
+            let abierta = cara.and_then(|k| Some((k, a.abrir(k)?)));
             match abierta {
-                Some(c) => {
+                Some((k, c)) => {
                     let mut g: Vec<G> = (i..j)
                         .filter_map(|k| {
                             let x = letras[k];
@@ -585,18 +633,17 @@ impl Letra {
                             Some(G { gid: gid.unwrap_or(0), celda: k as u32 })
                         })
                         .collect();
-                    formar::sustituir(&c.gsub, &c.gdef, &mut g, &rasgos);
+                    formar::sustituir(&c.gsub, &c.gdef, &c.preparadas, &self.plan(k, &c), &mut g);
                     let mut ajustes = alloc::vec![(0i32, 0i32); g.len()];
                     if !por_celdas {
-                        formar::interletrar(&c.gpos, &c.kern, &c.gdef, &g, &self.pedido.rasgos, &mut ajustes);
+                        formar::interletrar(&c.gpos, &c.kern, &c.gdef, &c.preparadas, &g, &self.pedido.rasgos, &mut ajustes);
                     }
-                    let variacion = a.instancias.get(inst as usize).and_then(|x| x.variacion.clone());
                     let d = 100 * i64::from(c.unidades);
                     let lleva = |u: i64| u * i64::from(self.tamano) * 64 / d;
                     let extra = if negrita { i64::from(self.tamano) * 64 / 3200 } else { 0 };
                     for (g, (dx, da)) in g.iter().zip(ajustes) {
                         // Lo que diga la letra, acotado.
-                        let avance = (lleva(i64::from(c.avance(g.gid, variacion.as_deref()))) + extra).clamp(0, 1 << 24);
+                        let avance = (lleva(i64::from(a.avance(inst, &c, g.gid))) + extra).clamp(0, 1 << 24);
                         let corrido = lleva(i64::from(dx)).clamp(-(1 << 24), 1 << 24);
                         salida.glifos.push(Puesto {
                             inst,
@@ -641,7 +688,7 @@ impl Letra {
     pub fn medir(&mut self, t: &str) -> i32 {
         if !self.textos.tiene(t) {
             let f = self.formar(t, false);
-            self.textos.poner(t, f);
+            self.textos.guardar(String::from(t), f);
         }
         self.textos.dar(t).map_or(0, |f| (f.ancho + 32) >> 6)
     }
@@ -659,7 +706,7 @@ impl Letra {
         }
         for p in &f.glifos {
             let gx = x + ((p.x + p.corrido + 32) >> 6);
-            if gx - holgura > recorte.derecha() {
+            if gx - holgura > recorte.derecha() || gx + holgura + (p.avance >> 6) < recorte.x {
                 continue;
             }
             if let Some(g) = a.glifo(p.inst, p.gid) {
@@ -684,7 +731,7 @@ impl Letra {
             let mut f = self.formar(&limpio, true);
             let originales: Vec<char> = texto.chars().take(MAX_TEXTO).collect();
             f.glifos.retain(|p| originales.get(p.celda as usize).is_some_and(|&c| c != '\0' && c != ' ' && !es_de_celda(c)));
-            self.celdas.poner(texto, f);
+            self.celdas.guardar(String::from(texto), f);
         }
         for (k, c) in texto.chars().take(MAX_TEXTO).enumerate() {
             if es_de_celda(c) {
@@ -725,9 +772,10 @@ impl Letra {
 /// Pone un glifo con su esquina en (x, y).
 fn pintar(l: &mut Lienzo<'_>, g: &Glifo, x: i32, y: i32, color: u32) {
     let ancho = g.ancho.max(0) as usize;
-    for fila in 0..g.alto {
-        let Some((x0, p)) = l.renglon(y + fila, x, g.ancho) else { continue };
-        let desde = fila as usize * ancho + (x0 - x) as usize;
+    let visto = Rect::nuevo(x, y, g.ancho, g.alto).cruzar(&l.recorte());
+    for y1 in visto.y..visto.abajo() {
+        let Some((x0, p)) = l.renglon(y1, visto.x, visto.ancho) else { continue };
+        let desde = (y1 - y) as usize * ancho + (x0 - x) as usize;
         match &g.datos {
             Datos::Cobertura(v) => {
                 let Some(v) = v.get(desde..desde + p.len()) else { continue };

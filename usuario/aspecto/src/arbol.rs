@@ -133,6 +133,46 @@ fn mezcla(a: u64, b: &[u8]) -> u64 {
     b.iter().fold(a ^ 0xff, |f, &x| (f ^ u64::from(x)).wrapping_mul(0x100_0000_01b3))
 }
 
+/// Con qué se resolvió una caja: el sello de la configuración, la escala, el tipo, el
+/// objeto y los estados en orden (con el que se probaba al final).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pedida {
+    sello: u64,
+    escala: i32,
+    tipo: &'static str,
+    objeto: String,
+    estados: Vec<String>,
+    extra: &'static str,
+}
+
+/// Cuántas cajas resueltas se guardan.
+const CAJAS: usize = 512;
+
+/// La caja del nodo; con `extra`, solo si en ese estado pide algo distinto. Leer sus
+/// claves de la configuración cuesta: se hace una vez.
+fn caja_guardada(n: &Nodo, extra: &'static str, a: &Ajustes, r: &mut Recursos, escala: i32) -> Option<Caja> {
+    let es = |(p, _): &(Pedida, Option<Caja>)| {
+        (p.sello, p.escala, p.tipo, p.extra) == (a.sello(), escala, n.tipo, extra) && p.objeto == n.objeto && p.estados == n.estados
+    };
+    if let Some((_, c)) = r.cajas.iter().find(|c| es(c)) {
+        return c.clone();
+    }
+    let caja = match extra {
+        "" => Some(caja_de(n, None, a, r, escala)),
+        e => cambia_con(n, e, a).then(|| caja_de(n, Some(e), a, r, escala)),
+    };
+    if r.cajas.len() >= CAJAS {
+        // Primero las de una configuración que ya no rige.
+        r.cajas.retain(|c| c.0.sello == a.sello());
+        if r.cajas.len() >= CAJAS {
+            r.cajas.drain(..CAJAS / 4);
+        }
+    }
+    let pedida = Pedida { sello: a.sello(), escala, tipo: n.tipo, objeto: n.objeto.clone(), estados: n.estados.clone(), extra };
+    r.cajas.push((pedida, caja.clone()));
+    caja
+}
+
 /// La caja de `tipo.objeto` con esos estados puestos en orden.
 fn caja_de(n: &Nodo, extra: Option<&str>, a: &Ajustes, r: &mut Recursos, escala: i32) -> Caja {
     let base = a.objeto(n.tipo, &n.objeto, "");
@@ -168,6 +208,22 @@ fn margenes(c: &Caja) -> (i32, i32) {
     (c.margen[1] + c.margen[3], c.margen[0] + c.margen[2])
 }
 
+/// `dentro`, crecido sobre el relleno de `c` hasta que quepa algo de `pide`: a lo alto,
+/// entero; a lo ancho, que se puede acortar, al menos tanto como es de alto.
+pub(crate) fn ceder(c: &Caja, r: Rect, dentro: Rect, pide: (i32, i32)) -> Rect {
+    let eje = |inicio: i32, largo: i32, pide: i32, desde: i32, hasta: i32| {
+        let tope = (hasta - desde).max(0);
+        let nuevo = pide.min(tope).max(largo.min(tope));
+        if largo >= nuevo {
+            return (inicio, largo);
+        }
+        ((inicio + (largo - nuevo) / 2).clamp(desde, (hasta - nuevo).max(desde)), nuevo)
+    };
+    let (x, ancho) = eje(dentro.x, dentro.ancho, pide.0.min(pide.1), r.x + c.borde[3], r.derecha() - c.borde[1]);
+    let (y, alto) = eje(dentro.y, dentro.alto, pide.1, r.y + c.borde[0], r.abajo() - c.borde[2]);
+    Rect::nuevo(x, y, ancho, alto)
+}
+
 /// El tope común que deja la suma de `pedidos` en `hueco`: los que piden menos
 /// se quedan como están.
 fn tope(pedidos: &mut [i32], hueco: i32) -> i32 {
@@ -199,9 +255,9 @@ impl Vista {
 
     #[allow(clippy::too_many_arguments)]
     fn aplanar(&mut self, n: Nodo, madre: usize, ruta: u64, a: &Ajustes, r: &mut Recursos, escala: i32) {
-        let caja = caja_de(&n, None, a, r, escala);
-        let encima = cambia_con(&n, "encima", a).then(|| caja_de(&n, Some("encima"), a, r, escala));
-        let apretado = cambia_con(&n, "apretado", a).then(|| caja_de(&n, Some("apretado"), a, r, escala));
+        let caja = caja_guardada(&n, "", a, r, escala).unwrap_or_else(|| Caja::vacia(escala));
+        let encima = caja_guardada(&n, "encima", a, r, escala);
+        let apretado = caja_guardada(&n, "apretado", a, r, escala);
         let giro = n.estados.iter().find_map(|e| e.strip_prefix("girar_")?.parse::<u16>().ok()).unwrap_or(0);
         let mut id = mezcla(mezcla(ruta, n.tipo.as_bytes()), n.objeto.as_bytes());
         id = mezcla(id, &n.clave.to_le_bytes());
@@ -309,6 +365,14 @@ impl Vista {
         if hijos.is_empty() {
             return;
         }
+        // El hijo más grande va antes que el relleno: si no caben los dos, cede él.
+        let (mut pide_x, mut pide_y) = (0, 0);
+        for &h in &hijos {
+            let q = &self.nodos[h];
+            let (mx, my) = margenes(&q.caja);
+            (pide_x, pide_y) = (pide_x.max(q.natural.0.saturating_add(mx)), pide_y.max(q.natural.1.saturating_add(my)));
+        }
+        let dentro = ceder(&self.nodos[i].caja, self.nodos[i].rect, dentro, (pide_x, pide_y));
         let principal = |v: (i32, i32)| if vertical { v.1 } else { v.0 };
         let hueco = principal((dentro.ancho.max(0), dentro.alto.max(0)));
         let pedidos: Vec<i32> = hijos

@@ -5,7 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::degradados::Tinta;
+use crate::degradados::{Tinta, tapado};
 use crate::entero::potencia;
 use crate::formas::Forma;
 use crate::{Lienzo, Rect};
@@ -79,12 +79,14 @@ pub fn desenfocar_mascara(m: &mut [u8], ancho: usize, radio: usize, aux: &mut Ve
 
 fn pasada(de: &[u8], a: &mut [u8], ancho: usize, alto: usize, radio: usize) {
     let n = 2 * radio as u32 + 1;
+    // Entre `n`, multiplicando.
+    let entre = (1u64 << 32).div_ceil(u64::from(n));
     for y in 0..alto {
         let fila = &de[y * ancho..(y + 1) * ancho];
         let en = |x: usize| u32::from(fila.get(x).copied().unwrap_or(0));
         let mut suma: u32 = (0..=radio).map(en).sum();
         for x in 0..ancho {
-            a[x * alto + y] = ((suma + n / 2) / n) as u8;
+            a[x * alto + y] = (u64::from(suma + n / 2) * entre >> 32) as u8;
             suma += en(x + radio + 1);
             if x >= radio {
                 suma -= en(x - radio);
@@ -192,11 +194,19 @@ impl SombraLista {
                 (largo, largo)
             };
             for (desde, hasta) in [(0, a), (b, largo)] {
+                if hasta <= desde {
+                    continue;
+                }
+                // Cada orilla es un trozo seguido de la máscara.
+                let i = situar(x0 + desde - todo.x, todo.ancho, mw) as usize;
+                let n = (hasta - desde) as usize;
+                if todo.ancho >= mw && i + n <= fila.len() {
+                    tapado(&mut p[desde as usize..hasta as usize], &fila[i..i + n], tinta, x0 + desde, y, parte);
+                    continue;
+                }
                 for i in desde..hasta {
                     let v = fila[situar(x0 + i - todo.x, todo.ancho, mw) as usize];
-                    if v != 0 {
-                        tinta.tramo(&mut p[i as usize..=i as usize], x0 + i, y, u32::from(v) * parte.min(255) / 255);
-                    }
+                    tapado(&mut p[i as usize..=i as usize], &[v], tinta, x0 + i, y, parte);
                 }
             }
             if b > a && fila[borde as usize] != 0 {

@@ -557,7 +557,7 @@ pub fn vestir(a: &mut Ajustes, estilo: &Estilo, escala_c: i32, c: &Config) {
     pon("caja", "", "ancho", &pt(ancho));
     pon("caja", "critica", "borde_color", &lamina::color(estilo.error()));
     pon("titulo", "", "color", &acento);
-    pon("titulo", "", "alto", &pt(16 * e + 2));
+    pon("titulo", "", "alto_minimo", &pt(16 * e + 2));
     pon("cuerpo", "", "ajustar", "si");
     pon("cuerpo", "", "renglones", &c.renglones_cuerpo.to_string());
     pon("cuerpo", "", "separacion_renglones", &pt(2));

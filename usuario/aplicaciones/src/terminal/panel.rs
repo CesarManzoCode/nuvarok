@@ -114,6 +114,10 @@ pub struct Panel {
     pub cursor_en: ((u32, u32), Instante),
     /// De dónde sale la estela y cuándo empezó.
     pub estela: Option<((u32, u32), Instante)>,
+    /// La estela dibujada: las celdas de sus dos esquinas.
+    pub estela_pintada: Option<((u32, u32), (u32, u32))>,
+    /// Con qué renglón arriba y cuánto corrimiento se dibujó `vistos`.
+    pub pintado_en: (u64, i32),
     /// Lo que se ve y no son sus renglones, resumido.
     pub firma: u64,
     /// El cursor dibujado: columna, renglón, opacidad y forma.
@@ -153,6 +157,8 @@ impl Panel {
             senalado: None,
             cursor_en: ((0, 0), Instante::desde_ns(0)),
             estela: None,
+            estela_pintada: None,
+            pintado_en: (0, 0),
             firma: 0,
             cursor_pintado: (0, 0, 0, 255),
             barra_pintada: 0,

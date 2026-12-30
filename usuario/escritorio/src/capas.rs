@@ -338,7 +338,7 @@ impl Capas {
         if (v.ancho, v.alto) != (p.capa.rect.ancho, p.capa.rect.alto) {
             danos.agregar(v);
         } else if !r.vacio() {
-            danos.agregar(Rect::nuevo(v.x + r.x, v.y + r.y, r.ancho, r.alto).cruzar(&v));
+            danos.agregar_de(id, Rect::nuevo(v.x + r.x, v.y + r.y, r.ancho, r.alto).cruzar(&v));
         }
     }
 

@@ -34,7 +34,7 @@ pub mod widgets;
 
 pub use caja::CAJA;
 pub use escritorio::atajos_de_fabrica;
-pub use textos::{archivos_iniciales, archivos_personales, guia, guias, leeme};
+pub use textos::{DE_FABRICA, LEEME_EMPIEZA, archivos_iniciales, archivos_personales, guia, guias, leeme};
 pub use tipos::Tipo;
 
 static MODULOS: &[&[Tema]] = &[

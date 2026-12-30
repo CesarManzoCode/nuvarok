@@ -130,6 +130,152 @@ pub fn tenir_renglon(destino: &mut [u32], color: u32, cobertura: u32) {
     destino.iter_mut().skip(bloques * 4).for_each(|d| *d = mezclar_opaco(*d, color, cobertura));
 }
 
+/// Deja en `sale` los puntos que hay entre `a` y `b`: `t` de 0 (`a`) a 256 (`b`).
+pub fn entre_renglones(sale: &mut [u32], a: &[u32], b: &[u32], t: u32) {
+    let n = sale.len().min(a.len()).min(b.len());
+    let (sale, a, b, t) = (&mut sale[..n], &a[..n], &b[..n], t.min(256));
+    if t == 0 || t == 256 {
+        return sale.copy_from_slice(if t == 0 { a } else { b });
+    }
+    let bloques = n / 4;
+    if bloques != 0 {
+        // SEGURIDAD: los tres tienen al menos `bloques * 4` píxeles. Cada canal
+        // por su peso y sumados no pasan de 255 × 256: caben en 16 bits.
+        unsafe {
+            asm!(
+                "movd xmm6, {t:e}",
+                "pshuflw xmm6, xmm6, 0",
+                "punpcklqdq xmm6, xmm6",
+                "movd xmm5, {resto:e}",
+                "pshuflw xmm5, xmm5, 0",
+                "punpcklqdq xmm5, xmm5",
+                "pxor xmm7, xmm7",
+                "2:",
+                "movdqu xmm0, [{a}]",
+                "movdqu xmm1, [{b}]",
+                "movdqa xmm2, xmm0",
+                "movdqa xmm3, xmm1",
+                "punpcklbw xmm0, xmm7",
+                "punpcklbw xmm1, xmm7",
+                "punpckhbw xmm2, xmm7",
+                "punpckhbw xmm3, xmm7",
+                "pmullw xmm0, xmm5",
+                "pmullw xmm1, xmm6",
+                "pmullw xmm2, xmm5",
+                "pmullw xmm3, xmm6",
+                "paddw xmm0, xmm1",
+                "paddw xmm2, xmm3",
+                "psrlw xmm0, 8",
+                "psrlw xmm2, 8",
+                "packuswb xmm0, xmm2",
+                "movdqu [{s}], xmm0",
+                "add {a}, 16",
+                "add {b}, 16",
+                "add {s}, 16",
+                "dec {n}",
+                "jnz 2b",
+                t = in(reg) t,
+                resto = in(reg) 256 - t,
+                a = inout(reg) a.as_ptr() => _,
+                b = inout(reg) b.as_ptr() => _,
+                s = inout(reg) sale.as_mut_ptr() => _,
+                n = inout(reg) bloques => _,
+                options(nostack),
+            );
+        }
+    }
+    for i in bloques * 4..n {
+        let rb = ((a[i] & 0x00ff_00ff) * (256 - t) + (b[i] & 0x00ff_00ff) * t) >> 8 & 0x00ff_00ff;
+        let ag = (a[i] >> 8 & 0x00ff_00ff) * (256 - t) + (b[i] >> 8 & 0x00ff_00ff) * t;
+        sale[i] = rb | ag & 0xff00_ff00;
+    }
+}
+
+/// Cuatro puntos entre cada dos seguidos de `de`, a uno, tres, cinco y siete
+/// octavos del camino. `de` tiene uno más que grupos de cuatro hay en `sale`.
+pub fn ampliar_cuatro(sale: &mut [u32], de: &[u32]) {
+    /// Lo que pesa el segundo en cada octavo; el primero pesa el resto.
+    static PESOS: [[u16; 8]; 4] =
+        [[7, 7, 7, 7, 5, 5, 5, 5], [1, 1, 1, 1, 3, 3, 3, 3], [3, 3, 3, 3, 1, 1, 1, 1], [5, 5, 5, 5, 7, 7, 7, 7]];
+    let grupos = (sale.len() / 4).min(de.len().saturating_sub(1));
+    if grupos == 0 {
+        return;
+    }
+    // SEGURIDAD: se escriben `grupos * 4` píxeles de `sale` y se leen
+    // `grupos + 1` de `de`.
+    unsafe {
+        asm!(
+            "movdqu xmm4, [{p}]",
+            "movdqu xmm5, [{p} + 16]",
+            "movdqu xmm6, [{p} + 32]",
+            "movdqu xmm8, [{p} + 48]",
+            "pxor xmm7, xmm7",
+            "2:",
+            "movd xmm0, dword ptr [{d}]",
+            "movd xmm1, dword ptr [{d} + 4]",
+            "punpcklbw xmm0, xmm7",
+            "punpcklbw xmm1, xmm7",
+            "punpcklqdq xmm0, xmm0",
+            "punpcklqdq xmm1, xmm1",
+            "movdqa xmm2, xmm0",
+            "movdqa xmm3, xmm1",
+            "pmullw xmm0, xmm4",
+            "pmullw xmm1, xmm5",
+            "pmullw xmm2, xmm6",
+            "pmullw xmm3, xmm8",
+            "paddw xmm0, xmm1",
+            "paddw xmm2, xmm3",
+            "psrlw xmm0, 3",
+            "psrlw xmm2, 3",
+            "packuswb xmm0, xmm2",
+            "movdqu [{s}], xmm0",
+            "add {d}, 4",
+            "add {s}, 16",
+            "dec {n}",
+            "jnz 2b",
+            p = in(reg) PESOS.as_ptr(),
+            d = inout(reg) de.as_ptr() => _,
+            s = inout(reg) sale.as_mut_ptr() => _,
+            n = inout(reg) grupos => _,
+            options(nostack),
+        );
+    }
+}
+
+/// Suma `mas` y resta `menos` a cada canal, sin pasarse de 0 ni de 255.
+pub fn granear(p: &mut [u32], mas: &[u32], menos: &[u32]) {
+    let n = p.len().min(mas.len()).min(menos.len());
+    let bloques = n / 4;
+    if bloques != 0 {
+        // SEGURIDAD: los tres tienen al menos `bloques * 4` píxeles.
+        unsafe {
+            asm!(
+                "2:",
+                "movdqu xmm0, [{p}]",
+                "movdqu xmm1, [{mas}]",
+                "movdqu xmm2, [{menos}]",
+                "paddusb xmm0, xmm1",
+                "psubusb xmm0, xmm2",
+                "movdqu [{p}], xmm0",
+                "add {p}, 16",
+                "add {mas}, 16",
+                "add {menos}, 16",
+                "dec {n}",
+                "jnz 2b",
+                p = inout(reg) p.as_mut_ptr() => _,
+                mas = inout(reg) mas.as_ptr() => _,
+                menos = inout(reg) menos.as_ptr() => _,
+                n = inout(reg) bloques => _,
+                options(nostack),
+            );
+        }
+    }
+    for i in bloques * 4..n {
+        let canal = |s: u32| ((p[i] >> s & 0xff) + (mas[i] >> s & 0xff)).min(255).saturating_sub(menos[i] >> s & 0xff) << s;
+        p[i] = canal(0) | canal(8) | canal(16) | canal(24);
+    }
+}
+
 /// Si todos los píxeles tienen alfa 255.
 pub fn opaco(pixeles: &[u32]) -> bool {
     // Por tramos, para dejar de mirar al hallar uno que no lo es.

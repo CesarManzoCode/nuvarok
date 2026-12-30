@@ -1,6 +1,11 @@
 //! Trigonometría, logaritmos y potencias en enteros. Los ángulos van en
 //! 65536 partes de vuelta y los valores en Q16 (65536 = 1).
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use biblioteca::sinc::Mutex;
+
 /// Una vuelta.
 pub const VUELTA: i32 = 65536;
 
@@ -122,4 +127,40 @@ pub fn potencia(base: u32, exponente: u32) -> u32 {
     }
     let l = i64::from(log2(base)) * i64::from(exponente) / 100;
     exp2(l.clamp(-(32 << 16), 15 << 16) as i32)
+}
+
+/// Partes en que se divide una curva guardada.
+const PASOS: usize = 1024;
+/// Exponentes distintos que se guardan.
+const CURVAS: usize = 32;
+
+/// `potencia` de 0 a 1 con un exponente, en una tabla.
+pub struct Curva([u32; PASOS + 1]);
+
+impl Curva {
+    /// Las tablas se quedan: los exponentes que se usan son unos pocos. `None`
+    /// si ya hay demasiados.
+    pub fn de(exponente: u32) -> Option<&'static Curva> {
+        static HECHAS: Mutex<Vec<(u32, &'static Curva)>> = Mutex::new(Vec::new());
+        let mut hechas = HECHAS.tomar();
+        if let Some(c) = hechas.iter().find(|c| c.0 == exponente) {
+            return Some(c.1);
+        }
+        if hechas.len() >= CURVAS {
+            return None;
+        }
+        let tabla = core::array::from_fn(|i| potencia((i * 65536 / PASOS) as u32, exponente).min(65536));
+        let c: &'static Curva = Box::leak(Box::new(Curva(tabla)));
+        hechas.push((exponente, c));
+        Some(c)
+    }
+
+    /// `v` de 0 a 65536 (Q16).
+    #[inline(always)]
+    pub fn en(&self, v: u32) -> u32 {
+        let v = v.min(65536);
+        let (i, f) = ((v / 64) as usize, v % 64);
+        let (a, b) = (self.0[i], self.0[(i + 1).min(PASOS)]);
+        a + (b - a) * f / 64
+    }
 }

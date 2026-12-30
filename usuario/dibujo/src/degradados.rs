@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::filtros::Filtro;
 use crate::efectos::{Imagen, color_entre};
 use crate::entero::{arcotangente, coseno, seno};
-use crate::{Lienzo, Rect, mezclar, opaco, tenir_renglon};
+use crate::{Lienzo, Rect, mezclar, mezclar_renglon, opaco, tenir_renglon};
 
 /// La forma del degradado. Los ángulos, en 65536 partes de vuelta, con 0 hacia
 /// arriba y en el sentido del reloj. El centro, en milésimas de la caja.
@@ -21,11 +21,14 @@ pub enum Tipo {
 /// Matriz de tramado: sin ella un degradado oscuro se ve a franjas.
 const TRAMADO: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
+/// Los que se calculan de una vez.
+const JUNTOS: usize = 128;
+
 #[derive(Debug)]
 pub struct Degradado {
     pub tipo: Tipo,
-    /// 257 colores, cada canal en 8.8.
-    tabla: Box<[[u16; 4]]>,
+    /// 257 colores: los cuatro canales en 8.8, en carriles de 16 bits.
+    tabla: Box<[u64]>,
     opaco: bool,
 }
 
@@ -42,10 +45,10 @@ impl Degradado {
             let (p0, c0) = paradas.get(k).copied().unwrap_or((0, 0));
             let (p1, c1) = paradas.get(k + 1).copied().unwrap_or((p0, c0));
             let f = if t <= p0 || p1 <= p0 { 0 } else { (u64::from(t - p0) * 256 / u64::from(p1 - p0)).min(256) as u32 };
-            let mut canales = [0u16; 4];
-            for (s, c) in canales.iter_mut().enumerate() {
+            let mut canales = 0u64;
+            for s in 0..4 {
                 let (a, b) = (c0 >> (8 * s) & 0xff, c1 >> (8 * s) & 0xff);
-                *c = (a * (256 - f) + b * f) as u16;
+                canales |= u64::from(a * (256 - f) + b * f) << (16 * s);
             }
             tabla.push(canales);
         }
@@ -53,14 +56,12 @@ impl Degradado {
         Degradado { tipo, tabla: tabla.into_boxed_slice(), opaco }
     }
 
+    #[inline(always)]
     fn color(&self, t: i64, x: i32, y: i32) -> u32 {
-        let canales = &self.tabla[(t.clamp(0, 65536) >> 8) as usize];
         let umbral = TRAMADO[(y & 3) as usize][(x & 3) as usize] * 16;
-        let mut c = 0;
-        for (s, v) in canales.iter().enumerate() {
-            c |= ((u32::from(*v) + umbral) >> 8).min(255) << (8 * s);
-        }
-        c
+        // 255 × 256 y el umbral caben en un carril.
+        let v = self.tabla[(t.clamp(0, 65536) >> 8) as usize] + u64::from(umbral) * 0x0001_0001_0001_0001;
+        (v >> 8 & 0xff | v >> 16 & 0xff00 | v >> 24 & 0x00ff_0000 | v >> 32 & 0xff00_0000) as u32
     }
 
     /// Llama a `pone` con el color de cada píxel de `p`, que empieza en `(x, y)`,
@@ -77,12 +78,12 @@ impl Degradado {
                 let dx = medio(x, caja.x) - ancho;
                 let dy = medio(y, caja.y) - alto;
                 // (dx·s − dy·c) / 2 / largo + 1/2, en Q16.
-                let mut n = dx * s - dy * c;
-                let paso = 2 * s;
+                // Se lleva en Q32 para dividir una vez por renglón.
+                let mut t = ((dx * s - dy * c) << 31) / largo;
+                let paso = (s << 32) / largo;
                 for (i, p) in p.iter_mut().enumerate() {
-                    let t = (n << 15) / largo + 32768;
-                    pone(p, self.color(t, x + i as i32, y));
-                    n += paso;
+                    pone(p, self.color((t >> 16) + 32768, x + i as i32, y));
+                    t += paso;
                 }
             }
             Tipo::Radial { x: cx, y: cy } => {
@@ -131,22 +132,45 @@ fn poner(p: &mut u32, color: u32, cobertura: u32) {
 impl Tinta<'_> {
     /// El color que toca en `(x, y)`.
     pub fn en(&self, x: i32, y: i32) -> u32 {
+        let mut uno = [0];
+        self.colores(&mut uno, x, y);
+        uno[0]
+    }
+
+    /// Los colores de un renglón que empieza en `(x, y)`.
+    pub fn colores(&self, sale: &mut [u32], x: i32, y: i32) {
         match *self {
-            Tinta::Color(c) => c,
-            Tinta::Degradado { degradado, caja, giro } => {
-                let mut uno = [0];
-                degradado.recorrer(&mut uno, x, y, caja, giro, |p, c| *p = c);
-                uno[0]
-            }
+            Tinta::Color(c) => sale.fill(c),
+            Tinta::Degradado { degradado, caja, giro } => degradado.recorrer(sale, x, y, caja, giro, |p, c| *p = c),
             Tinta::Imagen { imagen, x: ix, y: iy, repetir } => {
-                let (mut u, mut v) = (x - ix, y - iy);
+                let mut v = y - iy;
                 if repetir && imagen.ancho > 0 && imagen.alto > 0 {
-                    (u, v) = (u.rem_euclid(imagen.ancho), v.rem_euclid(imagen.alto));
+                    v = v.rem_euclid(imagen.alto);
                 }
-                if u < 0 || v < 0 || u >= imagen.ancho || v >= imagen.alto { 0 } else { imagen.renglon(v)[u as usize] }
+                if v < 0 || v >= imagen.alto || imagen.ancho <= 0 {
+                    return sale.fill(0);
+                }
+                let fila = imagen.renglon(v);
+                for (i, p) in sale.iter_mut().enumerate() {
+                    let u = x - ix + i as i32;
+                    let u = if repetir { u.rem_euclid(imagen.ancho) } else { u };
+                    *p = if u < 0 || u >= imagen.ancho { 0 } else { fila[u as usize] };
+                }
             }
-            Tinta::Mezcla { de, a, t } => color_entre(de.en(x, y), a.en(x, y), t),
-            Tinta::Filtrada { de, filtro } => filtro.color(de.en(x, y)),
+            Tinta::Mezcla { de, a, t } => {
+                let mut otros = [0; JUNTOS];
+                for (k, sale) in sale.chunks_mut(JUNTOS).enumerate() {
+                    let x = x + (k * JUNTOS) as i32;
+                    let otros = &mut otros[..sale.len()];
+                    de.colores(sale, x, y);
+                    a.colores(otros, x, y);
+                    sale.iter_mut().zip(otros).for_each(|(p, o)| *p = color_entre(*p, *o, t));
+                }
+            }
+            Tinta::Filtrada { de, filtro } => {
+                de.colores(sale, x, y);
+                sale.iter_mut().for_each(|p| *p = filtro.color(*p));
+            }
         }
     }
 
@@ -173,9 +197,33 @@ impl Tinta<'_> {
                 }
             }
             Tinta::Imagen { .. } | Tinta::Mezcla { .. } | Tinta::Filtrada { .. } => {
-                for (i, p) in p.iter_mut().enumerate() {
-                    poner(p, self.en(x + i as i32, y), cobertura);
+                let mut colores = [0; JUNTOS];
+                for (k, p) in p.chunks_mut(JUNTOS).enumerate() {
+                    let colores = &mut colores[..p.len()];
+                    self.colores(colores, x + (k * JUNTOS) as i32, y);
+                    if p.len() >= 8 && opaco(p) {
+                        mezclar_renglon(p, colores, cobertura.min(255));
+                    } else {
+                        p.iter_mut().zip(colores).for_each(|(p, c)| poner(p, *c, cobertura));
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// Pone `tinta` en `p`, que empieza en `(x, y)`, a través de `mascara`.
+pub(crate) fn tapado(p: &mut [u32], mascara: &[u8], tinta: &Tinta<'_>, x: i32, y: i32, cobertura: u32) {
+    let mut colores = [0; JUNTOS];
+    for (k, (p, m)) in p.chunks_mut(JUNTOS).zip(mascara.chunks(JUNTOS)).enumerate() {
+        // Solo entre el primero y el último que se ven.
+        let Some(a) = m.iter().position(|&m| m != 0) else { continue };
+        let b = m.iter().rposition(|&m| m != 0).unwrap_or(a) + 1;
+        let colores = &mut colores[a..b];
+        tinta.colores(colores, x + (k * JUNTOS + a) as i32, y);
+        for ((p, c), &m) in p[a..b].iter_mut().zip(colores).zip(&m[a..b]) {
+            if m != 0 {
+                poner(p, *c, u32::from(m) * cobertura.min(255) / 255);
             }
         }
     }
@@ -193,11 +241,8 @@ impl Lienzo<'_> {
         for fila in visto.y..visto.abajo() {
             let Some((x0, p)) = self.renglon(fila, visto.x, visto.ancho) else { continue };
             let desde = (fila - y) as usize * ancho + (x0 - x) as usize;
-            for (i, (p, &m)) in p.iter_mut().zip(&mascara[desde..]).enumerate() {
-                if m != 0 {
-                    poner(p, tinta.en(x0 + i as i32, fila), u32::from(m) * cobertura.min(255) / 255);
-                }
-            }
+            let n = p.len();
+            tapado(p, &mascara[desde..desde + n], tinta, x0, fila, cobertura);
         }
     }
 }

@@ -461,6 +461,12 @@ fn falta(cli: &Archivos, ruta: &str) -> bool {
     cli.atributos_sin_seguir(ruta).is_err_and(|e| e.es(ErrorArchivos::NoExiste))
 }
 
+/// Si en `ruta` hay un LEEME escrito por este servicio que ya no dice `texto`.
+fn leeme_de_antes(cli: &Archivos, ruta: &str, texto: &str) -> bool {
+    cli.atributos_sin_seguir(ruta).is_ok_and(|a| a.tipo == TipoNodo::Archivo)
+        && cli.leer_todo(ruta).is_ok_and(|b| b != texto.as_bytes() && b.starts_with(esquema::LEEME_EMPIEZA.as_bytes()))
+}
+
 /// La primera vez que entra, su carpeta con cada clave comentada, los enlaces a
 /// lo de la máquina y a la guía, y el LEEME.
 fn preparar_persona(cli: &Archivos, casa: &str, carpeta: &str) -> Result<(), archivos::ErrorServicio> {
@@ -475,7 +481,10 @@ fn preparar_persona(cli: &Archivos, casa: &str, carpeta: &str) -> Result<(), arc
         for (nombre, texto) in esquema::archivos_personales() {
             cli.escribir_archivo(&format!("{}/{}", carpeta, nombre), texto.as_bytes(), 0o644)?;
         }
-        cli.escribir_archivo(&format!("{}/{}", carpeta, LEEME), esquema::leeme(true).as_bytes(), 0o644)?;
+    }
+    let (leeme, texto) = (format!("{}/{}", carpeta, LEEME), esquema::leeme(true));
+    if nueva || leeme_de_antes(cli, &leeme, &texto) {
+        cli.escribir_archivo(&leeme, texto.as_bytes(), 0o644)?;
     }
     for (nombre, destino) in [("sistema", CARPETA), ("guia", CARPETA_GUIA)] {
         let ruta = format!("{}/{}", carpeta, nombre);
@@ -552,6 +561,37 @@ impl Configuracion {
         }
         // Es de este servicio y describe el archivo que ya no está.
         let _ = self.archivos.borrar(GUIA_VIEJA);
+        Ok(())
+    }
+
+    /// Quita de los archivos de la máquina las claves que este servicio escribió y ya
+    /// no existen, con su comentario. Las que escribió una persona se quedan y se dicen.
+    fn quitar_muertas(&self) -> R<()> {
+        for ruta in de_la_carpeta(&self.archivos, CARPETA)? {
+            if !self.archivos.atributos_sin_seguir(&ruta).is_ok_and(|a| a.tipo == TipoNodo::Archivo) {
+                continue;
+            }
+            let bytes = self.archivos.leer_todo(&ruta).map_err(|e| fallo_archivos(&ruta, e))?;
+            // Lo que no es texto no se vuelve a escribir.
+            let Ok(texto) = core::str::from_utf8(&bytes) else { continue };
+            let doc = Documento::leer(texto);
+            let mut sobran = Vec::new();
+            for (n, c) in doc.lineas() {
+                if let Clase::Clave { seccion, nombre, .. } = c
+                    && n > 1
+                    && esquema::nombre_canonico(&format!("{}.{}", seccion, nombre)).is_err()
+                    && texto.lines().nth(n - 2).is_some_and(|l| l.starts_with("# ") && l.contains(esquema::DE_FABRICA))
+                {
+                    sobran.extend([n - 1, n]);
+                }
+            }
+            if !sobran.is_empty() {
+                let queda: String =
+                    texto.split_inclusive('\n').enumerate().filter(|(i, _)| !sobran.contains(&(i + 1))).map(|(_, l)| l).collect();
+                self.escribir_de_maquina(&ruta, &queda)?;
+                println!("configuracion: «{}»: se quitaron {} claves que ya no existen", ruta, sobran.len() / 2);
+            }
+        }
         Ok(())
     }
 
@@ -823,12 +863,17 @@ impl Configuracion {
         self.crear_directorio("/sistema", 0o755)?;
         self.crear_directorio("/sistema/ancla", 0o700)?;
         self.migrar()?;
+        // Si no se puede, siguen ahí y se dicen como problema.
+        if let Err(e) = self.quitar_muertas() {
+            println!("configuracion: {}", e.texto);
+        }
         if de_la_carpeta(&self.archivos, CARPETA)?.is_empty() {
             self.escribir_iniciales(&[])?;
         }
         let leeme = format!("{}/{}", CARPETA, LEEME);
-        if falta(&self.archivos, &leeme) {
-            self.escribir_de_maquina(&leeme, &esquema::leeme(false))?;
+        let texto = esquema::leeme(false);
+        if falta(&self.archivos, &leeme) || leeme_de_antes(&self.archivos, &leeme, &texto) {
+            self.escribir_de_maquina(&leeme, &texto)?;
         }
         leer_capa(&self.archivos, &mut self.maquina, true)?;
         match self.archivos.leer_todo(RUTA_APROBADA) {

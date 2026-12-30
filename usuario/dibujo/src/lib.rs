@@ -7,6 +7,7 @@
 extern crate alloc;
 
 pub mod borroso;
+pub mod cuadrilla;
 pub mod degradados;
 pub mod efectos;
 pub mod entero;
@@ -77,6 +78,17 @@ impl Rect {
     }
 }
 
+/// Para dividir entre un alfa multiplicando: exacto con lo que cabe en 16 bits.
+static ENTRE: [u32; 256] = {
+    let mut t = [0; 256];
+    let mut i = 1;
+    while i < 256 {
+        t[i] = (1u32 << 24).div_ceil(i as u32);
+        i += 1;
+    }
+    t
+};
+
 /// `encima` sobre `debajo`, con el alfa de `encima` por `cobertura` (0 a 255).
 pub fn mezclar(debajo: u32, encima: u32, cobertura: u32) -> u32 {
     let a = (encima >> 24) * cobertura / 255;
@@ -93,9 +105,10 @@ pub fn mezclar(debajo: u32, encima: u32, cobertura: u32) -> u32 {
     // Sobre algo opaco el resultado es opaco; si no, se compone el alfa.
     let ra = a + da * (255 - a) / 255;
     let mut sale = ra << 24;
+    let (queda, entre) = (da * (255 - a) / 255, u64::from(ENTRE[ra as usize & 0xff]));
     for s in [0, 8, 16] {
         let (e, d) = (encima >> s & 0xff, debajo >> s & 0xff);
-        let c = (e * a + d * (da * (255 - a) / 255)) / ra.max(1);
+        let c = (u64::from(e * a + d * queda) * entre >> 24) as u32;
         sale |= c.min(255) << s;
     }
     sale
@@ -127,6 +140,8 @@ pub struct Lienzo<'a> {
     /// Píxeles de un renglón al siguiente.
     pub paso: usize,
     recorte: Rect,
+    /// Lo que hay en `pixeles`: todo, o solo unos renglones.
+    limite: Rect,
 }
 
 impl<'a> Lienzo<'a> {
@@ -137,7 +152,19 @@ impl<'a> Lienzo<'a> {
             return None;
         }
         let (ancho, alto) = (i32::try_from(ancho).ok()?, i32::try_from(alto).ok()?);
-        Some(Lienzo { pixeles, ancho, alto, paso, recorte: Rect::nuevo(0, 0, ancho, alto) })
+        let todo = Rect::nuevo(0, 0, ancho, alto);
+        Some(Lienzo { pixeles, ancho, alto, paso, recorte: todo, limite: todo })
+    }
+
+    /// Una imagen de `ancho`×`alto` de la que solo se tienen los renglones que
+    /// caben en `pixeles`, desde `y`: lo demás no se dibuja.
+    pub fn tira(pixeles: &'a mut [u32], ancho: i32, alto: i32, y: i32) -> Lienzo<'a> {
+        let paso = ancho.max(1) as usize;
+        let hay = (pixeles.len() / paso) as i32;
+        let limite = Rect::nuevo(0, y, ancho, hay).cruzar(&Rect::nuevo(0, 0, ancho, alto));
+        // Vacío, el cruce no guarda dónde empieza.
+        let limite = Rect { y, ..limite };
+        Lienzo { pixeles, ancho, alto, paso, recorte: limite, limite }
     }
 
     pub fn todo(&self) -> Rect {
@@ -147,7 +174,7 @@ impl<'a> Lienzo<'a> {
     /// Lo que se dibuje desde ahora cae solo dentro de `r`. Devuelve el anterior.
     pub fn recortar(&mut self, r: Rect) -> Rect {
         let antes = self.recorte;
-        self.recorte = r.cruzar(&self.todo());
+        self.recorte = r.cruzar(&self.limite);
         antes
     }
 
@@ -161,7 +188,7 @@ impl<'a> Lienzo<'a> {
         if r.vacio() {
             return None;
         }
-        let i = y as usize * self.paso + r.x as usize;
+        let i = (y - self.limite.y) as usize * self.paso + r.x as usize;
         Some((r.x, &mut self.pixeles[i..i + r.ancho as usize]))
     }
 

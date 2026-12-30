@@ -15,6 +15,7 @@ use nv::tiempo::Instante;
 
 use super::lamina::Lamina;
 use super::modal::{Modal, filtradas};
+use super::config::Opciones;
 use super::Terminal;
 use biblioteca as nv;
 
@@ -83,11 +84,7 @@ fn punta(l: &mut Lienzo<'_>, r: Rect, clase: &str, izquierda: bool, color: u32) 
                 // Media elipse, por la distancia al centro.
                 let d = i64::from((2 * y + 1 - h).abs());
                 let resto = i64::from(h) * i64::from(h) - d * d;
-                let mut raiz = 0i64;
-                while (raiz + 1) * (raiz + 1) <= resto {
-                    raiz += 1;
-                }
-                (i64::from(w) * raiz / i64::from(h)) as i32
+                (i64::from(w) * resto.isqrt() / i64::from(h)) as i32
             }
             _ => w * (h - (2 * y + 1 - h).abs()) / h,
         };
@@ -96,37 +93,64 @@ fn punta(l: &mut Lienzo<'_>, r: Rect, clase: &str, izquierda: bool, color: u32) 
     }
 }
 
+/// Las columnas `[desde, hasta)` que hay que rehacer para pasar de `antes` a
+/// `ahora`, con las de `mancha` aunque digan lo mismo. Llega hasta los espacios
+/// de los lados: las ligaduras y lo que una letra se sale no los cruzan.
+fn tramo_sucio(antes: &[Celda], ahora: &[Celda], mancha: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let n = ahora.len();
+    if antes.len() != n {
+        return Some((0, n as i32));
+    }
+    let distinta = |k: &usize| antes[*k] != ahora[*k];
+    let cambio = (0..n).find(distinta).map(|a| (a, (a..n).rev().find(distinta).unwrap_or(a) + 1));
+    let mancha = mancha.filter(|_| n > 0).map(|(a, b)| (a.clamp(0, n as i32 - 1) as usize, (b + 1).clamp(1, n as i32) as usize));
+    let (mut a, mut b) = match (cambio, mancha) {
+        (Some(x), Some(y)) => (x.0.min(y.0), x.1.max(y.1)),
+        (x, y) => x.or(y)?,
+    };
+    let vacia = |k: usize| [&antes[k], &ahora[k]].iter().all(|c| c.c == ' ' && c.marca == '\0');
+    while a > 0 && !vacia(a - 1) {
+        a -= 1;
+    }
+    while b < n && !vacia(b) {
+        b += 1;
+    }
+    Some((a.saturating_sub(2) as i32, (b + 2).min(n) as i32))
+}
+
+/// Sube `sube` píxeles lo dibujado en `r` (lo baja si es negativo).
+fn correr(l: &mut Lienzo<'_>, r: Rect, sube: i32) {
+    let r = r.cruzar(&l.todo());
+    let alto = r.alto - sube.abs();
+    if sube == 0 || alto <= 0 {
+        return;
+    }
+    let paso = l.paso;
+    let en = |y: i32| y as usize * paso + r.x as usize;
+    for k in 0..alto {
+        let (de, a) = if sube > 0 { (r.y + k + sube, r.y + k) } else { (r.y + alto - 1 - k, r.y + alto - 1 - k - sube) };
+        l.pixeles.copy_within(en(de)..en(de) + r.ancho as usize, en(a));
+    }
+}
+
 impl Terminal<'_> {
-    /// El fondo de la terminal en `r`: la pintura escrita (o la de la ventana),
-    /// o el color que puso un programa.
-    fn pintar_fondo(&mut self, l: &mut Lienzo<'_>, r: Rect, perfil: &str, solido: Option<u32>, en_hueco: bool) {
-        let op = self.opciones_de(perfil);
-        let c = &op.colores;
-        let todo = Rect::nuevo(0, 0, l.ancho, l.alto);
-        let antes = l.recortar(r.cruzar(&l.recorte()));
-        if let Some(color) = solido {
-            l.poner(r, color);
-        } else {
-            l.poner(r, 0);
-            if c.fondo.is_empty() {
-                let ventana = self.app.estilos.ventana.clone();
-                aspecto::pintar(l, todo, &ventana.caja, &mut self.app.recursos);
-            } else {
-                let caja = match self.fondo.cajas.iter().find(|x| x.0 == c.fondo) {
-                    Some(x) => x.1.clone(),
-                    None => {
-                        let mut caja = Caja::vacia(self.app.estilos.escala);
-                        if let Err(e) = caja.aplicar("fondo", &c.fondo, &mut self.app.recursos) {
-                            nv::eprintln!("terminal: fondo: {}", e);
-                        }
-                        let caja = Rc::new(caja);
-                        self.fondo.cajas.push((c.fondo.clone(), caja.clone()));
-                        caja
-                    }
-                };
-                aspecto::pintar(l, todo, &caja, &mut self.app.recursos);
-            }
+    /// La pintura de fondo escrita, ya leída.
+    fn caja_de_fondo(&mut self, fondo: &str) -> Rc<Caja> {
+        if let Some(x) = self.fondo.cajas.iter().find(|x| x.0 == fondo) {
+            return x.1.clone();
         }
+        let mut caja = Caja::vacia(self.app.estilos.escala);
+        if let Err(e) = caja.aplicar("fondo", fondo, &mut self.app.recursos) {
+            nv::eprintln!("terminal: fondo: {}", e);
+        }
+        let caja = Rc::new(caja);
+        self.fondo.cajas.push((String::from(fondo), caja.clone()));
+        caja
+    }
+
+    /// El tinte y la opacidad, sobre el fondo ya puesto en `r`.
+    fn tenir(&self, l: &mut Lienzo<'_>, r: Rect, op: &Opciones, en_hueco: bool) {
+        let c = &op.colores;
         if c.tinte > 0 {
             let cuanto = if en_hueco { c.tinte * c.tinte_huecos / 100 } else { c.tinte };
             let color = op.apariencia.fondo.unwrap_or(self.app.tema.fondo);
@@ -141,6 +165,42 @@ impl Terminal<'_> {
                 }
             }
         }
+    }
+
+    /// El píxel del fondo, si es el mismo en toda la ventana.
+    fn fondo_liso(&mut self, perfil: &str, solido: Option<u32>, en_hueco: bool) -> Option<u32> {
+        let op = self.opciones_de(perfil);
+        let mut uno = [solido.unwrap_or(0)];
+        let mut l = Lienzo::nuevo(&mut uno, 1, 1, 1)?;
+        let r = l.todo();
+        if solido.is_none() {
+            let fondo = &op.colores.fondo;
+            let color = if fondo.is_empty() { self.app.estilos.ventana.caja.lisa() } else { self.caja_de_fondo(fondo).lisa() };
+            l.llenar(r, color?);
+        }
+        self.tenir(&mut l, r, &op, en_hueco);
+        Some(uno[0])
+    }
+
+    /// El fondo de la terminal en `r`: la pintura escrita (o la de la ventana),
+    /// o el color que puso un programa.
+    fn pintar_fondo(&mut self, l: &mut Lienzo<'_>, r: Rect, perfil: &str, solido: Option<u32>, en_hueco: bool) {
+        if let Some(color) = self.fondo_liso(perfil, solido, en_hueco) {
+            return l.poner(r, color);
+        }
+        let op = self.opciones_de(perfil);
+        let c = &op.colores;
+        let todo = Rect::nuevo(0, 0, l.ancho, l.alto);
+        let antes = l.recortar(r.cruzar(&l.recorte()));
+        l.poner(r, 0);
+        if c.fondo.is_empty() {
+            let ventana = self.app.estilos.ventana.clone();
+            aspecto::pintar(l, todo, &ventana.caja, &mut self.app.recursos);
+        } else {
+            let caja = self.caja_de_fondo(&c.fondo);
+            aspecto::pintar(l, todo, &caja, &mut self.app.recursos);
+        }
+        self.tenir(l, r, &op, en_hueco);
         l.recortar(antes);
     }
 
@@ -381,6 +441,14 @@ impl Terminal<'_> {
         let c = &p.op.colores;
         let (_, sel_puesta, sel_texto) = p.rejilla.colores_puestos();
         let elegido = p.elegido();
+        let mut dichos: Vec<(u32, u32, usize)> = Vec::new();
+        for (texto, sin, color) in &p.marcas {
+            dichos.extend(p.rejilla.donde_dice(linea, texto, *sin).into_iter().map(|r| (r.0, r.1, *color)));
+        }
+        // Van en orden: solo los que tocan este renglón.
+        let desde = enlaces.partition_point(|t| t.hasta.0 < linea);
+        let hasta = enlaces.partition_point(|t| t.desde.0 <= linea);
+        let enlaces = enlaces.get(desde..hasta).unwrap_or_default();
         v.clear();
         for col in 0..p.columnas {
             let mut x = p.rejilla.celda_en(linea, col);
@@ -389,10 +457,8 @@ impl Terminal<'_> {
             } else if let Some(t) = c.transparentes.iter().find(|t| t.0 == x.fondo) {
                 x.fondo = con_alfa(x.fondo, t.1 * 255 / 100);
             }
-            for (texto, sin, color) in &p.marcas {
-                if p.rejilla.donde_dice(linea, texto, *sin).iter().any(|r| col >= r.0 && col <= r.1) {
-                    (x.frente, x.fondo) = c.marcas[*color];
-                }
+            for d in dichos.iter().filter(|d| col >= d.0 && col <= d.1) {
+                (x.frente, x.fondo) = c.marcas[d.2];
             }
             let aqui = (linea, col);
             let en = |t: &Trozo| aqui >= t.desde && aqui <= t.hasta;
@@ -500,7 +566,9 @@ impl Terminal<'_> {
         let op = p.op.clone();
         let d = &op.divisiones;
         self.pintar_fondo(l, marco, &perfil, solido, true);
-        self.pintar_fondo(l, texto, &perfil, solido, false);
+        if op.colores.tinte > 0 && op.colores.tinte_huecos != 100 || texto.cruzar(&marco) != texto {
+            self.pintar_fondo(l, texto, &perfil, solido, false);
+        }
         if let Some(c) = d.sobrante_color {
             // Lo que rodea al texto.
             l.llenar(Rect::nuevo(marco.x, marco.y, marco.ancho, texto.y - marco.y), c);
@@ -545,10 +613,47 @@ impl Terminal<'_> {
                     "derecha" => sobra,
                     _ => sobra / 2,
                 };
-            let antes = l.recortar(titulo_en);
+            let antes = l.recortar(titulo_en.cruzar(&l.recorte()));
             self.escribir(l, x, titulo_en.y, &s, frente, 0);
             l.recortar(antes);
         }
+    }
+
+    /// Si algo de lo que rodea o cubre la división se dibuja también sobre su
+    /// texto: entonces los renglones no se pueden rehacer solos.
+    fn tapado(&self, i: usize) -> bool {
+        let p = &self.paneles[i];
+        let (d, b, t) = (&p.op.divisiones, &p.op.barra, p.texto);
+        let derecha = p.marco.derecha() - t.derecha();
+        let aire = (t.x - p.marco.x).min(t.y - p.marco.y).min(p.marco.abajo() - t.abajo()).min(derecha);
+        let n = self.pestanas.get(self.actual).map_or(1, |t| t.ids.len());
+        let borde = if d.borde > 0 && (n > 1 || d.borde_con_una) {
+            // Lo que una esquina redonda se mete en la división.
+            self.px(d.borde).max(1) + self.px(d.borde_radio) * 3 / 10 + i32::from(d.borde_radio > 0)
+        } else {
+            0
+        };
+        let progreso = if p.op.progreso != "no" && p.progreso.0 != 0 { self.px(3).max(2) } else { 0 };
+        let barra = if b.cuando == "nunca" { 0 } else { self.px(b.separacion) + self.px(b.ancho.max(b.ancho_encima)) };
+        aire < borde.max(progreso) || derecha < barra || p.senalado.is_some() || self.destello.is_some_and(|d| d.0 == p.id)
+    }
+
+    /// La barra de lo que falta de una orden.
+    fn pintar_progreso(&self, l: &mut Lienzo<'_>, i: usize) {
+        let (p, tema) = (&self.paneles[i], self.app.tema);
+        if p.op.progreso == "no" || p.progreso.0 == 0 {
+            return;
+        }
+        let (estado, valor) = p.progreso;
+        let color = match estado {
+            2 => tema.error,
+            4 => tema.tenue,
+            _ => tema.acento,
+        };
+        let g = self.px(3).max(2);
+        let ancho = if estado == 3 { p.marco.ancho } else { p.marco.ancho * i32::from(valor) / 100 };
+        let y = if p.op.progreso == "arriba" { p.marco.y } else { p.marco.abajo() - g };
+        l.llenar(Rect::nuevo(p.marco.x, y, ancho, g), color);
     }
 
     /// La barra de desplazamiento, si cambió o la división se repintó.
@@ -583,10 +688,12 @@ impl Terminal<'_> {
         let pista_opacidad = if encima { b.pista_encima } else { b.pista_opacidad };
         let color = b.color.unwrap_or(self.app.tema.tenue);
         let color_pista = b.pista_color.unwrap_or(self.app.tema.tenue);
-        let perfil = p.perfil.clone();
         self.paneles[i].barra_pintada = firma;
+        let antes = l.recorte();
         if !entera {
-            self.pintar_fondo(l, columna, &perfil, solido, true);
+            // Debajo va el marco, no solo el fondo.
+            l.recortar(columna.cruzar(&antes));
+            self.pintar_marco(l, i, solido);
         }
         if ver {
             if pista_opacidad > 0 {
@@ -594,11 +701,16 @@ impl Terminal<'_> {
             }
             l.redondo(Rect::nuevo(pista.x, y, ancho, alto), radio, con_alfa(color, opacidad as u32 * 255 / 100));
         }
+        if !entera {
+            self.pintar_progreso(l, i);
+            l.recortar(antes);
+        }
         columna
     }
 
-    /// Dibuja la división `i` y devuelve lo que tocó.
-    fn pintar_panel(&mut self, l: &mut Lienzo<'_>, i: usize, latido: u32) -> Rect {
+    /// Dibuja la división `i` y devuelve lo que tocó. `solo_cursor`: nada cambió
+    /// más que la opacidad del cursor.
+    fn pintar_panel(&mut self, l: &mut Lienzo<'_>, i: usize, latido: u32, solo_cursor: bool) -> Rect {
         let perfil = self.paneles[i].perfil.clone();
         let ti = self.tipografia(&perfil);
         let tema = self.app.tema;
@@ -627,7 +739,6 @@ impl Terminal<'_> {
             } else {
                 p.suave = None;
             }
-            p.vistos.clear();
         }
 
         // La estela del cursor.
@@ -641,64 +752,117 @@ impl Terminal<'_> {
             p.cursor_en = (en, Instante::ahora());
         }
         let estela = p.estela.filter(|e| e.1.transcurrido().como_ms() < op.cursor.estela);
-        if p.estela.is_some() {
-            p.vistos.clear();
-            p.estela = estela;
-        }
+        p.estela = estela;
 
         let senalado = p.senalado.as_ref().map(|t| (t.desde, t.hasta, t.texto.clone()));
         let firma = [u64::from(activa), u64::from(p.campana), p.rejilla.serie_de_fotos(), u64::from(p.progreso.0) << 8 | u64::from(p.progreso.1), u64::from(destello), u64::from(self.app.foco)]
             .into_iter()
-            .fold(firma_de_texto(1, p.titulo()), mezclar_firma);
+            .fold(firma_de_texto(1, if p.titulo_en.vacio() { "" } else { p.titulo() }), mezclar_firma);
         let firma = senalado.as_ref().map_or(firma, |s| firma_de_texto(mezclar_firma(firma, s.0.0 ^ u64::from(s.0.1) << 48), &s.2));
         if firma != p.firma {
             p.firma = firma;
             p.vistos.clear();
         }
 
-        let enlaces = if op.enlaces.subrayar && op.enlaces.reconocer {
+        let filas = p.filas as usize;
+        let arriba = p.rejilla.linea(0);
+        let texto = p.texto;
+        let (columnas, ch) = (p.columnas as i32, (texto.alto / p.filas as i32).max(1));
+        let cw = (texto.ancho / columnas.max(1)).max(1);
+        let (arriba_antes, dy_antes) = core::mem::replace(&mut p.pintado_en, (arriba, dy));
+        let estela_antes = p.estela_pintada.take();
+        let en_marcha = dy != 0 || dy_antes != 0;
+        if (en_marcha || estela.is_some() || estela_antes.is_some()) && self.tapado(i) {
+            self.paneles[i].vistos.clear();
+        }
+
+        // Lo que solo cambió de sitio se corre, sin volver a escribirlo.
+        let mut sucio = Rect::default();
+        let subio = arriba as i64 - arriba_antes as i64;
+        let movido = subio != 0 || dy != dy_antes;
+        let sube = if subio.unsigned_abs() < filas as u64 { subio as i32 * ch - (dy - dy_antes) } else { texto.alto };
+        let p = &self.paneles[i];
+        let con_fotos = p.rejilla.colocadas().next().is_some();
+        let se_corre = movido
+            && p.vistos.len() == filas
+            && sube.abs() < texto.alto
+            && !(en_marcha && estela_antes.is_some())
+            && op.divisiones.logo.is_empty()
+            && !con_fotos
+            && texto.cruzar(&l.todo()) == texto
+            && !self.tapado(i)
+            && self.fondo_liso(&perfil, solido, false).is_some();
+        // Los renglones que subieron con sus píxeles.
+        let corridos = if se_corre { subio } else { 0 };
+        if se_corre {
+            correr(l, texto, sube);
+            if sube != 0 {
+                sucio = texto;
+            }
+            let (v, n) = (&mut self.paneles[i].vistos, subio.unsigned_abs() as usize);
+            if subio > 0 {
+                v.rotate_left(n);
+                v[filas - n..].iter_mut().for_each(Vec::clear);
+            } else {
+                v.rotate_right(n);
+                v[..n].iter_mut().for_each(Vec::clear);
+            }
+        } else if en_marcha && (movido || estela_antes.is_some()) {
+            self.paneles[i].vistos.iter_mut().for_each(Vec::clear);
+        }
+
+        // (fila, columnas) que se rehacen aunque digan lo mismo.
+        let mut manchas: Vec<(i64, i32, i32)> = Vec::new();
+        if let Some((a, b)) = estela_antes {
+            manchas.extend((a.1..=b.1).map(|f| (i64::from(f) - corridos, a.0 as i32, b.0 as i32)));
+        }
+        let cursor = self.cursor_de(i);
+        let latido = if activa { latido } else { 255 };
+        let pintado = cursor.map_or((0, 0, 0, 255), |((c, n), f)| (c, n, latido, f));
+        let sobra = (self.px(op.cursor.grosor_barra) - 1).max(0) / cw;
+        let p = &mut self.paneles[i];
+        let antes = p.cursor_pintado;
+        if pintado != antes || corridos != subio {
+            // Donde estaba y donde está.
+            for (c, fila) in [(antes.0, antes.1 as i64 - arriba_antes as i64 - corridos), (pintado.0, pintado.1 as i64 - arriba as i64)] {
+                manchas.push((fila, c as i32, c as i32 + sobra));
+            }
+            p.cursor_pintado = pintado;
+        }
+
+        let solo_cursor = solo_cursor
+            && !movido
+            && !en_marcha
+            && estela.is_none()
+            && estela_antes.is_none()
+            && !destello
+            && senalado.is_none()
+            && !p.vistos.is_empty();
+        // Las formas que no son el bloque no cambian ninguna celda.
+        let mismas = solo_cursor && pintado.3 != 0 && (pintado.0, pintado.1, pintado.3) == (antes.0, antes.1, antes.3);
+        let enlaces = if op.enlaces.subrayar && op.enlaces.reconocer && !mismas {
             let reglas = Reglas { prefijos: &op.enlaces.prefijos, excluidos: &op.enlaces.excluidos };
             p.rejilla.a_la_vista_de(Que::Enlace, &reglas, "")
         } else {
             Vec::new()
         };
 
-        let cursor = self.cursor_de(i);
-        let latido = if activa { latido } else { 255 };
-        let p = &mut self.paneles[i];
-        let pintado = cursor.map_or((0, 0, 0, 255), |((c, n), f)| (c, n, latido, f));
-        let filas = p.filas as usize;
-        let arriba = p.rejilla.linea(0);
-        if pintado != p.cursor_pintado {
-            // Se rehacen el renglón donde estaba y donde está.
-            for linea in [p.cursor_pintado.1, pintado.1] {
-                if let Some(v) = linea.checked_sub(arriba).and_then(|f| p.vistos.get_mut(f as usize)) {
-                    v.clear();
-                }
-            }
-            p.cursor_pintado = pintado;
-        }
-
         let inactiva = !activa;
-        let texto = p.texto;
-        let (columnas, ch) = (p.columnas as i32, (texto.alto / p.filas as i32).max(1));
-        let cw = (texto.ancho / columnas.max(1)).max(1);
         let mut v = core::mem::take(&mut self.fondo.renglon);
         // Lo que va encima de todo obliga a rehacer la división si algo cambia.
         if (destello || senalado.is_some()) && !self.paneles[i].vistos.is_empty() {
-            let cambia = (0..filas).any(|f| {
-                self.componer(i, arriba + f as u64, &enlaces, cursor, latido, inactiva, &mut v);
-                self.paneles[i].vistos.get(f) != Some(&v)
-            });
+            let cambia = !manchas.is_empty()
+                || (0..filas).any(|f| {
+                    self.componer(i, arriba + f as u64, &enlaces, cursor, latido, inactiva, &mut v);
+                    self.paneles[i].vistos.get(f) != Some(&v)
+                });
             if cambia {
                 self.paneles[i].vistos.clear();
             }
         }
         let entera = self.paneles[i].vistos.is_empty();
-        let mut sucio = Rect::default();
         if entera {
             self.pintar_marco(l, i, solido);
-            self.paneles[i].vistos.resize_with(filas, Vec::new);
             sucio = self.paneles[i].marco;
         }
         self.paneles[i].vistos.resize_with(filas, Vec::new);
@@ -706,20 +870,32 @@ impl Terminal<'_> {
         let (primera, ultima) = ((-dy).div_euclid(ch), (texto.alto - dy + ch - 1).div_euclid(ch));
         for f in primera..ultima {
             let Some(linea) = arriba.checked_add_signed(i64::from(f)) else { continue };
-            self.componer(i, linea, &enlaces, cursor, latido, inactiva, &mut v);
-            let fila = usize::try_from(f).ok().filter(|f| *f < filas);
-            if dy == 0 && fila.is_some_and(|f| self.paneles[i].vistos[f] == v) {
+            let mancha = manchas.iter().filter(|m| m.0 == i64::from(f)).map(|m| (m.1, m.2)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            if solo_cursor && mancha.is_none() {
                 continue;
             }
-            let r = Rect::nuevo(texto.x, texto.y + f * ch + dy, texto.ancho, ch).cruzar(&texto);
+            let y = texto.y + f * ch + dy;
+            let fila = usize::try_from(f).ok().filter(|f| *f < filas);
+            match fila.map(|f| &self.paneles[i].vistos[f]) {
+                Some(visto) if mismas && !visto.is_empty() => v.clone_from(visto),
+                _ => self.componer(i, linea, &enlaces, cursor, latido, inactiva, &mut v),
+            }
+            // El que asoma a medias se rehace siempre.
+            let completa = fila.filter(|_| y >= texto.y && y + ch <= texto.abajo());
+            let r = match completa {
+                Some(f) => {
+                    let Some((a, b)) = tramo_sucio(&self.paneles[i].vistos[f], &v, mancha) else { continue };
+                    Rect::nuevo(texto.x + a * cw, y, (b - a) * cw, ch)
+                }
+                None => Rect::nuevo(texto.x, y, texto.ancho, ch).cruzar(&texto),
+            };
             if r.vacio() {
                 continue;
             }
             let antes = l.recortar(r);
-            if !entera || dy != 0 {
+            if !entera {
                 self.pintar_fondo(l, r, &perfil, solido, false);
             }
-            let y = texto.y + f * ch + dy;
             for (col, c) in v.iter().enumerate() {
                 if c.fondo != 0 {
                     l.llenar(Rect::nuevo(texto.x + col as i32 * cw, y, cw, ch), c.fondo);
@@ -749,7 +925,11 @@ impl Terminal<'_> {
             self.pintar_fotos(l, i, arriba, dy, true);
             l.recortar(antes);
             if let Some(f) = fila {
-                self.paneles[i].vistos[f].clone_from(&v);
+                let visto = &mut self.paneles[i].vistos[f];
+                visto.clear();
+                if completa.is_some() {
+                    visto.extend_from_slice(&v);
+                }
             }
             sucio = sucio.unir(&r);
         }
@@ -763,28 +943,23 @@ impl Terminal<'_> {
             let destino = self.paneles[i].cursor_en.0;
             let color = op.cursor.estela_color.unwrap_or_else(|| self.color_cursor(i));
             let punto = |a: u32, b: u32, paso: i32| (a as i32 * 256 + (b as i32 - a as i32) * paso) / 256;
+            let antes = l.recortar(texto);
             for k in 0..24 {
                 let paso = avance + (256 - avance) * k / 24;
                 let x = texto.x + punto(de.0, destino.0, paso) * cw;
                 let y = texto.y + punto(de.1, destino.1, paso) * ch;
                 l.llenar(Rect::nuevo(x, y, cw, ch), con_alfa(color, 20 + 5 * k as u32));
             }
-            sucio = sucio.unir(&texto);
+            l.recortar(antes);
+            let a = (de.0.min(destino.0), de.1.min(destino.1));
+            let b = (de.0.max(destino.0), de.1.max(destino.1));
+            self.paneles[i].estela_pintada = Some((a, b));
+            let (ancho, alto) = ((b.0 - a.0 + 1) as i32 * cw, (b.1 - a.1 + 1) as i32 * ch);
+            sucio = sucio.unir(&Rect::nuevo(texto.x + a.0 as i32 * cw, texto.y + a.1 as i32 * ch, ancho, alto).cruzar(&texto));
         }
         if entera {
+            self.pintar_progreso(l, i);
             let p = &self.paneles[i];
-            if op.progreso != "no" && p.progreso.0 != 0 {
-                let (estado, valor) = p.progreso;
-                let color = match estado {
-                    2 => tema.error,
-                    4 => tema.tenue,
-                    _ => tema.acento,
-                };
-                let g = self.px(3).max(2);
-                let ancho = if estado == 3 { p.marco.ancho } else { p.marco.ancho * i32::from(valor) / 100 };
-                let y = if op.progreso == "arriba" { p.marco.y } else { p.marco.abajo() - g };
-                l.llenar(Rect::nuevo(p.marco.x, y, ancho, g), color);
-            }
             if destello {
                 let color = op.campana.color.unwrap_or(tema.acento);
                 l.llenar(p.marco, con_alfa(color, 90));
@@ -865,7 +1040,8 @@ impl Terminal<'_> {
         self.modal = Some(modal);
     }
 
-    pub(super) fn dibujar(&mut self) {
+    /// `solo_cursor`: nada cambió más que la opacidad del cursor.
+    pub(super) fn dibujar(&mut self, solo_cursor: bool) {
         let (ancho, alto) = (self.app.v.ancho.clamp(1, 8192), self.app.v.alto.clamp(1, 8192));
         if self.lamina.as_ref().is_none_or(|s| (s.ancho, s.alto) != (ancho, alto)) {
             self.lamina = None;
@@ -881,6 +1057,7 @@ impl Terminal<'_> {
         // La lámina sale de `self` mientras se pinta en ella.
         let Some(mut lamina) = self.lamina.take() else { return };
         let entera = core::mem::take(&mut self.repintar) || self.modal.is_some();
+        let solo_cursor = solo_cursor && !entera;
         self.latido = self.latido_de_ahora();
         let mut sucio = Rect::default();
         if let Some(mut l) = Lienzo::nuevo(lamina.pixeles(), ancho, alto, ancho as usize) {
@@ -894,15 +1071,20 @@ impl Terminal<'_> {
             let ids: Vec<u32> = self.pestanas.get(self.actual).map_or_else(Vec::new, |t| t.ids.clone());
             for id in ids {
                 let Some(i) = self.indice(id) else { continue };
+                if solo_cursor && id != self.activo() {
+                    continue;
+                }
                 if !self.paneles[i].marco.vacio() {
-                    sucio = sucio.unir(&self.pintar_panel(&mut l, i, self.latido));
+                    sucio = sucio.unir(&self.pintar_panel(&mut l, i, self.latido, solo_cursor));
                 }
                 let p = &self.paneles[i];
                 if p.suave.is_some() || p.estela.is_some() {
                     self.sucia = true;
                 }
             }
-            sucio = sucio.unir(&self.pintar_barra(&mut l, entera));
+            if !solo_cursor {
+                sucio = sucio.unir(&self.pintar_barra(&mut l, entera));
+            }
             self.pintar_modal(&mut l);
         }
         if let Err(f) = lamina.presentar(&self.app.esc, &self.app.v, sucio) {

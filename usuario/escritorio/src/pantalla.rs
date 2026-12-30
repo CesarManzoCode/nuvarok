@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use dibujo::Rect;
+use dibujo::cuadrilla::{Prestado, repartir};
 use entorno::codec::Escritor;
 use entorno::llamar::{Conexion, Pendiente};
 use entorno::pantallas::{Preferencia, nombra};
@@ -43,6 +44,10 @@ const OIDOS: u32 = evento::CONEXION
     | evento::RECUPERADA;
 /// Puntos por lado que se leen para comprobar una copia de la gráfica.
 const MUESTRAS: usize = 32;
+/// Los renglones que copia un hilo de una vez.
+const RENGLONES: usize = 64;
+/// Con menos píxeles que estos copia un solo hilo.
+const POCO: i64 = 128 * 1024;
 
 pub(crate) fn dice(que: &str, e: ErrorVideo) -> String {
     format!("video: {}: {}", que, e)
@@ -439,10 +444,21 @@ impl Pantalla {
     }
 
     fn escribir(s: &Superficie, lienzo: &[u32], ancho: usize, r: Rect) {
-        for y in r.y..r.abajo() {
-            let i = y as usize * ancho + r.x as usize;
-            let d = y as usize * s.datos.paso as usize + r.x as usize * 4;
-            s.escribir(d, bytes(&lienzo[i..i + r.ancho as usize]));
+        // SEGURIDAD: cada parte escribe solo sus renglones de la superficie.
+        let s = unsafe { Prestado::nuevo(s) };
+        let copiar = |parte: usize| {
+            let desde = r.y + (parte * RENGLONES) as i32;
+            for y in desde..r.abajo().min(desde + RENGLONES as i32) {
+                let i = y as usize * ancho + r.x as usize;
+                let d = y as usize * s.ver().datos.paso as usize + r.x as usize * 4;
+                s.ver().escribir(d, bytes(&lienzo[i..i + r.ancho as usize]));
+            }
+        };
+        let partes = (r.alto.max(0) as usize).div_ceil(RENGLONES);
+        if i64::from(r.ancho) * i64::from(r.alto) < POCO {
+            (0..partes).for_each(copiar);
+        } else {
+            repartir(partes, &copiar);
         }
     }
 

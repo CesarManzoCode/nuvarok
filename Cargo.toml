@@ -155,3 +155,7 @@ lto = "fat"
 debug = "line-tables-only"
 strip = false
 overflow-checks = true
+
+# Cada cuenta de cada píxel llevaba su comprobación; las de los índices siguen.
+[profile.release.package.dibujo]
+overflow-checks = false

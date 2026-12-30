@@ -3,9 +3,9 @@ id: dibujo
 tipo: declaracion
 capa: pieza
 codigo: usuario/dibujo
-depende_de: [comun]
+depende_de: [comun, biblioteca]
 decisiones: [D-015, D-019, D-029, D-063]
-errores: [E-445]
+errores: [E-445, E-451]
 zonas_protegidas:
   - ruta: usuario/dibujo/src/lib.rs#mezclar_opaco
     huella: ""
@@ -23,8 +23,7 @@ zona de recorte; nada dibuja fuera.
   suavizado y texto con la fuente 8×16 a escala entera.
 - `efectos`: degradados tramados, marco con degradado, copiar imágenes con
   opacidad y esquinas redondas, sombra suave (se calcula una vez y se pone
-  alrededor, no debajo), desenfoque en caja y desenfoque amplio (reducir a la
-  cuarta parte, tres cajas y ampliar).
+  alrededor, no debajo), desenfoque en caja.
 - `rejilla` (cada renglón tiene un número que no cambia al desplazarse, `linea`, y `texto_en` da lo que dice): el único emulador de terminal del sistema, con las secuencias de
   xterm que describe `entorno::terminal` (pantalla alterna, regiones, 256
   colores y directo, atributos, anchos dobles, líneas, consultas, ratón, foco,
@@ -40,7 +39,14 @@ zona de recorte; nada dibuja fuera.
   `capacidades` y de fábrica viene apagado (2026-12-29, escrito, sin probar en la máquina real).
 - `degradados` (lineales, radiales y cónicos), `formas` (esquinas de cualquier potencia, bordes por lado), `sombras` (de
   fuera, de dentro y resplandor), `borroso`, `filtros`, `vidrios`, `imagenes` (escalar y copiar) y `transiciones` (entre dos
-  imágenes, para los fondos) (2026-12-29, escrito, sin probar en la máquina real).
+  imágenes, para los fondos) (2026-12-29).
+- `borroso`: `Difusa` guarda lo difuminado reducido (1, 2 o 4) y lo amplía al leer cada renglón; `Cristalero` reduce, difumina
+  y ajusta por separado. Las variantes de `vidrios` que son suaves se hacen sobre lo reducido.
+- `cuadrilla`: los hilos que ayudan a dibujar. Reparte un trabajo entre dos tercios de los procesadores y no vuelve hasta
+  acabarlo; con poco trabajo, u ocupada, lo hace quien llama. `Lienzo::tira` es un lienzo de solo unos renglones de la imagen.
+
+Los hilos, lo reducido y las tablas de curvas y degradados ([E-451](../errores/E-451.md)): 2026-12-29, escrito, sin probar en
+la máquina real.
 
 `mezclar_renglon`, `tenir_renglon` y `opaco` recorren los píxeles de a cuatro
 o más con SSE2 en ensamblador, con los mismos resultados que `mezclar_opaco`
@@ -67,8 +73,9 @@ los adornos de una celda.
 - El espejo tiene que mover el cursor de la consola de forma relativa en la
   pantalla principal: la consola trae texto anterior que la rejilla no tiene.
 - Los bucles van por renglón y no reservan memoria: corren en cada cuadro.
-- `Desenfoque::aplicar` exige que la zona quepa en la imagen; si no, deja el
-  destino vacío.
+- `Cristalero::reducir` exige que la zona quepa en la imagen y esté en la cuadrícula (`Difusa::cuadrada`); si no cabe, da `false`.
+- Lo que se reparte con `Prestado` solo se lee: ni clonar un `Rc` ni tomar un `RefCell` desde una tira.
+- Se compila sin comprobar desbordes de enteros (`Cargo.toml`); los índices sí se comprueban.
 
 ## Pruebas
 Sección `escritorio` de `inicio`: compara `mezclar_opaco` con `mezclar`,

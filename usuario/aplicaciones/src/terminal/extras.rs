@@ -221,9 +221,7 @@ impl Terminal<'_> {
             }
             self.sucia = true;
         }
-        if self.latido_de_ahora() != self.latido {
-            self.sucia = true;
-        }
+        self.late |= self.latido_de_ahora() != self.latido;
         self.vencer_puntero();
         if let Some(s) = &mut self.sonando {
             if s.puesto < s.datos.len() {

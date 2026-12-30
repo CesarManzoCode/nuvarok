@@ -131,6 +131,15 @@ impl Pintura {
         }
     }
 
+    fn igual(&self, o: &Pintura) -> bool {
+        self.de.igual(&o.de)
+            && match (&self.hacia, &o.hacia) {
+                (Some((a, t)), Some((b, u))) => t == u && a.igual(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     fn vacia(&self) -> bool {
         self.hacia.is_none() && matches!(self.de, Fuente::Nada | Fuente::Color(0..=0x00ff_ffff))
     }
@@ -145,7 +154,7 @@ impl Pintura {
 }
 
 /// Una sombra de la caja (o del texto).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Capa {
     /// Sin radios ni exponente: los pone la caja al pintar.
     pub geometria: Geometria,
@@ -263,6 +272,20 @@ fn firmar(mut f: u64, texto: &str) -> u64 {
 }
 
 impl Caja {
+    /// El color, si se ve como un rectángulo de uno solo y nada más.
+    pub fn lisa(&self) -> Option<u32> {
+        let sola = self.opacidad == 100
+            && self.radio == [0; 4]
+            && self.borde == [0; 4]
+            && self.sombra.n == 0
+            && self.sombra_interior.n == 0
+            && self.desenfoque.is_none()
+            && self.filtro.is_none()
+            && self.desplazar == (0, 0)
+            && self.tamano_visto == 100;
+        self.fondo.lisa().filter(|_| sola)
+    }
+
     /// La caja de fábrica: texto claro con la letra de puntos y nada más.
     pub fn vacia(escala: i32) -> Caja {
         let escala = escala.clamp(25, 800);
@@ -484,6 +507,21 @@ impl Caja {
         cambio(Rc::make_mut(&mut self.letra));
     }
 
+    /// Si las dos se pintan igual; mira solo lo que `entre` cambia, y con la firma
+    /// lo demás.
+    fn se_ve_como(&self, o: &Caja) -> bool {
+        self.firma == o.firma
+            && (self.opacidad, self.tamano_visto, self.giro) == (o.opacidad, o.tamano_visto, o.giro)
+            && (self.borde, self.radio, self.margen, self.relleno) == (o.borde, o.radio, o.margen, o.relleno)
+            && (self.ancho, self.alto, self.desplazar, self.filtro) == (o.ancho, o.alto, o.desplazar, o.filtro)
+            && self.sombra.lista() == o.sombra.lista()
+            && self.sombra_interior.lista() == o.sombra_interior.lista()
+            && self.texto_sombra.lista() == o.texto_sombra.lista()
+            && self.fondo.igual(&o.fondo)
+            && self.color.igual(&o.color)
+            && self.borde_color.igual(&o.borde_color)
+    }
+
     /// Dónde se ve lo que ocupa `r`, con su corrimiento y su tamaño.
     pub fn vista(&self, r: Rect) -> Rect {
         let (dx, dy) = self.desplazar;
@@ -499,6 +537,12 @@ impl Caja {
     pub fn alcance(&self, r: Rect) -> Rect {
         let r = self.vista(r);
         self.sombra.lista().iter().fold(r, |a, c| a.unir(&c.geometria.alcance(r)))
+    }
+
+    /// Con las sombras de su texto, que pueden salir de la caja.
+    pub fn alcance_con_texto(&self, r: Rect) -> Rect {
+        let vista = self.vista(r);
+        self.texto_sombra.lista().iter().fold(self.alcance(r), |a, c| a.unir(&c.geometria.alcance(vista)))
     }
 
     /// Lo de dentro del borde y del relleno.
@@ -522,7 +566,7 @@ impl Caja {
 
 /// Cuántos bytes de imágenes se guardan, de las abiertas y de las escaladas.
 const IMAGENES: usize = 96 << 20;
-const SOMBRAS: usize = 48;
+const SOMBRAS: usize = 96;
 
 struct Escalada {
     ruta: Rc<str>,
@@ -567,6 +611,8 @@ pub struct Recursos {
     sombras: Vec<((Geometria, i32, i32), Rc<SombraLista>)>,
     cristalero: Cristalero,
     texto: texto::Taller,
+    /// Las cajas ya resueltas: firma de lo que se pidió y la caja, si pide algo distinto.
+    cajas: Vec<(arbol::Pedida, Option<Caja>)>,
     problemas: Vec<String>,
     casa: String,
     /// El filtro de la caja que se está pintando y cuánto lleva su película.
@@ -586,6 +632,7 @@ impl Recursos {
             sombras: Vec::new(),
             cristalero: Cristalero::default(),
             texto: texto::Taller::default(),
+            cajas: Vec::new(),
             problemas: Vec::new(),
             casa: String::new(),
             filtro: None,
@@ -601,6 +648,8 @@ impl Recursos {
         self.abiertas.clear();
         self.escaladas.clear();
         self.sombras.clear();
+        self.texto.olvidar();
+        self.cajas.clear();
         for nombre in a.objetos("curva") {
             let o = a.objeto("curva", nombre, "");
             let leida = if let Some(v) = o.texto("puntos").filter(|v| !v.is_empty()) {
@@ -755,7 +804,12 @@ impl Recursos {
     /// Vuelve a mirar las carpetas de letras; `true` si hay nuevas y por tanto
     /// hay que repintar.
     pub fn revisar_letras(&mut self) -> bool {
-        self.coleccion.revisar()
+        let hay = self.coleccion.revisar();
+        if hay {
+            self.texto.olvidar();
+            self.cajas.clear();
+        }
+        hay
     }
 
     fn abrir(&mut self, ruta: &Rc<str>) -> Option<Rc<Imagenes>> {
@@ -888,8 +942,12 @@ impl Recursos {
     fn sombra(&mut self, g: Geometria, r: Rect) -> Rc<SombraLista> {
         let (ancho, alto) = g.reducida(r.ancho, r.alto);
         let clave = (g, ancho, alto);
-        if let Some((_, s)) = self.sombras.iter().find(|(c, _)| *c == clave) {
-            return s.clone();
+        // La recién usada queda al final: las de una transición no echan a las fijas.
+        if let Some(k) = self.sombras.iter().rposition(|(c, _)| *c == clave) {
+            let guardada = self.sombras.remove(k);
+            let s = guardada.1.clone();
+            self.sombras.push(guardada);
+            return s;
         }
         let s = Rc::new(SombraLista::nueva(g, r.ancho, r.alto));
         if self.sombras.len() >= SOMBRAS {
@@ -922,17 +980,7 @@ fn pintar_sombras(l: &mut Lienzo<'_>, r: Rect, c: &Caja, s: &Sombras, parte: u32
 pub fn pintar(l: &mut Lienzo<'_>, r: Rect, c: &Caja, recursos: &mut Recursos) {
     recursos.atender(c);
     // Un color liso, sin nada más, cuesta lo que llenar el rectángulo.
-    if let Some(color) = c.fondo.lisa()
-        && c.opacidad == 100
-        && c.radio == [0; 4]
-        && c.borde == [0; 4]
-        && c.sombra.n == 0
-        && c.sombra_interior.n == 0
-        && c.desenfoque.is_none()
-        && c.filtro.is_none()
-        && c.desplazar == (0, 0)
-        && c.tamano_visto == 100
-    {
+    if let Some(color) = c.lisa() {
         if color >> 24 != 0 {
             l.llenar(r, color);
         }

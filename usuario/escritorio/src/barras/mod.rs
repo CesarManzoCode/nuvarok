@@ -30,6 +30,8 @@ use tarjeta::Clase;
 pub const PRIMERA_CAPA: u64 = 1 << 32;
 const MAX_BARRAS: usize = 16;
 const MAX_MODULOS: usize = 96;
+/// Lado de los trozos en que se busca lo que cambió de una imagen.
+const TROZO: usize = 32;
 /// Cuánto se deja el ratón quieto para el texto emergente.
 const ESPERA_EMERGENTE: u64 = 600_000_000;
 /// Cuánto aguanta una tarjeta después de salir de ella.
@@ -100,8 +102,8 @@ pub struct Barra {
     pub reservar: bool,
     pub nivel: Nivel,
     pub entrada: bool,
-    /// Los huecos de cada módulo tal como se colocaron.
-    rects: Vec<(u64, Rect)>,
+    /// Con qué se armó: su árbol, su pantalla y si quedó escondida.
+    compuesta: Option<(Nodo, Rect, bool)>,
     encima: u64,
 }
 
@@ -116,15 +118,56 @@ pub struct Tarjeta {
     cerrar_en: u64,
     pub puesta: bool,
     nivel_menu: bool,
+    /// Con qué se armó: su árbol y su pantalla.
+    compuesta: Option<(Nodo, Rect)>,
+}
+
+impl Barra {
+    /// Escondida no hay nada que mover ni que pintar.
+    fn a_la_vista(&self) -> bool {
+        self.compuesta.as_ref().is_some_and(|c| !c.2)
+    }
 }
 
 /// Qué hacer con la capa.
 pub enum Cambio {
     Nada,
     Poner(Contenido),
-    /// Repintar esas zonas de la que hay (vacío: toda).
-    Repintar(Vec<Rect>),
+    /// La misma capa en el mismo sitio con otra imagen (`diferencias`).
+    Repintar(Contenido),
     Quitar,
+}
+
+/// Dónde difieren dos imágenes, por trozos de su lado más largo: lo que cambia en
+/// las dos puntas de una barra son dos zonas, no la barra entera.
+pub fn diferencias(a: &Contenido, b: &Contenido) -> Vec<Rect> {
+    if (a.ancho, a.alto, a.pixeles.len()) != (b.ancho, b.alto, b.pixeles.len()) {
+        return alloc::vec![Rect::nuevo(0, 0, b.ancho, b.alto)];
+    }
+    let acostada = b.ancho >= b.alto;
+    let ancho = b.ancho.max(1) as usize;
+    let mut trozos = alloc::vec![Rect::default(); b.ancho.max(b.alto).max(0) as usize / TROZO + 1];
+    for (y, (f, g)) in a.pixeles.chunks(ancho).zip(b.pixeles.chunks(ancho)).enumerate() {
+        if f == g {
+            continue;
+        }
+        for (k, (f, g)) in f.chunks(TROZO).zip(g.chunks(TROZO)).enumerate() {
+            let Some(desde) = f.iter().zip(g).position(|(p, q)| p != q) else { continue };
+            let hasta = f.iter().zip(g).rposition(|(p, q)| p != q).unwrap_or(desde);
+            let r = Rect::nuevo((k * TROZO + desde) as i32, y as i32, (hasta - desde) as i32 + 1, 1);
+            if let Some(t) = trozos.get_mut(if acostada { k } else { y / TROZO }) {
+                *t = t.unir(&r);
+            }
+        }
+    }
+    let mut zonas: Vec<Rect> = Vec::new();
+    for t in trozos.into_iter().filter(|t| !t.vacio()) {
+        match zonas.last_mut() {
+            Some(z) if (if acostada { t.x - z.derecha() } else { t.y - z.abajo() }) < TROZO as i32 => *z = z.unir(&t),
+            _ => zonas.push(t),
+        }
+    }
+    zonas
 }
 
 #[derive(Default)]
@@ -228,7 +271,7 @@ impl Barras {
                         _ => Nivel::Arriba,
                     },
                     entrada: !superpuesta,
-                    rects: Vec::new(),
+                    compuesta: None,
                     encima: 0,
                 });
             }
@@ -304,9 +347,22 @@ impl Barras {
 
     /// Vuelve a armar la barra `i` sobre `pantalla` y dice qué hacer con su capa.
     pub fn componer(&mut self, i: usize, c: &Contexto<'_>, pantalla: Rect, l: &mut Lienzos<'_>) -> Cambio {
-        let mut b_vista = core::mem::take(&mut self.barras[i].vista);
         let b = &self.barras[i];
         let a = c.ajustes;
+        let o = a.objeto("barra", &b.nombre, "");
+        let contenido_propio = o.texto("largo") == Some("contenido");
+        let ocultar = o.texto("ocultar").unwrap_or("no");
+        let modo = self.a_mano.iter().find(|x| x.0 == b.nombre).and_then(|x| x.2.as_deref()).or_else(|| o.texto("modo"));
+        let tapada = ocultar == "ventanas" && c.mundo.ventanas.iter().any(|w| w.espacio == c.mundo.actual && !w.minimizada);
+        let oculta = (modo == Some("oculta") || ocultar == "sola" || tapada) && !b.asomada && self.tarjeta.as_ref().is_none_or(|t| t.barra != b.id);
+        let arbol = self.arbol(b, c, contenido_propio);
+        let previa = b.compuesta.as_ref().filter(|p| (p.1, p.2) == (pantalla, oculta));
+        if previa.is_some_and(|p| p.0 == arbol) {
+            return Cambio::Nada;
+        }
+        let antes = previa.map(|_| b.rect);
+        let mut b_vista = core::mem::take(&mut self.barras[i].vista);
+        let b = &self.barras[i];
         let o = a.objeto("barra", &b.nombre, "");
         let caja = Caja::de(&o, l.escala, l.recursos);
         let px = |n: i64| (n * i64::from(l.escala) / 100).clamp(0, 16384) as i32;
@@ -322,7 +378,7 @@ impl Barras {
         let largo = match o.texto("largo").unwrap_or("completo") {
             "completo" => toda,
             "contenido" => {
-                let mut raiz = self.arbol(b, c, true);
+                let mut raiz = arbol.clone();
                 raiz.crece = false;
                 raiz.hijos.retain(|h| h.tipo == "zona");
                 let ms = l.ahora / 1_000_000;
@@ -334,8 +390,7 @@ impl Barras {
             },
         };
         let ms = l.ahora / 1_000_000;
-        let contenido_propio = o.texto("largo") == Some("contenido");
-        let (ancho, alto) = b_vista.poner(self.arbol(b, c, contenido_propio), hueco(largo), a, l.recursos, l.escala, ms);
+        let (ancho, alto) = b_vista.poner(arbol.clone(), hueco(largo), a, l.recursos, l.escala, ms);
         if !contenido_propio {
             // Si el centro pisa una orilla, se ponen los tres uno tras otro.
             let zona = |z: u64| b_vista.rect_de(CLAVE_ZONA + z).unwrap_or_default();
@@ -357,10 +412,6 @@ impl Barras {
             Lado::Derecha => (pantalla.derecha() - ancho, pantalla.y + corrido),
         };
         let mut rect = Rect::nuevo(x, y, ancho, alto);
-        let ocultar = o.texto("ocultar").unwrap_or("no");
-        let modo = self.a_mano.iter().find(|x| x.0 == b.nombre).and_then(|x| x.2.as_deref()).or_else(|| o.texto("modo"));
-        let tapada = ocultar == "ventanas" && c.mundo.ventanas.iter().any(|w| w.espacio == c.mundo.actual && !w.minimizada);
-        let oculta = (modo == Some("oculta") || ocultar == "sola" || tapada) && !b.asomada && self.tarjeta.as_ref().is_none_or(|t| t.barra != b.id);
         let grueso = if vertical { ancho } else { alto };
         if oculta {
             // Queda una tira en la orilla para llamarla.
@@ -371,28 +422,16 @@ impl Barras {
                 Lado::Derecha => (rect.x, rect.ancho) = (rect.derecha() - 2, 2),
             }
         }
-        let claves: Vec<u64> = (0..self.modulos.len()).map(|m| (m as u64 + 1) << 32).collect();
-        let rects: Vec<(u64, Rect)> = claves.iter().filter_map(|&k| Some((k, b_vista.rect_de(k)?))).collect();
-        let igual = !oculta && rect == b.rect && rects == b.rects;
-        let cambiados: Vec<Rect> = if igual {
-            rects
-                .iter()
-                .filter(|(k, _)| {
-                    let m = &self.modulos[(k >> 32) as usize - 1];
-                    modulos::nodo(&self.modulos, (k >> 32) as usize - 1, c, vertical, 0) != m.puesto
-                })
-                .map(|r| r.1)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let b = &mut self.barras[i];
-        (b.vista, b.rect, b.rects, b.grosor) = (b_vista, rect, rects, if oculta { 0 } else { grueso });
+        (b.vista, b.rect, b.grosor) = (b_vista, rect, if oculta { 0 } else { grueso });
+        b.compuesta = Some((arbol, pantalla, oculta));
         if rect.vacio() {
             return Cambio::Quitar;
         }
-        if igual {
-            return if cambiados.is_empty() { Cambio::Nada } else { Cambio::Repintar(cambiados) };
+        let misma = antes == Some(rect);
+        // La tira que queda de una escondida es siempre igual.
+        if misma && oculta {
+            return Cambio::Nada;
         }
         let mut contenido = Contenido {
             pixeles: alloc::vec![if oculta { 0x0100_0000 } else { 0 }; (rect.ancho.max(0) as usize) * (rect.alto.max(0) as usize)],
@@ -404,16 +443,7 @@ impl Barras {
             let id = self.barras[i].id;
             self.pintar(id, &mut contenido, l.recursos, &[]);
         }
-        Cambio::Poner(contenido)
-    }
-
-    /// Guarda lo que quedó puesto de cada módulo, para saber luego qué cambió.
-    pub fn anotar(&mut self, c: &Contexto<'_>) {
-        for i in 0..self.modulos.len() {
-            let vertical = self.barras.iter().any(|b| b.lado.vertical() && b.zonas.iter().any(|z| z.contains(&i)));
-            let n = modulos::nodo(&self.modulos, i, c, vertical, 0);
-            self.modulos[i].puesto = n;
-        }
+        if misma { Cambio::Repintar(contenido) } else { Cambio::Poner(contenido) }
     }
 
     /// Pinta la barra o la tarjeta de la capa `id`; `zonas` vacío = toda.
@@ -465,7 +495,7 @@ impl Barras {
     /// Las transiciones en curso: lo que hay que repintar de cada capa.
     pub fn animar(&mut self, ahora_ms: u64) -> Vec<(u64, Rect)> {
         let mut r: Vec<(u64, Rect)> =
-            self.barras.iter_mut().filter_map(|b| Some((b.id, b.vista.avanzar(ahora_ms)?))).collect();
+            self.barras.iter_mut().filter(|b| b.a_la_vista()).filter_map(|b| Some((b.id, b.vista.avanzar(ahora_ms)?))).collect();
         if let Some(t) = &mut self.tarjeta
             && let Some(z) = t.vista.avanzar(ahora_ms)
         {
@@ -475,10 +505,10 @@ impl Barras {
     }
 
     pub fn en_marcha(&self) -> bool {
-        self.barras.iter().any(|b| b.vista.en_marcha()) || self.tarjeta.as_ref().is_some_and(|t| t.vista.en_marcha())
+        self.barras.iter().any(|b| b.a_la_vista() && b.vista.en_marcha()) || self.tarjeta.as_ref().is_some_and(|t| t.vista.en_marcha())
     }
 
-    /// Arma la tarjeta junto a su módulo; `None` si no tiene nada.
+    /// Arma la tarjeta junto a su módulo; `None` si no tiene nada o sigue igual.
     pub fn componer_tarjeta(&mut self, c: &Contexto<'_>, pantalla: impl Fn(usize) -> Rect, l: &mut Lienzos<'_>) -> Option<(Cambio, usize)> {
         let t = self.tarjeta.as_mut()?;
         let Some(b) = self.barras.iter().find(|b| b.id == t.barra) else {
@@ -491,7 +521,12 @@ impl Barras {
             return None;
         };
         let ms = l.ahora / 1_000_000;
-        let (ancho, alto) = t.vista.poner(raiz, (p.ancho / 2, p.alto * 3 / 4), c.ajustes, l.recursos, l.escala, ms);
+        let igual = t.compuesta.as_ref().is_some_and(|x| x.0 == raiz && x.1 == p);
+        let (ancho, alto) = if igual {
+            (t.rect.ancho, t.rect.alto)
+        } else {
+            t.vista.poner(raiz.clone(), (p.ancho / 2, p.alto * 3 / 4), c.ajustes, l.recursos, l.escala, ms)
+        };
         let junto = b.vista.rect_de((t.modulo as u64 + 1) << 32).unwrap_or_default();
         let (cx, cy) = (b.rect.x + junto.x + junto.ancho / 2, b.rect.y + junto.y + junto.alto / 2);
         let dentro = |v: i32, desde: i32, hasta: i32| v.min(hasta).max(desde);
@@ -501,8 +536,12 @@ impl Barras {
             Lado::Izquierda => (b.rect.derecha(), cy - alto / 2),
             Lado::Derecha => (b.rect.x - ancho, cy - alto / 2),
         };
-        t.rect = Rect::nuevo(dentro(x, p.x, p.derecha() - ancho), dentro(y, p.y, p.abajo() - alto), ancho, alto);
-        t.puesta = true;
+        let rect = Rect::nuevo(dentro(x, p.x, p.derecha() - ancho), dentro(y, p.y, p.abajo() - alto), ancho, alto);
+        let en_su_sitio = t.compuesta.is_some() && rect == t.rect;
+        if igual && en_su_sitio {
+            return None;
+        }
+        (t.rect, t.puesta, t.compuesta) = (rect, true, Some((raiz, p)));
         let (id, pant) = (t.id, b.pantalla);
         let mut contenido = Contenido {
             pixeles: alloc::vec![0; (ancho.max(0) as usize) * (alto.max(0) as usize)],
@@ -511,7 +550,7 @@ impl Barras {
             translucido: true,
         };
         self.pintar(id, &mut contenido, l.recursos, &[]);
-        Some((Cambio::Poner(contenido), pant))
+        Some((if en_su_sitio { Cambio::Repintar(contenido) } else { Cambio::Poner(contenido) }, pant))
     }
 
     fn abrir_tarjeta(&mut self, barra: u64, modulo: usize, clase: Clase) {
@@ -519,7 +558,18 @@ impl Barras {
         let id = previa.as_ref().map_or_else(|| self.capa_nueva(), |t| t.id);
         let puesta = previa.is_some_and(|t| t.puesta);
         let nivel_menu = matches!(clase, Clase::Menu);
-        self.tarjeta = Some(Tarjeta { barra, modulo, clase, vista: Vista::default(), id, rect: Rect::default(), cerrar_en: u64::MAX, puesta, nivel_menu });
+        self.tarjeta = Some(Tarjeta {
+            barra,
+            modulo,
+            clase,
+            vista: Vista::default(),
+            id,
+            rect: Rect::default(),
+            cerrar_en: u64::MAX,
+            puesta,
+            nivel_menu,
+            compuesta: None,
+        });
         self.sucio = true;
     }
 
@@ -641,14 +691,15 @@ impl Barras {
         }
     }
 
-    /// El ratón en la capa `id`, en su esquina.
-    pub fn raton(&mut self, id: u64, x: i32, y: i32, s: Raton, c: &Contexto<'_>, ahora: u64) -> (Vec<Efecto>, bool) {
+    /// El ratón en la capa `id`, en su esquina. Lo que se ve distinto lo dice
+    /// luego `animar`.
+    pub fn raton(&mut self, id: u64, x: i32, y: i32, s: Raton, c: &Contexto<'_>, ahora: u64) -> Vec<Efecto> {
         let mut e = Vec::new();
         if self.tarjeta.as_ref().is_some_and(|t| t.id == id) {
-            let cambio = self.en_tarjeta(x, y, s, c, ahora, &mut e);
-            return (e, cambio);
+            self.en_tarjeta(x, y, s, c, ahora, &mut e);
+            return e;
         }
-        let Some(n) = self.barras.iter().position(|b| b.id == id) else { return (e, false) };
+        let Some(n) = self.barras.iter().position(|b| b.id == id) else { return e };
         let b = &mut self.barras[n];
         let pulsable = |x, y| b.vista.golpe(x, y).filter(|k| *k >= 1 << 32);
         // Un módulo se alcanza en todo el grueso de la barra: en el borde de la
@@ -656,10 +707,9 @@ impl Barras {
         let (cx, cy) = if b.lado.vertical() { (b.rect.ancho / 2, y) } else { (x, b.rect.alto / 2) };
         let clave = pulsable(x, y).or_else(|| pulsable(cx, cy)).unwrap_or(0);
         let modulo = (clave >> 32).checked_sub(1).map(|i| i as usize).filter(|i| *i < self.modulos.len());
-        let mut cambio = false;
         match s {
             Raton::Mover => {
-                cambio = b.vista.puntero(Some((x, y)), self.apretado.is_some());
+                b.vista.puntero(Some((x, y)), self.apretado.is_some());
                 b.esconder_en = u64::MAX;
                 if !b.asomada {
                     b.asomada = true;
@@ -682,7 +732,7 @@ impl Barras {
                 self.barras[n].encima = clave;
             }
             Raton::Salir => {
-                cambio = b.vista.puntero(None, false);
+                b.vista.puntero(None, false);
                 b.encima = 0;
                 let espera = c.ajustes.objeto("barra", &b.nombre, "").entero("ocultar_ms", 500).clamp(0, 60_000) as u64;
                 b.esconder_en = ahora + espera * 1_000_000;
@@ -695,21 +745,21 @@ impl Barras {
                 self.cajon(None);
             }
             Raton::Apretar(boton) => {
-                cambio = b.vista.puntero(Some((x, y)), true);
+                b.vista.puntero(Some((x, y)), true);
                 self.emergente_en = None;
                 self.apretado = Some((id, clave, boton));
             }
             Raton::Soltar(soltado) => {
-                cambio = b.vista.puntero(Some((x, y)), false);
-                let Some((de, donde, cual)) = self.apretado.take() else { return (e, cambio) };
+                b.vista.puntero(Some((x, y)), false);
+                let Some((de, donde, cual)) = self.apretado.take() else { return e };
                 if de != id || cual != soltado {
-                    return (e, cambio);
+                    return e;
                 }
                 if donde != clave {
                     self.arrastre(donde, clave, c, &mut e);
-                    return (e, cambio);
+                    return e;
                 }
-                let Some(i) = modulo else { return (e, cambio) };
+                let Some(i) = modulo else { return e };
                 self.pulsar(id, i, clave, cual, c, ahora, &mut e);
             }
             Raton::Rueda(pasos) => {
@@ -729,7 +779,7 @@ impl Barras {
                 }
             }
         }
-        (e, cambio)
+        e
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -809,36 +859,34 @@ impl Barras {
         self.barras.iter().find(|b| b.id == id)?.vista.forma()
     }
 
-    fn en_tarjeta(&mut self, x: i32, y: i32, s: Raton, c: &Contexto<'_>, ahora: u64, e: &mut Vec<Efecto>) -> bool {
-        let Some(t) = &mut self.tarjeta else { return false };
+    fn en_tarjeta(&mut self, x: i32, y: i32, s: Raton, c: &Contexto<'_>, ahora: u64, e: &mut Vec<Efecto>) {
+        let Some(t) = &mut self.tarjeta else { return };
         let clave = t.vista.golpe(x, y).unwrap_or(0);
         let (modulo, clase) = (t.modulo, t.clase);
         match s {
             Raton::Mover => {
                 t.cerrar_en = u64::MAX;
-                let cambio = t.vista.puntero(Some((x, y)), self.apretado.is_some());
+                t.vista.puntero(Some((x, y)), self.apretado.is_some());
                 if clase == Clase::Deslizador && self.apretado.is_some_and(|a| a.1 == tarjeta::PISTA) {
                     self.arrastrar_pista(x, c, e);
                 }
-                cambio
             }
             Raton::Salir => {
                 t.cerrar_en = ahora + if t.nivel_menu { ESPERA_CIERRE * 3 } else { ESPERA_CIERRE };
-                t.vista.puntero(None, false)
+                t.vista.puntero(None, false);
             }
             Raton::Apretar(_) => {
-                let cambio = t.vista.puntero(Some((x, y)), true);
+                t.vista.puntero(Some((x, y)), true);
                 self.apretado = Some((t.id, clave, boton::IZQUIERDO));
                 if clave == tarjeta::PISTA && clase == Clase::Deslizador {
                     self.arrastrar_pista(x, c, e);
                 }
-                cambio
             }
             Raton::Soltar(_) => {
-                let cambio = t.vista.puntero(Some((x, y)), false);
+                t.vista.puntero(Some((x, y)), false);
                 let apretada = self.apretado.take().map(|a| a.1);
                 if apretada != Some(clave) {
-                    return cambio;
+                    return;
                 }
                 match (clase, clave) {
                     (Clase::Calendario(n), tarjeta::ANTERIOR) => self.mes(n - 1),
@@ -853,16 +901,12 @@ impl Barras {
                     }
                     _ => {}
                 }
-                cambio
             }
-            Raton::Rueda(pasos) => {
-                match clase {
-                    Clase::Calendario(n) => self.mes(n - pasos.signum()),
-                    Clase::Deslizador => drop(self.mover(modulo, c, pasos, e)),
-                    _ => {}
-                }
-                false
-            }
+            Raton::Rueda(pasos) => match clase {
+                Clase::Calendario(n) => self.mes(n - pasos.signum()),
+                Clase::Deslizador => drop(self.mover(modulo, c, pasos, e)),
+                _ => {}
+            },
         }
     }
 

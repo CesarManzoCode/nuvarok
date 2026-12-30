@@ -2,13 +2,17 @@
 //! fondo y su versión desenfocada se calculan una vez, y el resto se recorre
 //! por renglones. Nunca lee la memoria de video.
 
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use aspecto::Fuente as DePintura;
 use aspecto::Pintura;
-use dibujo::borroso::{Cristal, Cristalero};
+use dibujo::borroso::{Cristal, Cristalero, Difusa};
+use dibujo::cuadrilla::{Prestado, por_tiras};
 use dibujo::degradados::Tinta;
-use dibujo::efectos::{Desenfoque, Imagen, Sentido, Sombra, color_entre};
+use dibujo::efectos::{Imagen, Sentido, Sombra, color_entre};
 use dibujo::filtros::Filtro;
 use dibujo::formas::{CIRCULO, Forma, Trazo};
 use dibujo::imagenes;
@@ -32,6 +36,12 @@ const CON_SOMBRA: u32 = 96;
 const DE_HIJAS: u64 = 9 << 32;
 /// Sombras y resplandores distintos que se guardan.
 const GUARDADAS: usize = 8;
+/// Renglones que un hilo compone de una vez.
+const TIRA: usize = 40;
+/// Píxeles que se llevan juntos al difuminar.
+const TROZO: usize = 256;
+/// Con menos píxeles por pintar que estos lo hace un solo hilo.
+const POCO: i64 = 64 * 1024;
 
 /// Todo lo que hay que dibujar en un cuadro de una pantalla.
 #[derive(Clone, Copy)]
@@ -104,11 +114,6 @@ fn escalado(r: Rect, escala: i32) -> Rect {
     let de = |v: i32| ((i64::from(v) * i64::from(escala.clamp(0, 16 << 16))) >> 16) as i32;
     let (ancho, alto) = (de(r.ancho), de(r.alto));
     Rect::nuevo(r.x + (r.ancho - ancho) / 2, r.y + (r.alto - alto) / 2, ancho, alto)
-}
-
-/// Si es el desenfoque de siempre, que tiene su camino rápido.
-fn de_siempre(c: &Cristal) -> bool {
-    (c.tamano, c.pasadas, c.ruido, c.contraste, c.brillo, c.viveza) == (12, 3, 0, 100, 100, 0)
 }
 
 impl<'a> Escena<'a> {
@@ -265,15 +270,23 @@ fn recortado(r: Rect, i: &Item) -> Rect {
 }
 
 /// Lo difuminado bajo una ventana, una capa o una hija.
+#[derive(Default)]
 struct Trasero {
     id: u64,
     rect: Rect,
-    pixeles: Vec<u32>,
-    /// La imagen reducida de la que salieron: si no cambia, tampoco ellos.
+    /// `rect` en la cuadrícula de lo reducido.
+    zona: Rect,
+    /// Lo de debajo reducido: si no cambia, tampoco lo que sale de ello.
     reducida: Vec<u32>,
+    base: Difusa,
+    /// `base` con su variante, reducida o, si no es suave, entera.
+    vestida: Difusa,
+    entera: Vec<u32>,
     /// Sale del fondo de pantalla y no de lo ya compuesto.
     del_fondo: bool,
     vale: bool,
+    /// Falta volver a poner la variante.
+    por_vestir: bool,
     usado: bool,
 }
 
@@ -281,8 +294,8 @@ struct Trasero {
 #[derive(Default)]
 struct Guardado {
     /// Radio, alfa y su sombra.
-    sombras: Vec<(i32, u8, Sombra)>,
-    resplandores: Vec<SombraLista>,
+    sombras: Vec<(i32, u8, Rc<Sombra>)>,
+    resplandores: Vec<Rc<SombraLista>>,
 }
 
 /// Lo que se le hace a la pantalla entera cuando ya está compuesta.
@@ -313,21 +326,20 @@ pub struct Compositor {
     lienzo: Vec<u32>,
     fondo: Vec<u32>,
     /// El fondo desenfocado (vacío si no se desenfoca).
-    borroso: Vec<u32>,
-    desenfoque: Desenfoque,
+    borroso: Difusa,
+    /// Lo recién reducido, hasta saber si cambió.
+    nueva: Difusa,
     cristalero: Cristalero,
     cristal: Cristal,
     guardado: Guardado,
     traseros: Vec<Trasero>,
-    /// Donde se pinta una ventana que luego se copia girada o deformada.
-    aparte: Vec<u32>,
-    /// Donde se hace la variante del desenfoque.
+    /// Donde se pintan las ventanas que luego se copian giradas o deformadas.
+    apartes: Vec<Vec<u32>>,
+    /// Donde se hace una variante sin reducir.
     vidrio: Vec<u32>,
-    toques: Vec<Toque>,
     /// Lo que se muestra si a lo compuesto se le hace algo más (vacío si no).
     salida: Vec<u32>,
     rematado: (i32, (i64, i64), Option<Filtro>),
-    taller: Option<sombreador::Taller>,
 }
 
 fn pedir(n: usize) -> Option<Vec<u32>> {
@@ -353,18 +365,16 @@ impl Compositor {
             alto: alto.max(1),
             lienzo: pedir(n)?,
             fondo: pedir(n)?,
-            borroso: Vec::new(),
-            desenfoque: Desenfoque::default(),
+            borroso: Difusa::default(),
+            nueva: Difusa::default(),
             cristalero: Cristalero::default(),
             cristal: Cristal::default(),
             guardado: Guardado::default(),
             traseros: Vec::new(),
-            aparte: Vec::new(),
+            apartes: Vec::new(),
             vidrio: Vec::new(),
-            toques: Vec::new(),
             salida: Vec::new(),
             rematado: (65536, (0, 0), None),
-            taller: None,
         };
         c.vestir(estilo);
         Some(c)
@@ -394,28 +404,29 @@ impl Compositor {
         });
     }
 
-    /// `f` pinta el fondo de pantalla, que tiene que quedar opaco. Quien llama ensucia
-    /// la pantalla entera.
-    pub fn cambiar_fondo(&mut self, desenfocar: bool, f: impl FnOnce(&mut Lienzo<'_>)) {
-        if let Some(mut l) = Lienzo::nuevo(&mut self.fondo, self.ancho as u32, self.alto as u32, self.ancho as usize) {
-            f(&mut l);
+    /// `f` pinta el fondo de pantalla, que tiene que quedar opaco, y se llama a la vez
+    /// para varias tiras. Quien llama ensucia la pantalla entera.
+    pub fn cambiar_fondo(&mut self, desenfocar: bool, f: impl Fn(&mut Lienzo<'_>)) {
+        let (ancho, alto, todo) = (self.ancho, self.alto, self.pantalla());
+        // SEGURIDAD: los que pintan fondos solo leen imágenes y degradados ya hechos.
+        let f = unsafe { Prestado::nuevo(f) };
+        por_tiras(&mut self.fondo, ancho as usize * TIRA, |i, trozo| {
+            (f.ver())(&mut Lienzo::tira(trozo, ancho, alto, (i * TIRA) as i32));
+        });
+        for t in self.traseros.iter_mut().filter(|t| t.del_fondo) {
+            t.vale = false;
         }
-        let (paso, todo) = (self.ancho as usize, self.pantalla());
-        if !desenfocar {
-            self.borroso = Vec::new();
-        } else if de_siempre(&self.cristal) {
-            self.desenfoque.aplicar(&self.fondo, paso, todo, &mut self.borroso);
+        if desenfocar && self.cristalero.reducir(&self.fondo, ancho as usize, todo, &self.cristal, &mut self.borroso) {
+            self.cristalero.desenfocar(&mut self.borroso, &self.cristal);
         } else {
-            self.borroso.clear();
-            if let Some(p) = self.cristalero.aplicar(&self.fondo, paso, todo, &self.cristal) {
-                self.borroso.extend_from_slice(p);
-            }
+            self.borroso = Difusa::default();
         }
     }
 
-    /// Si algo de lo pintado se mueve solo: dónde, para ensuciarlo en cada cuadro.
-    pub fn vivos(&self) -> impl Iterator<Item = Rect> + '_ {
-        self.traseros.iter().map(|t| t.rect)
+    /// Lo que se difumina con una variante, para ensuciarlo si se mueve sola: quién es
+    /// y dónde está.
+    pub fn vivos(&self) -> impl Iterator<Item = (u64, Rect)> + '_ {
+        self.traseros.iter().map(|t| (t.id, t.rect))
     }
 
     /// Antes de pintar: lo que se desenfoca sobre otras ventanas necesita que
@@ -424,43 +435,65 @@ impl Compositor {
         // Lo que deja de desenfocarse se olvida: lo de abajo puede cambiar.
         self.traseros.iter_mut().for_each(|t| t.usado = false);
         if escena.estilo.desenfoque && !escena.escondido() {
-            let con_variante = escena.estilo.efectos.desenfoque.variante != Variante::Ninguna;
+            let variante = escena.estilo.efectos.desenfoque.variante;
+            let con_variante = variante != Variante::Ninguna;
+            let nitido = !variante.suave() && (variante.viva() || variante.dura() != 0);
             // En el orden en que se pintan: lo de abajo decide antes que lo de encima.
-            for p in escena.capas(Nivel::Fondo, Nivel::Abajo).filter(|p| escena.difumina_capa(p)) {
-                self.preparar_capa(escena, p, con_variante, danos);
+            let mut debajo = Vec::new();
+            for p in escena.capas(Nivel::Fondo, Nivel::Abajo) {
+                let otras = escena.capas(Nivel::Fondo, Nivel::Abajo).take_while(|q| q.capa.id != p.capa.id);
+                let solo = !otras.into_iter().any(|q| !q.visto.cruzar(&p.visto).vacio());
+                if escena.difumina_capa(p) && (con_variante || !solo) {
+                    self.preparar_uno(p.capa.id, escena.aqui(p.visto), solo || p.regla.del_fondo, nitido, &debajo, danos);
+                }
+                debajo.push(p.capa.id);
             }
             for (n, i) in escena.items.iter().enumerate() {
-                let Some(c) = escena.cara(i).filter(|c| c.difumina) else { continue };
-                if con_variante || (!c.del_fondo && escena.hay_debajo(n, i.rect)) {
-                    self.preparar_uno(u64::from(i.id), escalado(i.rect, i.escala), c.del_fondo, danos);
+                let id = u64::from(i.id);
+                if let Some(c) = escena.cara(i).filter(|c| c.difumina) {
+                    let del_fondo = c.del_fondo || !escena.hay_debajo(n, i.rect);
+                    if con_variante || !del_fondo {
+                        self.preparar_uno(id, escalado(i.rect, i.escala), del_fondo, nitido, &debajo, danos);
+                    }
                 }
+                debajo.push(id);
             }
-            for p in escena.capas(Nivel::Arriba, Nivel::Arriba).filter(|p| escena.difumina_capa(p)) {
+            for p in escena.capas(Nivel::Arriba, Nivel::Arriba) {
                 // Sin ventanas debajo, como la barra casi siempre, vale el del fondo.
-                if con_variante || escena.hay_debajo(escena.items.len(), escena.aqui(p.visto)) {
-                    self.preparar_capa(escena, p, con_variante, danos);
+                let solo = !escena.hay_debajo(escena.items.len(), escena.aqui(p.visto));
+                if escena.difumina_capa(p) && (con_variante || !solo) {
+                    if solo {
+                        self.preparar_uno(p.capa.id, escena.aqui(p.visto), true, nitido, &debajo, danos);
+                    } else {
+                        self.preparar_capa(escena, p, con_variante, nitido, &debajo, danos);
+                    }
                 }
+                debajo.push(p.capa.id);
             }
-            if escena.estilo.efectos.desenfoque.hijas {
-                for (n, (r, _)) in escena.hijas.iter().enumerate().filter(|(_, h)| h.1.translucido) {
-                    self.preparar_uno(DE_HIJAS + n as u64, *r, false, danos);
+            for (n, (r, c)) in escena.hijas.iter().enumerate() {
+                if escena.estilo.efectos.desenfoque.hijas && c.translucido {
+                    self.preparar_uno(DE_HIJAS + n as u64, *r, false, nitido, &debajo, danos);
                 }
+                debajo.push(DE_HIJAS + n as u64);
             }
-            for p in escena.capas(Nivel::Encima, Nivel::Bloqueo).filter(|p| escena.difumina_capa(p)) {
-                self.preparar_capa(escena, p, con_variante, danos);
+            for p in escena.capas(Nivel::Encima, Nivel::Bloqueo) {
+                if escena.difumina_capa(p) {
+                    self.preparar_capa(escena, p, con_variante, nitido, &debajo, danos);
+                }
+                debajo.push(p.capa.id);
             }
         }
         self.traseros.retain(|t| t.usado);
     }
 
-    fn preparar_capa(&mut self, escena: &Escena<'_>, p: &Puesta, con_variante: bool, danos: &mut Danos) {
+    fn preparar_capa(&mut self, escena: &Escena<'_>, p: &Puesta, con_variante: bool, nitido: bool, debajo: &[u64], danos: &mut Danos) {
         if p.regla.del_fondo && !con_variante {
             return;
         }
-        self.preparar_uno(p.capa.id, escena.aqui(p.visto), p.regla.del_fondo, danos);
+        self.preparar_uno(p.capa.id, escena.aqui(p.visto), p.regla.del_fondo, nitido, debajo, danos);
     }
 
-    fn preparar_uno(&mut self, id: u64, rect: Rect, del_fondo: bool, danos: &mut Danos) {
+    fn preparar_uno(&mut self, id: u64, rect: Rect, del_fondo: bool, nitido: bool, debajo: &[u64], danos: &mut Danos) {
         let rect = rect.cruzar(&self.pantalla());
         if rect.vacio() {
             return;
@@ -468,52 +501,290 @@ impl Compositor {
         let k = match self.traseros.iter().position(|t| t.id == id) {
             Some(k) => k,
             None => {
-                self.traseros.push(Trasero {
-                    id,
-                    rect,
-                    pixeles: Vec::new(),
-                    reducida: Vec::new(),
-                    del_fondo,
-                    vale: false,
-                    usado: true,
-                });
+                self.traseros.push(Trasero { id, rect, del_fondo, ..Trasero::default() });
                 self.traseros.len() - 1
             }
         };
+        let zona = Difusa::cuadrada(rect, self.cristal.reduccion(), self.pantalla());
         let t = &mut self.traseros[k];
         t.usado = true;
-        if (t.rect, t.del_fondo) != (rect, del_fondo) {
-            (t.rect, t.del_fondo, t.vale) = (rect, del_fondo, false);
+        t.rect = rect;
+        if (t.zona, t.del_fondo) != (zona, del_fondo) {
+            (t.zona, t.del_fondo, t.vale) = (zona, del_fondo, false);
             t.reducida.clear();
         }
-        // Cualquier daño dentro puede venir de abajo: se rehace.
-        if danos.toca(rect) || !t.vale {
+        // Lo que cambió debajo se ve a través; lo suyo y lo de encima, no. `nitido`: su
+        // variante, que se mueve, mira lo de debajo sin difuminar y hay que componerlo.
+        if !t.vale || (!del_fondo && danos.toca(zona, |x| debajo.contains(&x) || (nitido && x == id))) {
             t.vale = false;
-            danos.agregar(rect);
+            danos.agregar_de(id, zona);
         }
     }
 
     pub fn pintar(&mut self, escena: &Escena<'_>, danos: &Danos) {
-        let (ancho, alto) = (self.ancho, self.alto);
-        let Compositor { lienzo, fondo, borroso, desenfoque, cristalero, cristal, guardado, traseros, aparte, vidrio, toques, .. } =
-            self;
-        let Some(mut l) = Lienzo::nuevo(lienzo, ancho as u32, alto as u32, ancho as usize) else { return };
-        let mut taller = Taller {
-            fondo,
-            borroso,
-            desenfoque,
-            cristalero,
-            cristal,
-            guardado,
-            traseros,
-            aparte,
-            aparte_de: None,
-            vidrio,
-            toques,
+        let zonas = danos.zonas();
+        if zonas.is_empty() {
+            return;
+        }
+        let toca = |r: Rect| zonas.iter().any(|z| !z.cruzar(&r).vacio());
+        self.vestir_vivos(escena, zonas);
+        let mut pasos = self.pasos(escena, &toca);
+        self.pintar_apartes(escena, &mut pasos);
+
+        // Un desenfoque por rehacer necesita ver compuesto lo que tiene debajo: hasta él
+        // se pinta de una vez, y así con el siguiente.
+        let pendientes: Vec<Rect> = self.traseros.iter().filter(|t| !t.vale).map(|t| t.zona).collect();
+        let mut desde = 0;
+        while desde < pasos.len() {
+            let mut hasta = desde;
+            while hasta < pasos.len() && (hasta == desde || self.por_hacer(&pasos[hasta]).is_none()) {
+                hasta += 1;
+            }
+            if let Some(k) = self.por_hacer(&pasos[desde]) {
+                self.rehacer(k, escena);
+            }
+            self.pintar_pasos(escena, zonas, &pendientes, &pasos, desde..hasta);
+            desde = hasta;
+        }
+    }
+
+    /// El desenfoque sin hacer que ese paso necesita.
+    fn por_hacer(&self, p: &Paso<'_>) -> Option<usize> {
+        let detras = match p {
+            Paso::Ventana(v) => v.detras,
+            Paso::Capa(_, d) | Paso::Hija(_, _, d) => *d,
+            _ => Tras::Nada,
         };
-        for &zona in danos.zonas() {
-            l.recortar(zona);
-            taller.zona(&mut l, escena);
+        match detras {
+            Tras::Propio(k) if !self.traseros[k].vale => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Lo que sale del fondo se corta de él, y las variantes que se mueven avanzan.
+    fn vestir_vivos(&mut self, escena: &Escena<'_>, zonas: &[Rect]) {
+        let variante = escena.estilo.efectos.desenfoque.variante;
+        let vivos = variante.viva() || variante.dura() != 0;
+        for k in 0..self.traseros.len() {
+            let t = &mut self.traseros[k];
+            if t.del_fondo && !t.vale {
+                t.vale = true;
+                t.por_vestir = true;
+                if self.borroso.vacia() {
+                    t.base = Difusa::default();
+                } else {
+                    t.base.recorte_de(&self.borroso, t.zona);
+                }
+            }
+            if t.vale && vivos && (t.del_fondo || variante.suave()) && zonas.iter().any(|z| z.cruzar(&t.rect) == t.rect) {
+                t.por_vestir = true;
+            }
+            if t.vale && core::mem::take(&mut t.por_vestir) {
+                self.vestir_trasero(k, escena, false);
+            }
+        }
+    }
+
+    /// Desenfoca lo que ya se dibujó bajo ese.
+    fn rehacer(&mut self, k: usize, escena: &Escena<'_>) {
+        let t = &mut self.traseros[k];
+        t.vale = true;
+        if !self.cristalero.reducir(&self.lienzo, self.ancho as usize, t.zona, &self.cristal, &mut self.nueva) {
+            (t.base, t.vestida, t.entera) = (Difusa::default(), Difusa::default(), Vec::new());
+            return;
+        }
+        if t.base.vacia() || t.reducida != self.nueva.pixeles {
+            t.reducida.clone_from(&self.nueva.pixeles);
+            core::mem::swap(&mut t.base, &mut self.nueva);
+            self.cristalero.desenfocar(&mut t.base, &self.cristal);
+        } else if escena.estilo.efectos.desenfoque.variante == Variante::Ninguna {
+            // Debajo no cambió nada que se note: vale lo de antes.
+            return;
+        }
+        self.vestir_trasero(k, escena, true);
+    }
+
+    /// Le pone su variante a lo difuminado. `compuesto`: lo de debajo está recién
+    /// pintado y se puede ver sin difuminar.
+    fn vestir_trasero(&mut self, k: usize, escena: &Escena<'_>, compuesto: bool) {
+        let variante = escena.estilo.efectos.desenfoque.variante;
+        let t = &mut self.traseros[k];
+        if variante == Variante::Ninguna || t.base.vacia() {
+            t.vestida.clone_from(&t.base);
+            t.entera = Vec::new();
+            return;
+        }
+        let zona = t.zona;
+        let (x, y) = (escena.esquina.0 + zona.x, escena.esquina.1 + zona.y);
+        let toques: Vec<Toque> = escena.toques.iter().map(|t| Toque { x: t.x - x, y: t.y - y, hace: t.hace }).collect();
+        let (ancho, alto) = (zona.ancho as usize, zona.alto as usize);
+        if variante.suave() {
+            t.vestida.clone_from(&t.base);
+            let (cw, ch) = (t.base.ancho as u32, t.base.alto as u32);
+            if let Some(difusa) = Imagen::nueva(&t.base.pixeles, cw, ch, cw as usize) {
+                variante.aplicar(&difusa, &difusa, t.base.reduccion, &mut t.vestida.pixeles, escena.ms, &toques);
+            }
+            t.entera = Vec::new();
+            return;
+        }
+        t.vestida = Difusa::default();
+        self.vidrio.resize(ancho * alto, 0);
+        let base = &t.base;
+        por_tiras(&mut self.vidrio, ancho * TIRA, |i, filas| {
+            for (n, fila) in filas.chunks_exact_mut(ancho).enumerate() {
+                base.renglon(fila, zona.x, zona.y + (i * TIRA + n) as i32);
+            }
+        });
+        let paso = self.ancho as usize;
+        let origen = if t.del_fondo { &self.fondo } else { &self.lienzo };
+        t.entera.resize(ancho * alto, 0);
+        let Some(difusa) = Imagen::nueva(&self.vidrio, ancho as u32, alto as u32, ancho) else { return };
+        // Lo de debajo sin difuminar solo está a la mano recién compuesto.
+        let nitida = origen
+            .get(zona.y as usize * paso + zona.x as usize..)
+            .filter(|_| compuesto || t.del_fondo)
+            .and_then(|o| Imagen::nueva(o, ancho as u32, alto as u32, paso))
+            .unwrap_or(difusa);
+        variante.aplicar(&difusa, &nitida, 1, &mut t.entera, escena.ms, &toques);
+    }
+
+    /// Todo lo que hay que pintar donde algo cambió, de atrás hacia delante.
+    fn pasos<'e>(&mut self, escena: &Escena<'e>, toca: &impl Fn(Rect) -> bool) -> Vec<Paso<'e>> {
+        let mut pasos = Vec::new();
+        let ef = &escena.estilo.efectos;
+        // Bloqueada: nada de lo que hay detrás llega a la pantalla.
+        if escena.escondido() {
+            pasos.push(Paso::Negro);
+            self.pasos_de_capas(&mut pasos, escena, toca, Nivel::Bloqueo, Nivel::Bloqueo);
+            return pasos;
+        }
+        pasos.push(Paso::Fondo);
+        self.pasos_de_capas(&mut pasos, escena, toca, Nivel::Fondo, Nivel::Abajo);
+        let pantalla = self.pantalla();
+        let mut especial = false;
+        for (n, &item) in escena.items.iter().enumerate() {
+            // Lo que queda bajo un espacio especial se oscurece una vez, antes de él.
+            if !especial && escena.gestor.es_especial(item.espacio) {
+                especial = true;
+                pasos.push(Paso::Oscuro(pantalla, ef.oscurecer_color, ef.oscurecer_especial * item.alfa.min(255) / 255));
+            }
+            let Some(c) = escena.cara(&item) else { continue };
+            if c.v.aspecto.oscurecer_alrededor == Some(true) {
+                pasos.push(Paso::Oscuro(recortado(pantalla, &item), ef.oscurecer_color, ef.oscurecer_detras * c.alfa / 255));
+            } else if item.activa && c.v.dialogo {
+                pasos.push(Paso::Oscuro(recortado(pantalla, &item), ef.oscurecer_color, ef.oscurecer_dialogos * c.alfa / 255));
+            }
+            let alcance = escena.alcance(&item, &c);
+            if !toca(alcance) {
+                continue;
+            }
+            let r = escalado(item.rect, item.escala);
+            let radio = if item.escala == 65536 { c.radio } else { ((i64::from(c.radio) * i64::from(item.escala)) >> 16) as i32 };
+            let sombra = c.sombra.then(|| {
+                let s = &ef.sombra;
+                let alfa = if negra(s).is_some() { (s.pintas.activa.colores().0 >> 24) as u8 } else { 255 };
+                self.guardado.sombra(s, radio, alfa)
+            });
+            let brilla = c.v.aspecto.resplandor.unwrap_or(escena.gestor.con_adornos(c.v));
+            let luz = ef.resplandor.as_ref().filter(|_| brilla).map(|como| {
+                self.guardado.resplandor(como, &c, item.rect.encoger(c.borde))
+            });
+            let detras = if c.difumina { self.tras(u64::from(item.id)) } else { Tras::Nada };
+            pasos.push(Paso::Ventana(Box::new(Vestida { n, item, c, alcance, r, radio, sombra, luz, detras, aparte: 0 })));
+        }
+        self.pasos_de_capas(&mut pasos, escena, toca, Nivel::Arriba, Nivel::Arriba);
+        for (n, &(r, c)) in escena.hijas.iter().enumerate() {
+            if !toca(r) || (c.ancho, c.alto) != (r.ancho, r.alto) {
+                continue;
+            }
+            let difumina = c.translucido && escena.estilo.desenfoque && ef.desenfoque.hijas;
+            pasos.push(Paso::Hija(r, c, if difumina { self.tras(DE_HIJAS + n as u64) } else { Tras::Nada }));
+        }
+        self.pasos_de_capas(&mut pasos, escena, toca, Nivel::Encima, Nivel::Encima);
+        self.pasos_de_capas(&mut pasos, escena, toca, Nivel::Bloqueo, Nivel::Bloqueo);
+        if let Some((x, y, imagen)) = escena.puntero.filter(|_| !escena.bloqueada) {
+            pasos.push(Paso::Puntero(x, y, imagen));
+        }
+        pasos
+    }
+
+    fn pasos_de_capas<'e>(&self, pasos: &mut Vec<Paso<'e>>, escena: &Escena<'e>, toca: &impl Fn(Rect) -> bool, desde: Nivel, hasta: Nivel) {
+        for p in escena.capas(desde, hasta) {
+            if p.oscurece() != 0 {
+                pasos.push(Paso::Oscuro(self.pantalla(), escena.estilo.efectos.oscurecer_color, p.oscurece()));
+            }
+            if toca(escena.aqui(p.visto)) {
+                pasos.push(Paso::Capa(p, if escena.difumina_capa(p) { self.tras(p.capa.id) } else { Tras::Nada }));
+            }
+        }
+    }
+
+    /// De dónde sale lo difuminado de `id`: lo suyo o, si no lo tiene, el fondo.
+    fn tras(&self, id: u64) -> Tras {
+        match self.traseros.iter().position(|t| t.id == id) {
+            Some(k) => Tras::Propio(k),
+            None if self.borroso.vacia() => Tras::Nada,
+            None => Tras::Fondo,
+        }
+    }
+
+    /// Las ventanas que se copian giradas, deformadas o con estela se pintan una vez.
+    fn pintar_apartes(&mut self, escena: &Escena<'_>, pasos: &mut [Paso<'_>]) {
+        let mut van = 0;
+        for p in pasos.iter_mut() {
+            let Paso::Ventana(v) = p else { continue };
+            if !v.c.aparte {
+                continue;
+            }
+            if van == self.apartes.len() {
+                self.apartes.push(Vec::new());
+            }
+            v.aparte = van;
+            let (ancho, alto) = v.medida();
+            let hoja = &mut self.apartes[van];
+            van += 1;
+            hoja.resize(ancho as usize * alto as usize, 0);
+            // SEGURIDAD: pintar una ventana solo lee.
+            let obra = unsafe { Prestado::nuevo((escena, &**v)) };
+            por_tiras(hoja, (ancho as usize * TIRA).max(1), |i, trozo| {
+                let (escena, v) = obra.ver();
+                trozo.fill(0);
+                let mut l = Lienzo::tira(trozo, ancho, alto, (i * TIRA) as i32);
+                pintar_cuerpo(&mut l, escena, &v.item, &v.c, Rect::nuevo(0, 0, ancho, alto), v.luz.as_deref(), true);
+            });
+        }
+        self.apartes.truncate(van);
+    }
+
+    fn pintar_pasos(&mut self, escena: &Escena<'_>, zonas: &[Rect], pendientes: &[Rect], pasos: &[Paso<'_>], cuales: Range<usize>) {
+        let (ancho, alto) = (self.ancho, self.alto);
+        let area: i64 = zonas.iter().map(|z| i64::from(z.ancho) * i64::from(z.alto)).sum();
+        let obra = Obra {
+            fondo: &self.fondo,
+            borroso: &self.borroso,
+            traseros: &self.traseros,
+            apartes: &self.apartes,
+            escena,
+            pasos,
+            pendientes,
+        };
+        // SEGURIDAD: al pintar solo se lee lo que hay en la obra; cada tira escribe la suya.
+        let obra = unsafe { Prestado::nuevo(obra) };
+        let tira = |i: usize, trozo: &mut [u32]| {
+            let y = (i * TIRA) as i32;
+            let suya = Rect::nuevo(0, y, ancho, TIRA as i32);
+            for z in zonas.iter().map(|z| z.cruzar(&suya)).filter(|z| !z.vacio()) {
+                let mut l = Lienzo::tira(trozo, ancho, alto, y);
+                l.recortar(z);
+                obra.ver().zona(&mut l, cuales.clone());
+            }
+        };
+        let largo = ancho as usize * TIRA;
+        if area < POCO {
+            // Despertar a los demás hilos costaría más.
+            self.lienzo.chunks_mut(largo).enumerate().for_each(|(i, t)| tira(i, t));
+        } else {
+            por_tiras(&mut self.lienzo, largo, tira);
         }
     }
 
@@ -538,7 +809,7 @@ impl Compositor {
     pub fn rematar(&mut self, r: &Remate<'_>, danos: &mut Danos) {
         if r.nada() {
             if !self.salida.is_empty() {
-                (self.salida, self.taller) = (Vec::new(), None);
+                self.salida = Vec::new();
                 self.rematado = (65536, (0, 0), None);
                 danos.todo();
             }
@@ -571,62 +842,115 @@ impl Compositor {
         }
         let (ancho, alto) = (self.ancho as usize, self.alto as usize);
         let paso = (1i64 << 32) / i64::from(factor);
-        let Compositor { lienzo, salida, taller, .. } = self;
+        let Compositor { lienzo, salida, .. } = self;
         let lienzo: &[u32] = lienzo;
         let cuadro = sombreador::Cuadro { pixeles: lienzo, ancho: ancho as i32, alto: alto as i32 };
-        for z in danos.zonas() {
-            let (x0, x1) = (z.x.max(0) as usize, (z.derecha().max(0) as usize).min(ancho));
-            for y in z.y.max(0) as usize..(z.abajo().max(0) as usize).min(alto) {
-                if x1 <= x0 {
-                    break;
-                }
-                let fila = &mut salida[y * ancho + x0..y * ancho + x1];
-                if factor == 65536 {
-                    fila.copy_from_slice(&lienzo[y * ancho + x0..y * ancho + x1]);
-                } else {
-                    let centro = if r.suave { 32768 } else { 0 };
-                    let en = |i: usize, de: i64, tope: usize| {
-                        let v = (de + i as i64 * paso + paso / 2 - centro).max(0);
-                        (((v >> 16) as usize).min(tope - 1), (v >> 8 & 0xff) as u32)
-                    };
-                    let (fy, ty) = en(y, r.esquina.1, alto);
-                    let arriba = &lienzo[fy * ancho..(fy + 1) * ancho];
-                    let otro = (fy + 1).min(alto - 1);
-                    let abajo = &lienzo[otro * ancho..(otro + 1) * ancho];
-                    for (i, p) in fila.iter_mut().enumerate() {
-                        let (fx, tx) = en(x0 + i, r.esquina.0, ancho);
-                        *p = if r.suave {
-                            let junto = (fx + 1).min(ancho - 1);
-                            medio(medio(arriba[fx], arriba[junto], tx), medio(abajo[fx], abajo[junto], tx), ty)
-                        } else {
-                            arriba[fx]
+        let zonas = danos.zonas();
+        // SEGURIDAD: el programa ya compilado y el cuadro solo se leen.
+        let obra = unsafe { Prestado::nuevo((r, cuadro)) };
+        por_tiras(salida, ancho * TIRA, |tira, trozo| {
+            let (r, cuadro) = obra.ver();
+            let mut taller = None;
+            let desde = tira * TIRA;
+            for z in zonas {
+                let (x0, x1) = (z.x.max(0) as usize, (z.derecha().max(0) as usize).min(ancho));
+                let filas = trozo.len() / ancho;
+                for y in (z.y.max(0) as usize).max(desde)..(z.abajo().max(0) as usize).min(desde + filas) {
+                    if x1 <= x0 {
+                        break;
+                    }
+                    let i = (y - desde) * ancho;
+                    let fila = &mut trozo[i + x0..i + x1];
+                    if factor == 65536 {
+                        fila.copy_from_slice(&lienzo[y * ancho + x0..y * ancho + x1]);
+                    } else {
+                        let centro = if r.suave { 32768 } else { 0 };
+                        let en = |i: usize, de: i64, tope: usize| {
+                            let v = (de + i as i64 * paso + paso / 2 - centro).max(0);
+                            (((v >> 16) as usize).min(tope - 1), (v >> 8 & 0xff) as u32)
                         };
+                        let (fy, ty) = en(y, r.esquina.1, alto);
+                        let arriba = &lienzo[fy * ancho..(fy + 1) * ancho];
+                        let otro = (fy + 1).min(alto - 1);
+                        let abajo = &lienzo[otro * ancho..(otro + 1) * ancho];
+                        for (i, p) in fila.iter_mut().enumerate() {
+                            let (fx, tx) = en(x0 + i, r.esquina.0, ancho);
+                            *p = if r.suave {
+                                let junto = (fx + 1).min(ancho - 1);
+                                medio(medio(arriba[fx], arriba[junto], tx), medio(abajo[fx], abajo[junto], tx), ty)
+                            } else {
+                                arriba[fx]
+                            };
+                        }
+                    }
+                    if let Some(f) = &r.filtro {
+                        fila.iter_mut().for_each(|p| *p = f.color(*p));
+                    }
+                    if let Some(p) = r.programa {
+                        p.renglon(taller.get_or_insert_with(sombreador::Taller::default), cuadro, fila, x0 as i32, y as i32, r.ms);
                     }
                 }
-                if let Some(f) = &r.filtro {
-                    fila.iter_mut().for_each(|p| *p = f.color(*p));
-                }
-                if let Some(p) = r.programa {
-                    p.renglon(taller.get_or_insert_default(), &cuadro, fila, x0 as i32, y as i32, r.ms);
-                }
             }
-        }
+        });
     }
 }
 
-struct Taller<'a> {
-    fondo: &'a [u32],
-    borroso: &'a [u32],
-    desenfoque: &'a mut Desenfoque,
-    cristalero: &'a mut Cristalero,
-    cristal: &'a Cristal,
-    guardado: &'a mut Guardado,
-    traseros: &'a mut Vec<Trasero>,
-    aparte: &'a mut Vec<u32>,
-    /// La ventana que está pintada en `aparte`.
-    aparte_de: Option<(u32, bool)>,
-    vidrio: &'a mut Vec<u32>,
-    toques: &'a mut Vec<Toque>,
+/// De dónde sale lo difuminado que va detrás de algo.
+#[derive(Clone, Copy)]
+enum Tras {
+    Nada,
+    /// El fondo de pantalla difuminado.
+    Fondo,
+    /// El de esa posición entre los suyos.
+    Propio(usize),
+}
+
+/// Una ventana con lo que hace falta para pintarla ya buscado.
+struct Vestida<'a> {
+    /// Su lugar entre las de la escena.
+    n: usize,
+    item: Item,
+    c: Cara<'a>,
+    alcance: Rect,
+    /// Donde se ve, con su escala, y el radio que le toca así.
+    r: Rect,
+    radio: i32,
+    sombra: Option<Rc<Sombra>>,
+    luz: Option<Rc<SombraLista>>,
+    detras: Tras,
+    /// En qué hoja está, si se pinta aparte.
+    aparte: usize,
+}
+
+impl Vestida<'_> {
+    /// Lo que mide su hoja.
+    fn medida(&self) -> (i32, i32) {
+        (self.item.rect.ancho.clamp(0, 16_384), self.item.rect.alto.clamp(0, 16_384))
+    }
+}
+
+/// Algo que se pinta, en su orden.
+enum Paso<'a> {
+    Negro,
+    Fondo,
+    Capa(&'a Puesta, Tras),
+    /// Un color con ese alfa sobre todo lo de ahí.
+    Oscuro(Rect, u32, u32),
+    Ventana(Box<Vestida<'a>>),
+    Hija(Rect, &'a Contenido, Tras),
+    Puntero(i32, i32, &'a [u32]),
+}
+
+/// Lo que varios hilos leen mientras pintan un cuadro.
+struct Obra<'o, 'e> {
+    fondo: &'o [u32],
+    borroso: &'o Difusa,
+    traseros: &'o [Trasero],
+    apartes: &'o [Vec<u32>],
+    escena: &'o Escena<'e>,
+    pasos: &'o [Paso<'e>],
+    /// Desenfoques que se rehacen en este cuadro.
+    pendientes: &'o [Rect],
 }
 
 /// De dónde salen los píxeles de una forma.
@@ -635,7 +959,8 @@ enum Fuente<'a> {
     Color(u32),
     /// Una imagen puesta en `(x, y)` de la pantalla.
     Imagen { pixeles: &'a [u32], paso: usize, x: i32, y: i32, opaca: bool },
-    /// Lo mismo sin mirar su alfa.
+    Difuso(Detras<'a>),
+    /// Una imagen sin mirar su alfa.
     SinAlfa { pixeles: &'a [u32], paso: usize, x: i32, y: i32 },
 }
 
@@ -664,6 +989,7 @@ impl Fuente<'_> {
                     mezclar_renglon(destino, origen, alfa);
                 }
             }
+            Fuente::Difuso(d) => d.poner(destino, x, y, alfa),
             Fuente::SinAlfa { pixeles, paso, x: ix, y: iy } => {
                 let i = (y - iy) as usize * paso + (x - ix) as usize;
                 for (d, o) in destino.iter_mut().zip(&pixeles[i..]) {
@@ -847,12 +1173,44 @@ fn oscurecer(l: &mut Lienzo<'_>, donde: Rect, color: u32, alfa: u32) {
     }
 }
 
-/// Lo difuminado que va detrás de algo, puesto en `r`.
+/// Lo difuminado que va detrás de algo.
 #[derive(Clone, Copy)]
-struct Detras<'a> {
-    pixeles: &'a [u32],
-    paso: usize,
-    r: Rect,
+enum Detras<'a> {
+    Reducido(&'a Difusa),
+    Entero { pixeles: &'a [u32], zona: Rect },
+}
+
+impl Detras<'_> {
+    /// Los puntos de un renglón que empieza en `(x, y)`.
+    fn renglon(&self, sale: &mut [u32], x: i32, y: i32) {
+        match *self {
+            Detras::Reducido(d) => d.renglon(sale, x, y),
+            Detras::Entero { pixeles, zona } => {
+                let i = (y - zona.y).clamp(0, zona.alto - 1) as usize * zona.ancho as usize;
+                let fila = &pixeles[i..i + zona.ancho as usize];
+                match usize::try_from(x - zona.x).ok().and_then(|a| fila.get(a..a + sale.len())) {
+                    Some(o) => sale.copy_from_slice(o),
+                    None => {
+                        for (k, p) in sale.iter_mut().enumerate() {
+                            *p = fila[(x + k as i32 - zona.x).clamp(0, zona.ancho - 1) as usize];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn poner(&self, destino: &mut [u32], x: i32, y: i32, alfa: u32) {
+        if alfa >= 255 {
+            return self.renglon(destino, x, y);
+        }
+        let mut puntos = [0; TROZO];
+        for (k, destino) in destino.chunks_mut(TROZO).enumerate() {
+            let puntos = &mut puntos[..destino.len()];
+            self.renglon(puntos, x + (k * TROZO) as i32, y);
+            mezclar_renglon(destino, puntos, alfa);
+        }
+    }
 }
 
 /// La imagen de una capa o de una hija en `r`, con lo difuminado detrás donde su alfa
@@ -869,17 +1227,23 @@ fn pintar_capa(l: &mut Lienzo<'_>, c: &Contenido, r: Rect, alfa: u32, detras: Op
         let sy = if igual { y - r.y } else { (i64::from(y - r.y) * i64::from(c.alto) / i64::from(r.alto)) as i32 };
         let origen = &c.pixeles[sy as usize * c.ancho as usize..(sy as usize + 1) * c.ancho as usize];
         let Some((x0, p)) = l.renglon(y, visto.x, visto.ancho) else { continue };
-        let difuso = detras.filter(|d| y >= d.r.y && y < d.r.abajo() && x0 >= d.r.x && x0 + p.len() as i32 <= d.r.derecha()).and_then(|d| {
-            let i = (y - d.r.y) as usize * d.paso + (x0 - d.r.x) as usize;
-            d.pixeles.get(i..i + p.len())
-        });
         let de = |i: usize| ((i64::from(x0 - r.x) + i as i64) * paso_x >> 16) as usize;
-        if let Some(difuso) = difuso {
-            for (i, (d, b)) in p.iter_mut().zip(difuso).enumerate() {
-                let a = origen[if igual { (x0 - r.x) as usize + i } else { de(i).min(origen.len() - 1) }] >> 24;
-                // Bajo lo opaco no se va a ver.
-                if a >= minimo && (a < 255 || alfa < 255) {
-                    *d = mezclar_opaco(*d, *b, alfa);
+        if let Some(d) = detras {
+            let mut puntos = [0; TROZO];
+            for (k, p) in p.chunks_mut(TROZO).enumerate() {
+                let desde = k * TROZO;
+                let puntos = &mut puntos[..p.len()];
+                let suyo = |i: usize| origen[if igual { (x0 - r.x) as usize + desde + i } else { de(desde + i).min(origen.len() - 1) }] >> 24;
+                // Bajo lo opaco no se va a ver, y bajo lo que no se pinta no va.
+                let va = |i: usize| (minimo..if alfa < 255 { 256 } else { 255 }).contains(&suyo(i));
+                if !(0..p.len()).any(va) {
+                    continue;
+                }
+                d.renglon(puntos, x0 + desde as i32, y);
+                for (i, (d, b)) in p.iter_mut().zip(puntos).enumerate() {
+                    if va(i) {
+                        *d = mezclar_opaco(*d, *b, alfa);
+                    }
                 }
             }
         }
@@ -895,21 +1259,21 @@ fn pintar_capa(l: &mut Lienzo<'_>, c: &Contenido, r: Rect, alfa: u32, detras: Op
 }
 
 impl Guardado {
-    fn sombra(&mut self, s: &efectos::Sombra, radio: i32, alfa: u8) -> &Sombra {
+    fn sombra(&mut self, s: &efectos::Sombra, radio: i32, alfa: u8) -> Rc<Sombra> {
         let k = match self.sombras.iter().position(|g| (g.0, g.1) == (radio, alfa)) {
             Some(k) => k,
             None => {
                 if self.sombras.len() >= GUARDADAS {
                     self.sombras.remove(0);
                 }
-                self.sombras.push((radio, alfa, Sombra::con_caida(radio, s.alcance, alfa, s.potencia, s.nitida)));
+                self.sombras.push((radio, alfa, Rc::new(Sombra::con_caida(radio, s.alcance, alfa, s.potencia, s.nitida))));
                 self.sombras.len() - 1
             }
         };
-        &self.sombras[k].2
+        self.sombras[k].2.clone()
     }
 
-    fn resplandor(&mut self, como: &efectos::Resplandor, c: &Cara<'_>, dentro: Rect) -> &SombraLista {
+    fn resplandor(&mut self, como: &efectos::Resplandor, c: &Cara<'_>, dentro: Rect) -> Rc<SombraLista> {
         let g = Geometria {
             radios: [(c.radio - c.borde).max(0); 4],
             exponente: c.potencia,
@@ -919,7 +1283,7 @@ impl Guardado {
             ..Geometria::default()
         };
         let tam = g.reducida(dentro.ancho, dentro.alto);
-        let sirve = |s: &SombraLista| {
+        let sirve = |s: &Rc<SombraLista>| {
             let h = &s.geometria;
             s.tamano() == tam
                 && (h.exponente, h.desenfoque, h.potencia) == (g.exponente, g.desenfoque, g.potencia)
@@ -931,110 +1295,78 @@ impl Guardado {
                 if self.resplandores.len() >= GUARDADAS {
                     self.resplandores.remove(0);
                 }
-                self.resplandores.push(SombraLista::nueva(g, dentro.ancho, dentro.alto));
+                self.resplandores.push(Rc::new(SombraLista::nueva(g, dentro.ancho, dentro.alto)));
                 self.resplandores.len() - 1
             }
         };
-        &self.resplandores[k]
+        self.resplandores[k].clone()
     }
 }
 
-impl Taller<'_> {
-    fn zona(&mut self, l: &mut Lienzo<'_>, escena: &Escena<'_>) {
+/// El alfa de la sombra si es negra, igual en todas y sin escala ni corrimiento a los
+/// lados: tiene un camino más corto.
+fn negra(s: &efectos::Sombra) -> Option<u32> {
+    match (&s.pintas.inactiva, &s.pintas.activa) {
+        (Pinta::Color(a), Pinta::Color(b)) if a == b && a & 0x00ff_ffff == 0 && (s.x, s.escala) == (0, 100) => Some(a >> 24),
+        _ => None,
+    }
+}
+
+impl Obra<'_, '_> {
+    /// Pinta esos pasos en el recorte de `l`.
+    fn zona(&self, l: &mut Lienzo<'_>, cuales: Range<usize>) {
         let zona = l.recorte();
-        let pantalla = l.todo();
-        let ef = &escena.estilo.efectos;
-        // Bloqueada: nada de lo que hay detrás llega a la pantalla.
-        if escena.escondido() {
-            l.poner(zona, 0xff00_0000);
-            self.capas(l, escena, Nivel::Bloqueo, Nivel::Bloqueo);
-            return;
-        }
         // Lo que una ventana tapa por completo no se pinta debajo de ella,
         // salvo que haya un desenfoque por rehacer, que lee lo de sus vecinos.
-        let ahorrar = !self.traseros.iter().any(|t| !t.vale && !t.rect.cruzar(&zona).vacio());
-        self.fondo_visto(l, escena, zona, if ahorrar { 0 } else { escena.items.len() });
-        self.capas(l, escena, Nivel::Fondo, Nivel::Abajo);
-
-        let mut especial = false;
-        for (n, item) in escena.items.iter().enumerate() {
-            // Lo que queda bajo un espacio especial se oscurece una vez, antes de él.
-            if !especial && escena.gestor.es_especial(item.espacio) {
-                especial = true;
-                oscurecer(l, pantalla, ef.oscurecer_color, ef.oscurecer_especial * item.alfa.min(255) / 255);
-            }
-            let Some(c) = escena.cara(item) else { continue };
-            if c.v.aspecto.oscurecer_alrededor == Some(true) {
-                oscurecer(l, recortado(pantalla, item), ef.oscurecer_color, ef.oscurecer_detras * c.alfa / 255);
-            } else if item.activa && c.v.dialogo {
-                oscurecer(l, recortado(pantalla, item), ef.oscurecer_color, ef.oscurecer_dialogos * c.alfa / 255);
-            }
-            let visto = escena.alcance(item, &c).cruzar(&zona);
-            if visto.vacio() {
-                continue;
-            }
-            let borroso = !self.borroso.is_empty();
-            if ahorrar && escena.items[n + 1..].iter().any(|s| escena.tapa(s, borroso).cruzar(&visto) == visto) {
-                continue;
-            }
-            let antes = l.recortar(visto);
-            self.ventana(l, escena, n, item, &c);
-            l.recortar(antes);
-        }
-        self.capas(l, escena, Nivel::Arriba, Nivel::Arriba);
-        for (n, &(r, c)) in escena.hijas.iter().enumerate() {
-            if r.cruzar(&zona).vacio() || (c.ancho, c.alto) != (r.ancho, r.alto) {
-                continue;
-            }
-            let difumina = c.translucido && escena.estilo.desenfoque && ef.desenfoque.hijas;
-            let detras = if difumina { self.difuso(l, escena, DE_HIJAS + n as u64) } else { None };
-            pintar_capa(l, c, r, 255, detras, ef.desenfoque.hijas_minimo);
-        }
-        self.capas(l, escena, Nivel::Encima, Nivel::Encima);
-        self.capas(l, escena, Nivel::Bloqueo, Nivel::Bloqueo);
-        if escena.bloqueada {
-            return;
-        }
-        if let Some((x, y, imagen)) = escena.puntero {
-            let visto = Rect::nuevo(x, y, LADO as i32, LADO as i32).cruzar(&l.recorte());
-            for fila in visto.y..visto.abajo() {
-                let Some((x0, p)) = l.renglon(fila, visto.x, visto.ancho) else { continue };
-                let i = (fila - y) as usize * LADO + (x0 - x) as usize;
-                for (d, o) in p.iter_mut().zip(&imagen[i..]) {
-                    *d = mezclar_opaco(*d, *o, 255);
+        let ahorrar = !self.pendientes.iter().any(|r| !r.cruzar(&zona).vacio());
+        for p in &self.pasos[cuales] {
+            match p {
+                Paso::Negro => l.poner(zona, 0xff00_0000),
+                Paso::Fondo => self.fondo_visto(l, zona, if ahorrar { 0 } else { self.escena.items.len() }),
+                Paso::Oscuro(donde, color, alfa) => oscurecer(l, *donde, *color, *alfa),
+                Paso::Capa(p, detras) => {
+                    let r = self.escena.aqui(p.visto);
+                    if !r.cruzar(&zona).vacio() {
+                        pintar_capa(l, &p.capa.contenido, r, p.alfa, self.detras(*detras), p.regla.minimo);
+                    }
+                }
+                Paso::Hija(r, c, detras) => {
+                    if !r.cruzar(&zona).vacio() {
+                        let minimo = self.escena.estilo.efectos.desenfoque.hijas_minimo;
+                        pintar_capa(l, c, *r, 255, self.detras(*detras), minimo);
+                    }
+                }
+                Paso::Ventana(v) => {
+                    let visto = v.alcance.cruzar(&zona);
+                    let tapada = |s: &Item| self.escena.tapa(s, !self.borroso.vacia()).cruzar(&visto) == visto;
+                    if visto.vacio() || (ahorrar && self.escena.items[v.n + 1..].iter().any(tapada)) {
+                        continue;
+                    }
+                    let antes = l.recortar(visto);
+                    self.ventana(l, v);
+                    l.recortar(antes);
+                }
+                Paso::Puntero(x, y, imagen) => {
+                    let visto = Rect::nuevo(*x, *y, LADO as i32, LADO as i32).cruzar(&zona);
+                    for fila in visto.y..visto.abajo() {
+                        let Some((x0, p)) = l.renglon(fila, visto.x, visto.ancho) else { continue };
+                        let i = (fila - y) as usize * LADO + (x0 - x) as usize;
+                        for (d, o) in p.iter_mut().zip(&imagen[i..]) {
+                            *d = mezclar_opaco(*d, *o, 255);
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Las capas de esos niveles, de atrás hacia delante.
-    fn capas(&mut self, l: &mut Lienzo<'_>, escena: &Escena<'_>, desde: Nivel, hasta: Nivel) {
-        let (zona, pantalla) = (l.recorte(), l.todo());
-        for p in escena.capas(desde, hasta) {
-            oscurecer(l, pantalla, escena.estilo.efectos.oscurecer_color, p.oscurece());
-            let r = escena.aqui(p.visto);
-            if r.cruzar(&zona).vacio() {
-                continue;
-            }
-            let detras = if !escena.difumina_capa(p) {
-                None
-            } else if self.traseros.iter().any(|t| t.id == p.capa.id) {
-                self.difuso(l, escena, p.capa.id)
-            } else {
-                self.del_fondo(l)
-            };
-            pintar_capa(l, &p.capa.contenido, r, p.alfa, detras, p.regla.minimo);
-        }
-    }
-
     /// El fondo en `zona`, menos lo que los elementos desde `desde` van a tapar.
-    fn fondo_visto(&self, l: &mut Lienzo<'_>, escena: &Escena<'_>, zona: Rect, desde: usize) {
+    fn fondo_visto(&self, l: &mut Lienzo<'_>, zona: Rect, desde: usize) {
         if zona.vacio() {
             return;
         }
-        let borroso = !self.borroso.is_empty();
-        for (n, item) in escena.items.iter().enumerate().skip(desde) {
-            let t = escena.tapa(item, borroso).cruzar(&zona);
+        for (n, item) in self.escena.items.iter().enumerate().skip(desde) {
+            let t = self.escena.tapa(item, !self.borroso.vacia()).cruzar(&zona);
             if t.vacio() {
                 continue;
             }
@@ -1045,7 +1377,7 @@ impl Taller<'_> {
                 Rect::nuevo(t.derecha(), t.y, zona.derecha() - t.derecha(), t.alto),
             ];
             for parte in alrededor {
-                self.fondo_visto(l, escena, parte, n + 1);
+                self.fondo_visto(l, parte, n + 1);
             }
             return;
         }
@@ -1054,89 +1386,43 @@ impl Taller<'_> {
         pintar_forma(l, zona, &pantalla, del_fondo, 255, false);
     }
 
-    /// El fondo de pantalla difuminado, si se difumina algo.
-    fn del_fondo(&self, l: &Lienzo<'_>) -> Option<Detras<'_>> {
-        (!self.borroso.is_empty()).then(|| Detras { pixeles: self.borroso, paso: l.paso, r: l.todo() })
-    }
-
-    /// Lo difuminado de lo que ya se dibujó bajo `id`, con su variante.
-    fn difuso(&mut self, l: &mut Lienzo<'_>, escena: &Escena<'_>, id: u64) -> Option<Detras<'_>> {
-        let k = self.traseros.iter().position(|t| t.id == id)?;
-        let t = &mut self.traseros[k];
-        let r = t.rect;
-        let (ancho, alto) = (r.ancho.max(0) as usize, r.alto.max(0) as usize);
-        if !t.vale {
-            t.vale = true;
-            let origen: &[u32] = if t.del_fondo { self.fondo } else { l.pixeles };
-            if de_siempre(self.cristal) {
-                self.desenfoque.rehacer(origen, l.paso, r, &mut t.reducida, &mut t.pixeles);
-            } else {
-                t.pixeles.clear();
-                if let Some(p) = self.cristalero.aplicar(origen, l.paso, r, self.cristal) {
-                    t.pixeles.extend_from_slice(p);
+    fn detras(&self, de: Tras) -> Option<Detras<'_>> {
+        match de {
+            Tras::Nada => None,
+            Tras::Fondo => Some(Detras::Reducido(self.borroso)),
+            Tras::Propio(k) => {
+                let t = &self.traseros[k];
+                if !t.entera.is_empty() {
+                    Some(Detras::Entero { pixeles: &t.entera, zona: t.zona })
+                } else {
+                    (!t.vestida.vacia()).then_some(Detras::Reducido(&t.vestida))
                 }
             }
-            let variante = escena.estilo.efectos.desenfoque.variante;
-            if variante != Variante::Ninguna
-                && let Some(desde) = origen.get(r.y as usize * l.paso + r.x as usize..)
-                && let Some(nitida) = Imagen::nueva(desde, r.ancho as u32, r.alto as u32, l.paso)
-                && let Some(difusa) = Imagen::nueva(&t.pixeles, r.ancho as u32, r.alto as u32, ancho)
-            {
-                self.toques.clear();
-                let (x, y) = (escena.esquina.0 + r.x, escena.esquina.1 + r.y);
-                self.toques.extend(escena.toques.iter().map(|t| Toque { x: t.x - x, y: t.y - y, hace: t.hace }));
-                self.vidrio.clear();
-                self.vidrio.resize(ancho * alto, 0xff00_0000);
-                variante.aplicar(&difusa, &nitida, self.vidrio, escena.ms, self.toques);
-                core::mem::swap(self.vidrio, &mut t.pixeles);
-                // Ya no es lo que sale de la reducida.
-                t.reducida.clear();
-            }
         }
-        let t = &self.traseros[k];
-        (t.pixeles.len() == ancho * alto).then(|| Detras { pixeles: &t.pixeles, paso: ancho, r })
     }
 
-    fn ventana(&mut self, l: &mut Lienzo<'_>, escena: &Escena<'_>, n: usize, item: &Item, c: &Cara<'_>) {
+    fn ventana(&self, l: &mut Lienzo<'_>, v: &Vestida<'_>) {
+        let (escena, c, item, r) = (self.escena, &v.c, &v.item, v.r);
         let ef = &escena.estilo.efectos;
-        let r = escalado(item.rect, item.escala);
-        let radio = if item.escala == 65536 { c.radio } else { ((i64::from(c.radio) * i64::from(item.escala)) >> 16) as i32 };
-        if c.sombra {
-            self.sombra(l, ef, c, r, radio);
-        }
-        if c.difumina {
-            let id = u64::from(item.id);
-            let vivo = self.traseros.iter().any(|t| t.id == id);
-            let detras = if vivo { self.difuso(l, escena, id) } else { self.del_fondo(l) };
-            if let Some(d) = detras {
-                let fuente = Fuente::Imagen { pixeles: d.pixeles, paso: d.paso, x: d.r.x, y: d.r.y, opaca: true };
-                pintar_forma(l, d.r, &Forma::nueva(r, [radio; 4], c.potencia), fuente, c.alfa_difuso, false);
+        if let Some(sombra) = &v.sombra {
+            let s = &ef.sombra;
+            if negra(s).is_some() {
+                sombra.dibujar(l, r, s.y);
+            } else {
+                let (caja, giro) = (caja_de_sombra(s, r), c.cambio.giros[1]);
+                let (inactiva, activa) = (s.pintas.inactiva.tinta(caja, giro), s.pintas.activa.tinta(caja, giro));
+                entre_tintas(&inactiva, &activa, c.cambio.sombra, |t| sombra.pintar(l, r, caja, t, c.alfa));
             }
         }
-        let brilla = c.v.aspecto.resplandor.unwrap_or(escena.gestor.con_adornos(c.v));
-        let luz = ef.resplandor.as_ref().filter(|_| brilla);
+        if let Some(d) = self.detras(v.detras) {
+            pintar_forma(l, r, &Forma::nueva(r, [v.radio; 4], c.potencia), Fuente::Difuso(d), c.alfa_difuso, false);
+        }
         if !c.aparte {
-            let luz = match luz {
-                Some(luz) => Some(self.guardado.resplandor(luz, c, item.rect.encoger(c.borde))),
-                None => None,
-            };
-            pintar_cuerpo(l, escena, item, c, item.rect, luz, false);
+            pintar_cuerpo(l, escena, item, c, item.rect, v.luz.as_deref(), false);
             return;
         }
-        let (ancho, alto) = (item.rect.ancho.clamp(0, 16_384), item.rect.alto.clamp(0, 16_384));
-        let aqui = Rect::nuevo(0, 0, ancho, alto);
-        if self.aparte_de != Some((item.id, item.fantasma)) {
-            self.aparte.clear();
-            self.aparte.resize(ancho as usize * alto as usize, 0);
-            let Some(mut suyo) = Lienzo::nuevo(self.aparte, ancho as u32, alto as u32, ancho as usize) else { return };
-            let luz = match luz {
-                Some(luz) => Some(self.guardado.resplandor(luz, c, aqui.encoger(c.borde))),
-                None => None,
-            };
-            pintar_cuerpo(&mut suyo, escena, item, c, aqui, luz, true);
-            self.aparte_de = Some((item.id, item.fantasma));
-        }
-        let Some(imagen) = Imagen::nueva(self.aparte, ancho as u32, alto as u32, ancho as usize) else { return };
+        let (ancho, alto) = v.medida();
+        let Some(imagen) = Imagen::nueva(&self.apartes[v.aparte], ancho as u32, alto as u32, ancho as usize) else { return };
         // La estela: copias cada vez menos claras hacia donde estaba.
         if let Some(antes) = c.estado.and_then(|e| e.estela)
             && ef.estela > 0
@@ -1151,23 +1437,5 @@ impl Taller<'_> {
             Some((e, como)) => imagenes::copiar_deformada(l, r, &imagen, &e.malla, como.malla, 255),
             None => imagenes::copiar(l, r, &imagen, item.giro, 255, None),
         }
-    }
-
-    fn sombra(&mut self, l: &mut Lienzo<'_>, ef: &efectos::Efectos, c: &Cara<'_>, r: Rect, radio: i32) {
-        let s = &ef.sombra;
-        let caja = caja_de_sombra(s, r);
-        // Negra, sin escala ni corrimiento a los lados: el camino de siempre.
-        if let (Pinta::Color(a), Pinta::Color(b)) = (&s.pintas.inactiva, &s.pintas.activa)
-            && a == b
-            && a & 0x00ff_ffff == 0
-            && (s.x, s.escala) == (0, 100)
-        {
-            self.guardado.sombra(s, radio, (a >> 24) as u8).dibujar(l, r, s.y);
-            return;
-        }
-        let giro = c.cambio.giros[1];
-        let (inactiva, activa) = (s.pintas.inactiva.tinta(caja, giro), s.pintas.activa.tinta(caja, giro));
-        let sombra = self.guardado.sombra(s, radio, 255);
-        entre_tintas(&inactiva, &activa, c.cambio.sombra, |t| sombra.pintar(l, r, caja, t, c.alfa));
     }
 }

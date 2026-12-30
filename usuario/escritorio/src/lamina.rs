@@ -245,9 +245,9 @@ impl Lamina {
         if !self.puesta || !self.vista.en_marcha() {
             return false;
         }
-        // Las sombras pasan de la caja: se repinta todo.
-        if self.vista.avanzar(ahora_ns / 1_000_000).is_some() {
-            self.repintar(capas, danos, r, None);
+        // La zona ya cuenta las sombras.
+        if let Some(zona) = self.vista.avanzar(ahora_ns / 1_000_000) {
+            self.repintar(capas, danos, r, Some(zona));
         }
         self.vista.en_marcha()
     }
@@ -256,8 +256,9 @@ impl Lamina {
     pub fn puntero(&mut self, en: Option<(i32, i32)>, apretado: bool, capas: &mut Capas, danos: &mut DanosDelPlano, r: &mut Recursos) {
         if self.vista.puntero(en, apretado) {
             // Los estados nuevos se aplican al avanzar.
-            self.vista.avanzar(reloj());
-            self.repintar(capas, danos, r, None);
+            if let Some(zona) = self.vista.avanzar(reloj()) {
+                self.repintar(capas, danos, r, Some(zona));
+            }
         }
     }
 

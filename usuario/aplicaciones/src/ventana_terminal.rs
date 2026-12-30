@@ -101,6 +101,8 @@ struct Terminal<'s> {
     sueltos: Vec<nv::Canal>,
     /// La opacidad con que se dibujó el cursor.
     latido: u32,
+    /// Solo cambió esa opacidad.
+    late: bool,
     fondo: pintar::Fondo,
     puerto: Puerto,
     completa: bool,
@@ -421,7 +423,7 @@ impl<'s> Terminal<'s> {
 
     /// Hasta cuándo se puede dormir.
     fn plazo(&self, pendiente: bool, ultimo: Instante) -> nv::interfaz::Instante {
-        if self.sucia {
+        if self.sucia || self.late {
             return ultimo.mas(CUADRO).plazo();
         }
         let mut en: Option<u64> = pendiente.then_some(16);
@@ -464,13 +466,14 @@ impl<'s> Terminal<'s> {
             if self.medir {
                 self.acomodar();
             }
-            if self.sucia && ultimo.mas(CUADRO).vencido() {
+            if (self.sucia || self.late) && ultimo.mas(CUADRO).vencido() {
                 let titulo = self.panel().map(|p| String::from(p.titulo()));
                 if let Some(t) = titulo {
                     self.app.titular(t);
                 }
-                self.sucia = false;
-                self.dibujar();
+                self.late = false;
+                let solo_cursor = !core::mem::take(&mut self.sucia);
+                self.dibujar(solo_cursor);
                 ultimo = Instante::ahora();
             }
         }
@@ -537,6 +540,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         sonando: None,
         sueltos: Vec::new(),
         latido: 255,
+        late: false,
         fondo: pintar::Fondo::default(),
         puerto,
         completa: false,

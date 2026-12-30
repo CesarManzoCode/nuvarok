@@ -5,11 +5,19 @@ use alloc::vec::Vec;
 use dibujo::Rect;
 
 /// Con más rectángulos que estos se juntan todos en uno.
-const MAXIMO: usize = 12;
+const MAXIMO: usize = 48;
+
+/// Los cambios de una sola cosa que se recuerdan aparte.
+const SUYOS: usize = 64;
 
 #[derive(Clone, Debug, Default)]
 pub struct Danos {
     zonas: Vec<Rect>,
+    /// De ellas, lo que puede venir de cualquier parte.
+    de_todos: Vec<Rect>,
+    /// Y lo que cambió dentro de una ventana, una capa o una hija: solo lo notan
+    /// las que están encima.
+    suyos: Vec<(u64, Rect)>,
     limite: Rect,
 }
 
@@ -17,9 +25,32 @@ fn area(r: &Rect) -> i64 {
     i64::from(r.ancho) * i64::from(r.alto)
 }
 
+/// Mete `r` entre `zonas`, junto con lo que pise.
+fn juntar(zonas: &mut Vec<Rect>, mut r: Rect) {
+    // Se junta con lo que pise (o casi): dibujar dos veces cuesta más.
+    let mut i = 0;
+    while i < zonas.len() {
+        let z = zonas[i];
+        let junto = r.unir(&z);
+        if !r.cruzar(&z).vacio() || area(&junto) <= area(&r) + area(&z) {
+            r = junto;
+            zonas.swap_remove(i);
+            i = 0;
+        } else {
+            i += 1;
+        }
+    }
+    zonas.push(r);
+    if zonas.len() > MAXIMO {
+        let junto = zonas.iter().fold(Rect::default(), |a, b| a.unir(b));
+        zonas.clear();
+        zonas.push(junto);
+    }
+}
+
 impl Danos {
     pub fn nuevos(ancho: i32, alto: i32) -> Danos {
-        Danos { zonas: Vec::with_capacity(MAXIMO + 1), limite: Rect::nuevo(0, 0, ancho, alto) }
+        Danos { limite: Rect::nuevo(0, 0, ancho, alto), ..Danos::default() }
     }
 
     pub fn zonas(&self) -> &[Rect] {
@@ -32,47 +63,48 @@ impl Danos {
 
     pub fn limpiar(&mut self) {
         self.zonas.clear();
+        self.de_todos.clear();
+        self.suyos.clear();
     }
 
     pub fn todo(&mut self) {
-        self.zonas.clear();
+        self.limpiar();
         self.zonas.push(self.limite);
+        self.de_todos.push(self.limite);
     }
 
     pub fn agregar(&mut self, r: Rect) {
-        let mut r = r.cruzar(&self.limite);
+        let r = r.cruzar(&self.limite);
+        if !r.vacio() {
+            juntar(&mut self.zonas, r);
+            juntar(&mut self.de_todos, r);
+        }
+    }
+
+    /// Como `agregar`, para algo que cambió solo dentro de `id`.
+    pub fn agregar_de(&mut self, id: u64, r: Rect) {
+        let r = r.cruzar(&self.limite);
         if r.vacio() {
             return;
         }
-        // Se junta con lo que pise (o casi): dibujar dos veces cuesta más.
-        let mut i = 0;
-        while i < self.zonas.len() {
-            let z = self.zonas[i];
-            let junto = r.unir(&z);
-            if !r.cruzar(&z).vacio() || area(&junto) <= area(&r) + area(&z) {
-                r = junto;
-                self.zonas.swap_remove(i);
-                i = 0;
-            } else {
-                i += 1;
-            }
+        if self.suyos.len() >= SUYOS {
+            return self.agregar(r);
         }
-        self.zonas.push(r);
-        if self.zonas.len() > MAXIMO {
-            let junto = self.zonas.iter().fold(Rect::default(), |a, b| a.unir(b));
-            self.zonas.clear();
-            self.zonas.push(junto);
-        }
+        juntar(&mut self.zonas, r);
+        self.suyos.push((id, r));
     }
 
+    /// Junta lo que hay que copiar; de quién es ya no importa.
     pub fn sumar(&mut self, otros: &Danos) {
         for z in &otros.zonas {
-            self.agregar(*z);
+            juntar(&mut self.zonas, *z);
         }
     }
 
-    pub fn toca(&self, r: Rect) -> bool {
-        self.zonas.iter().any(|z| !z.cruzar(&r).vacio())
+    /// Si cambió algo en `r` de lo que está `debajo`, o no se sabe de quién es.
+    pub fn toca(&self, r: Rect, debajo: impl Fn(u64) -> bool) -> bool {
+        self.de_todos.iter().any(|z| !z.cruzar(&r).vacio())
+            || self.suyos.iter().any(|(id, z)| !z.cruzar(&r).vacio() && debajo(*id))
     }
 }
 
@@ -103,6 +135,14 @@ impl DanosDelPlano {
         self.principal.agregar(r);
         for (lugar, d) in &mut self.otras {
             d.agregar(Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto));
+        }
+    }
+
+    /// Lo que cambió solo dentro de esa ventana, capa o hija.
+    pub fn agregar_de(&mut self, id: u64, r: Rect) {
+        self.principal.agregar_de(id, r);
+        for (lugar, d) in &mut self.otras {
+            d.agregar_de(id, Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto));
         }
     }
 

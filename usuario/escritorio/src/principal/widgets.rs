@@ -17,6 +17,7 @@ use crate::lamina::{self, Lamina, Puesta};
 use crate::widgets::Zona;
 use crate::widgets::expresiones::Valor;
 
+use super::barra::cambiar_imagen;
 use super::ordenes::Dueno;
 use super::{Escritorio, SucesoDeCapa, ahora};
 
@@ -36,6 +37,10 @@ pub(super) struct WidgetPuesto {
     pub(super) lamina: Lamina,
     pub(super) zonas: Vec<Zona>,
     arbol: Nodo,
+    /// La configuración con que se armó.
+    sello: u64,
+    /// El nivel, el difuminado y el ratón con que se puso.
+    como: Option<(Nivel, bool, bool)>,
 }
 
 /// Lo de la máquina, tomado de una vez para evaluar con ello.
@@ -114,22 +119,24 @@ impl Escritorio {
         }
         let segundo = nv::tiempo::pared() / 1_000_000_000;
         let pasa = segundo != self.paneles.segundo;
-        if abiertos {
+        let w = &self.paneles.widgets;
+        let mut toca: Vec<usize> = (0..w.variables.len())
+            .filter(|&i| {
+                let v = &w.variables[i];
+                let su_hora = match v.clase.as_str() {
+                    "orden" => v.proxima == 0,
+                    "intervalo" => momento >= v.proxima,
+                    "continua" => !v.corriendo && momento >= v.proxima,
+                    _ => false,
+                };
+                su_hora && !v.orden.is_empty()
+            })
+            .collect();
+        if abiertos && (pasa || !toca.is_empty()) {
             let foto = self.foto();
             let sistema = |n: &str| foto.de(n);
             let w = &self.paneles.widgets;
-            let toca: Vec<usize> = (0..w.variables.len())
-                .filter(|&i| {
-                    let v = &w.variables[i];
-                    let su_hora = match v.clase.as_str() {
-                        "orden" => v.proxima == 0,
-                        "intervalo" => momento >= v.proxima,
-                        "continua" => !v.corriendo && momento >= v.proxima,
-                        _ => false,
-                    };
-                    su_hora && !v.orden.is_empty() && w.atendida(v, &sistema)
-                })
-                .collect();
+            toca.retain(|&i| w.atendida(&w.variables[i], &sistema));
             for i in toca {
                 let v = &mut self.paneles.widgets.variables[i];
                 let continua = v.clase == "continua";
@@ -149,16 +156,16 @@ impl Escritorio {
     }
 
     pub(super) fn plazo_de_widgets(&self) -> Option<u64> {
-        if !self.paneles.widgets.hay_abiertos() {
-            return None;
-        }
-        self.paneles.widgets.variables.iter().filter(|v| v.clase == "intervalo").map(|v| v.proxima).min()
+        let abiertos = self.paneles.widgets.hay_abiertos();
+        let variables = self.paneles.widgets.variables.iter().filter(|v| abiertos && v.clase == "intervalo").map(|v| v.proxima);
+        variables.chain(self.plazo_de_barras()).min()
     }
 
     fn mostrar_widgets(&mut self, momento: u64) {
         let foto = self.foto();
         let sistema = |n: &str| foto.de(n);
         let escala_c = self.escala_de_paneles();
+        let sello = self.paneles.a.sello();
         let mut antes = core::mem::take(&mut self.paneles.laminas_widgets);
         let lista = self.paneles.widgets.lista.clone();
         let mut puestos = Vec::new();
@@ -186,13 +193,15 @@ impl Escritorio {
                     lamina: Lamina::nueva(CAPA_WIDGETS + (i * 16 + vista % 16) as u64),
                     zonas: Vec::new(),
                     arbol: Nodo::default(),
+                    sello: 0,
+                    como: None,
                 });
                 p.zonas = zonas;
-                if p.lamina.puesta && p.arbol == arbol {
+                if p.lamina.puesta && p.sello == sello && p.arbol == arbol {
                     puestos.push(p);
                     continue;
                 }
-                p.arbol = arbol.clone();
+                (p.arbol, p.sello) = (arbol.clone(), sello);
                 let tam = p.lamina.medir(arbol, (area.ancho, area.alto), &self.paneles.a, &mut self.recursos, escala_c, momento);
                 let dentro = p.lamina.vista.rect_de(CAJA).unwrap_or_default();
                 let lugar = lamina::lugar(&w.lugar).unwrap_or(lamina::Lugar { h: 0, v: 0 });
@@ -202,7 +211,14 @@ impl Escritorio {
                 let nombre = format!("widget.{}", w.nombre);
                 let puesta = Puesta { nombre: &nombre, pantalla: vista, nivel, desenfoque: w.difuminar, entrada: w.raton };
                 let r = Rect::nuevo(r.x - dentro.x, r.y - dentro.y, tam.0, tam.1);
-                p.lamina.poner(r, puesta, &mut self.capas, &mut self.danos, &mut self.recursos, momento);
+                // En su mismo sitio, solo se ensucia lo que se ve distinto.
+                let como = Some((nivel, w.difuminar, w.raton));
+                let misma = p.lamina.puesta && p.como == como && p.lamina.rect == r;
+                p.como = como;
+                match misma.then(|| lamina::imagen(&mut p.lamina.vista, &mut self.recursos, tam)).flatten() {
+                    Some(nueva) => cambiar_imagen(&mut self.capas, &mut self.danos, p.lamina.id, nueva),
+                    None => p.lamina.poner(r, puesta, &mut self.capas, &mut self.danos, &mut self.recursos, momento),
+                }
                 puestos.push(p);
             }
         }

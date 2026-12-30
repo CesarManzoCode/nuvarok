@@ -472,7 +472,7 @@ impl Escritorio {
             if entera {
                 self.danos.agregar(v.visto);
             } else {
-                self.danos.agregar(Rect::nuevo(c.x + zona.x, c.y + zona.y, zona.ancho, zona.alto).cruzar(&c));
+                self.danos.agregar_de(u64::from(ventana), Rect::nuevo(c.x + zona.x, c.y + zona.y, zona.ancho, zona.alto).cruzar(&c));
             }
         }
         Ok(Contestacion::default())
