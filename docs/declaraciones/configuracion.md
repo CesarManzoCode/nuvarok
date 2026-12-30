@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
-decisiones: [D-009, D-029, D-033, D-035, D-063]
+decisiones: [D-009, D-029, D-033, D-035, D-063, D-064]
 errores: [E-236, E-261, E-288, E-452]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
@@ -26,11 +26,12 @@ Todo lo que el usuario decide está en archivos de texto, uno por cosa, y cada c
   La carpeta personal lleva los enlaces `sistema` y `guia`, y un LEEME. Desde Linux se ve en `/home/PERSONA/.config/nuvarok`,
   y `/sistema/configuracion` en su misma ruta: ahí la alcanza Claude Code.
 - **Los archivos:** `aspecto`, `colores`, `escritorio`, `ventanas`, `efectos`, `animaciones`, `fondo`, `barra`, `paneles`,
-  `widgets`, `atajos`, `terminal` y `programas`, personales; y uno por tema de la máquina. El nombre es orden, no regla:
-  cualquier `.txt` de la carpeta se lee y una clave vale en cualquiera.
+  `widgets`, `atajos`, `terminal` y `programas`, personales; y uno por tema de la máquina. Solo se leen
+  esos: otro `.txt` en la carpeta no vale y se dice como problema ([D-064](../decisiones/D-064.md); 2026-12-29, escrito, sin
+  probar en la máquina real). Una clave vale en cualquiera de ellos.
 - **Objetos y estados:** `[tipo.NOMBRE]` y `[tipo.NOMBRE:estado]`. Se busca de lo más propio a lo general, y una clave puede
   heredar de otra (`terminal.fondo` de `programa.fondo`, y esa de `colores.fondo`).
-- `[variables]` con `$nombre`, e `[incluir]` para traer otros archivos.
+- `[variables]` con `$nombre`.
 - Los nombres de antes siguen valiendo como alias. El `/sistema/configuracion.txt` de antes se reparte solo la primera vez y
   queda guardado como `/sistema/configuracion-anterior.txt`. Las claves que escribió el servicio y ya no existen las quita él
   al arrancar ([E-452](../errores/E-452.md)).

@@ -38,9 +38,10 @@ const LEEME: &str = "LEEME.txt";
 const GUIA_VIEJA: &str = "/sistema/configuracion-guia.txt";
 
 const MAX_ARCHIVO: u64 = 256 * 1024;
-/// Archivos de una carpeta, y aparte los que se incluyen.
+/// Archivos de una carpeta que se leen.
 const MAX_HOJAS: usize = 64;
-const MAX_HONDURA: usize = 4;
+/// De los que no son de ningún tema, cuántos se dicen.
+const MAX_AJENOS: usize = 8;
 const MAX_PROBLEMAS: usize = 100;
 const MAX_SUSCRITOS: usize = 64;
 /// Lo que se manda en una respuesta de `TODO` o `GUIA`, y en un aviso.
@@ -64,24 +65,21 @@ struct Hoja {
     utf8: bool,
 }
 
-/// Los archivos de una carpeta, en el orden en que pesan: primero los incluidos
-/// y detrás los suyos, por nombre.
+/// Los archivos de una carpeta, por nombre, que es el orden en que pesan.
 #[derive(Default)]
 struct Capa {
     carpeta: String,
     /// La de la máquina: solo se lee lo que todos pueden leer.
     de_la_maquina: bool,
     hojas: Vec<Hoja>,
-    /// Cuántas de las primeras son incluidas.
-    incluidas: usize,
-    /// Lo que se pidió incluir, esté o no.
-    pedidas: Vec<String>,
     firma: Vec<(String, Option<Marca>)>,
     /// Archivos que parecen a medio escribir: se les da otra vuelta.
     a_medias: Vec<(String, Marca)>,
     faltaba: bool,
     /// Lo que no se pudo leer.
     fallos: Vec<String>,
+    /// Archivos que no son de ningún tema: no se leen, y se dicen.
+    ajenos: Vec<String>,
     leida: bool,
 }
 
@@ -158,8 +156,19 @@ fn marca(cli: &Archivos, ruta: &str) -> Option<Marca> {
     Some(Marca { nodo: a.nodo, tamano: a.tamano, modificacion: a.modificacion })
 }
 
-/// Los `.txt` de una carpeta, por nombre. Que no esté es no tener ninguno.
+/// Los de una carpeta que son de un tema, por nombre.
 fn de_la_carpeta(cli: &Archivos, carpeta: &str) -> R<Vec<String>> {
+    Ok(textos_de(cli, carpeta)?.into_iter().filter(|r| es_de_un_tema(r, true)).take(MAX_HOJAS).collect())
+}
+
+/// Si ese archivo es el de un tema; en la carpeta de una persona, de los personales.
+fn es_de_un_tema(ruta: &str, de_la_maquina: bool) -> bool {
+    let nombre = ruta.rsplit('/').next().unwrap_or(ruta);
+    esquema::temas().any(|t| t.archivo == nombre && (de_la_maquina || t.personal))
+}
+
+/// Los `.txt` de una carpeta, por nombre. Que no esté es no tener ninguno.
+fn textos_de(cli: &Archivos, carpeta: &str) -> R<Vec<String>> {
     let entradas = match cli.directorio(carpeta) {
         Ok(e) => e,
         Err(e) if e.es(ErrorArchivos::NoExiste) => return Ok(Vec::new()),
@@ -173,7 +182,6 @@ fn de_la_carpeta(cli: &Archivos, carpeta: &str) -> R<Vec<String>> {
         .map(|n| format!("{}/{}", carpeta, n))
         .collect();
     v.sort();
-    v.truncate(MAX_HOJAS);
     Ok(v)
 }
 
@@ -192,74 +200,13 @@ fn leer_hoja(cli: &Archivos, ruta: &str, de_la_maquina: bool) -> Result<Vec<u8>,
     a.leer_todo().map_err(|e| e.to_string())
 }
 
-/// Lo que se incluye va dentro de la carpeta.
-fn ruta_incluida(carpeta: &str, n: &str) -> Option<String> {
-    let dentro = !n.starts_with('~') && n.split('/').all(|p| !matches!(p, "" | "." | ".."));
-    dentro.then(|| format!("{}/{}", carpeta, n))
-}
-
-struct Lectura<'a> {
-    cli: &'a Archivos,
-    carpeta: &'a str,
-    de_la_maquina: bool,
-    propias: &'a [String],
-    incluidas: Vec<Hoja>,
-    pedidas: Vec<String>,
-    fallos: Vec<String>,
-    cortadas: Vec<(String, Marca)>,
-}
-
-impl Lectura<'_> {
-    /// Lee un archivo y, antes de darlo, lo que él incluye.
-    fn hoja(&mut self, ruta: &str, hondura: usize) -> Option<Hoja> {
-        let bytes = match leer_hoja(self.cli, ruta, self.de_la_maquina) {
-            Ok(b) => b,
-            Err(e) => {
-                self.fallos.push(format!("{}: {}", ruta, e));
-                return None;
-            }
-        };
-        if !bytes.is_empty()
-            && !bytes.ends_with(b"\n")
-            && let Some(m) = marca(self.cli, ruta)
-        {
-            self.cortadas.push((String::from(ruta), m));
-        }
-        let doc = Documento::leer(&String::from_utf8_lossy(&bytes));
-        let pide: Vec<String> = doc
-            .lineas()
-            .into_iter()
-            .filter_map(|(_, c)| match c {
-                Clase::Clave { seccion, nombre, valor } if seccion == "incluir" && nombre == "archivos" => Some(valor),
-                _ => None,
-            })
-            .flat_map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from))
-            .collect();
-        for n in pide {
-            let Some(otra) = ruta_incluida(self.carpeta, &n) else {
-                self.fallos.push(format!("{}: «{}» no se puede incluir: la ruta va dentro de la carpeta", ruta, n));
-                continue;
-            };
-            if self.propias.contains(&otra) || self.pedidas.contains(&otra) {
-                continue;
-            }
-            if hondura >= MAX_HONDURA || self.pedidas.len() >= MAX_HOJAS {
-                self.fallos.push(format!("{}: «{}» no se incluye: son demasiados archivos incluidos", ruta, n));
-                continue;
-            }
-            self.pedidas.push(otra.clone());
-            if let Some(h) = self.hoja(&otra, hondura + 1) {
-                self.incluidas.push(h);
-            }
-        }
-        Some(Hoja { ruta: String::from(ruta), doc, utf8: core::str::from_utf8(&bytes).is_ok() })
-    }
-}
-
 /// Mira la carpeta y la lee si cambió. Con `ya`, la lee de todos modos.
 fn leer_capa(cli: &Archivos, capa: &mut Capa, ya: bool) -> R<bool> {
-    let propias = de_la_carpeta(cli, &capa.carpeta)?;
-    let firma: Vec<(String, Option<Marca>)> = propias.iter().chain(&capa.pedidas).map(|r| (r.clone(), marca(cli, r))).collect();
+    let (mut propias, mut ajenos): (Vec<String>, Vec<String>) =
+        textos_de(cli, &capa.carpeta)?.into_iter().partition(|r| es_de_un_tema(r, capa.de_la_maquina));
+    propias.truncate(MAX_HOJAS);
+    ajenos.truncate(MAX_AJENOS);
+    let firma: Vec<(String, Option<Marca>)> = propias.iter().chain(&ajenos).map(|r| (r.clone(), marca(cli, r))).collect();
     if !ya && capa.leida {
         if firma == capa.firma {
             capa.faltaba = false;
@@ -273,30 +220,29 @@ fn leer_capa(cli: &Archivos, capa: &mut Capa, ya: bool) -> R<bool> {
         }
     }
     capa.faltaba = false;
-    let mut l = Lectura {
-        cli,
-        carpeta: &capa.carpeta,
-        de_la_maquina: capa.de_la_maquina,
-        propias: &propias,
-        incluidas: Vec::new(),
-        pedidas: Vec::new(),
-        fallos: Vec::new(),
-        cortadas: Vec::new(),
-    };
-    let suyas: Vec<Hoja> = propias.iter().filter_map(|r| l.hoja(r, 0)).collect();
-    let Lectura { incluidas, pedidas, fallos, cortadas, .. } = l;
+    let (mut hojas, mut fallos, mut cortadas) = (Vec::new(), Vec::new(), Vec::new());
+    for ruta in propias {
+        let bytes = match leer_hoja(cli, &ruta, capa.de_la_maquina) {
+            Ok(b) => b,
+            Err(e) => {
+                fallos.push(format!("{}: {}", ruta, e));
+                continue;
+            }
+        };
+        if !bytes.is_empty()
+            && !bytes.ends_with(b"\n")
+            && let Some(m) = marca(cli, &ruta)
+        {
+            cortadas.push((ruta.clone(), m));
+        }
+        let doc = Documento::leer(&String::from_utf8_lossy(&bytes));
+        hojas.push(Hoja { ruta, doc, utf8: core::str::from_utf8(&bytes).is_ok() });
+    }
     if !ya && cortadas.iter().any(|c| !capa.a_medias.contains(c)) {
         capa.a_medias = cortadas;
         return Ok(false);
     }
-    let mut firma: Vec<(String, Option<Marca>)> = firma.into_iter().filter(|(r, _)| propias.contains(r)).collect();
-    firma.extend(pedidas.iter().map(|r| (r.clone(), marca(cli, r))));
-    capa.firma = firma;
-    capa.incluidas = incluidas.len();
-    capa.hojas = incluidas;
-    capa.hojas.extend(suyas);
-    capa.pedidas = pedidas;
-    capa.fallos = fallos;
+    (capa.firma, capa.hojas, capa.fallos, capa.ajenos) = (firma, hojas, fallos, ajenos);
     capa.leida = true;
     Ok(true)
 }
@@ -345,8 +291,11 @@ fn juntar(maquina: &Capa, persona: Option<&Capa>) -> Junto {
     for (capa, de_persona) in core::iter::once((maquina, false)).chain(persona.map(|p| (p, true))) {
         j.roto |= !capa.fallos.is_empty();
         j.problemas.extend(capa.fallos.iter().cloned());
+        j.problemas.extend(capa.ajenos.iter().map(|r| {
+            format!("{}: no se lee: no se añaden archivos, cada cosa se cambia en el de su tema (los dice {}/{})", r, capa.carpeta, LEEME)
+        }));
         let mut en_la_capa: BTreeMap<String, String> = BTreeMap::new();
-        for (i, hoja) in capa.hojas.iter().enumerate() {
+        for hoja in &capa.hojas {
             let ruta = &hoja.ruta;
             if !hoja.utf8 {
                 j.roto = true;
@@ -359,7 +308,7 @@ fn juntar(maquina: &Capa, persona: Option<&Capa>) -> Junto {
                         j.roto = true;
                         j.problemas.push(format!("{}: {}", donde, porque));
                     }
-                    Clase::Seccion(h) if h != "variables" && h != "incluir" => match esquema::encabezado(&h) {
+                    Clase::Seccion(h) if h != "variables" => match esquema::encabezado(&h) {
                         Ok((tema, _, _)) if de_persona && !tema.personal => j.problemas.push(format!(
                             "{}: [{}] es de la máquina y aquí no vale: se cambia en {}/{}",
                             donde, h, CARPETA, tema.archivo
@@ -377,7 +326,7 @@ fn juntar(maquina: &Capa, persona: Option<&Capa>) -> Junto {
                         }
                     },
                     Clase::Clave { seccion, nombre, valor } => {
-                        if matches!(seccion.as_str(), "variables" | "incluir" | "?") {
+                        if matches!(seccion.as_str(), "variables" | "?") {
                             continue;
                         }
                         let k = match esquema::nombre_canonico(&format!("{}.{}", seccion, nombre)) {
@@ -394,8 +343,7 @@ fn juntar(maquina: &Capa, persona: Option<&Capa>) -> Junto {
                         if de_persona && !personal {
                             continue;
                         }
-                        if i >= capa.incluidas
-                            && let Some(antes) = en_la_capa.insert(k.clone(), donde.clone())
+                        if let Some(antes) = en_la_capa.insert(k.clone(), donde.clone())
                         {
                             j.problemas.push(format!("{}: «{}» ya estaba en {}; vale la de {}", donde, k, antes, donde));
                         }
@@ -544,7 +492,7 @@ impl Configuracion {
         }
         // Aparte y renombrada al final: un corte no deja la mitad.
         let temporal = format!("{}.nueva", CARPETA);
-        for ruta in de_la_carpeta(&self.archivos, &temporal)? {
+        for ruta in textos_de(&self.archivos, &temporal)? {
             self.archivos.borrar(&ruta).map_err(|e| fallo_archivos(&ruta, e))?;
         }
         self.crear_carpeta(&temporal)?;

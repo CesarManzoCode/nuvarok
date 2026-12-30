@@ -125,7 +125,7 @@ pub fn leeme(personal: bool) -> String {
     };
     let mut s = format!("{} (no es Linux)\n\n{}\n\nCÓMO SE CAMBIA\n\
          Cada tema tiene su archivo, ya con todas sus claves: se edita ahí mismo, en su sitio, y no en un archivo aparte.\n\
-         Un .txt más también se lee, para un tema de colores que se pone y se quita; si una clave está en dos, se dice como problema.\n\
+         No se añaden archivos: uno que no esté en esta lista no se lee, y se dice como problema.\n\
          \nARCHIVOS\n", LEEME_EMPIEZA, donde);
     for t in temas().filter(|t| !t.vacio()) {
         if personal || !t.personal {
@@ -138,7 +138,6 @@ pub fn leeme(personal: bool) -> String {
          Objetos: [tipo.nombre] es un objeto y [tipo] a secas vale para todos los de ese tipo.\n\
          Estados: [tipo.nombre:estado] y [tipo:estado]. Gana la primera que esté: tipo.nombre:estado, tipo:estado, tipo.nombre, tipo.\n\
          [variables] con nombre = valor, que se usa como $nombre en cualquier valor.\n\
-         [incluir] con archivos = temas/noche.txt, …  (relativo a la carpeta; vale menos que lo de la carpeta).\n\
          \nEl cambio vale al guardar, sin reiniciar. Un problema se dice con archivo y línea: «configuracion problemas».\n",
     );
     s
@@ -161,12 +160,12 @@ FORMATO
 - Estados: `[tipo.objeto:estado]` y `[tipo:estado]`. Vale la primera que esté: `tipo.objeto:estado`, `tipo:estado`, \
 `tipo.objeto`, `tipo`.
 - `[variables]` con `nombre = valor`, usable como `$nombre` dentro de cualquier valor.
-- `[incluir]` con `archivos = temas/noche.txt, …`, relativo a la carpeta; lo incluido vale menos que lo de la carpeta.
 - Capas, de menos a más: fábrica, la carpeta de la máquina y la de la persona (que solo admite secciones personales).
 - Una clave que no está en ningún archivo vale lo de fábrica. Si está repetida, vale la última (los archivos van por nombre).
 - Lo que no se entienda se dice con su archivo y su línea y no rompe nada: esa clave conserva su último valor bueno.
 
 CÓMO APLICAR UN CAMBIO
+- Editar el archivo del tema, que ya existe, en su sitio. No crear archivos: uno que no sea de un tema no se lee, y se dice como problema.
 - Guardar el archivo. Se lee solo en un par de segundos; no hay que reiniciar ni reconstruir nada.
 - Cada persona cambia sus archivos. Los de la máquina, el dueño y los miembros del grupo `configuracion`.
 - Cambiar solo las líneas que hagan falta y conservar el resto y sus comentarios.
