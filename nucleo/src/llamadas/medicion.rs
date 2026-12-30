@@ -197,6 +197,8 @@ pub fn medicion_encender(marco: &mut MarcoInterrupcion) -> Resultado {
         orden::ENCENDER => muestreo::encender()?,
         orden::APAGAR => muestreo::apagar()?,
         orden::SOLTAR => muestreo::soltar()?,
+        orden::LATIDO => muestreo::latido(true),
+        orden::SIN_LATIDO => muestreo::latido(false),
         _ => return Err(Error::ArgumentoInvalido),
     };
     Ok(Salida::uno(u64::from(sesion)))

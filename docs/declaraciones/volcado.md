@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/fallos/volcado.rs y comun/src/volcado.rs
 depende_de: [comun, arranque, fallos, cpu, memoria, registro, tareas, seguridad, programas]
 decisiones: [D-011, D-012, D-029, D-035]
-errores: []
+errores: [E-453]
 zonas_protegidas:
   - ruta: comun/src/volcado.rs
     huella: ""
@@ -32,6 +32,7 @@ que falló se puede ver completo también después.
   en ninguna, 1 MiB. El primer MiB es del registro persistente; desde el MiB 1
   (`DESPLAZAMIENTO_EN_REGION`) va el volcado. Con 1 MiB no hay volcado y el
   núcleo lo avisa en el registro.
+- El último MiB es de la caja de [medicion](medicion.md), si la región mide al menos 5 MiB.
 - Nada de la región entra a la memoria física general; nunca se toca el disco.
 
 ### Al fallar

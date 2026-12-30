@@ -69,7 +69,7 @@ pub fn iniciar(info: &InfoArranque) {
     TSC_INICIO_CARGADOR.store(info.tsc_inicio_cargador, Ordering::Relaxed);
     TSC_SALTO_NUCLEO.store(info.tsc_salto_nucleo, Ordering::Relaxed);
     barra::iniciar();
-    traza::iniciar();
+    traza::iniciar(info);
     tiempos::iniciar();
     pmu::iniciar();
     muestreo::iniciar(info);

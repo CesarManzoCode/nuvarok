@@ -36,7 +36,7 @@ use comun::arranque::InfoArranque;
 use comun::llamadas::Error;
 use comun::medicion::{BYTES_REGISTRO, CABECERA, MAX_CADENA, MAX_NOTA, Meta, PALABRAS, Procesador, clase, cuenta, modo};
 
-use super::pmu;
+use super::{pmu, traza};
 
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::gdt::SELECTOR_CODIGO_USUARIO;
@@ -144,7 +144,10 @@ fn anunciar() -> u32 {
     // Nunca 0, que es «apagada».
     let sesion = SESION.load(Ordering::Relaxed).wrapping_add(1).max(1);
     SESION.store(sesion, Ordering::Relaxed);
+    // El de la grabación anterior no cuenta para esta.
+    LATIDO.store(0, Ordering::Relaxed);
     ACTIVA.store(true, Ordering::Release);
+    traza::al_medir(true);
     pagina_tiempo::publicar_medicion(sesion);
     sesion
 }
@@ -269,6 +272,7 @@ pub fn apagar() -> Result<u32, Error> {
         if activa() {
             pagina_tiempo::publicar_medicion(0);
             ACTIVA.store(false, Ordering::Release);
+            traza::al_medir(false);
             // Al volver, ninguna CPU sigue escribiendo un registro.
             ipi::llamar_en_todas(parar_cpu, 0, true);
             pmu::soltar();
@@ -302,6 +306,66 @@ pub fn soltar() -> Result<u32, Error> {
         }
         Ok(0)
     })
+}
+
+/// Lo que se espera un latido. Un disco ocupado tarda segundos; nunca tanto.
+const SIN_GUARDAR_NS: i64 = 40_000_000_000;
+/// Con más que esto entre dos miradas la máquina estuvo dormida.
+const DORMIDA_NS: i64 = 5_000_000_000;
+/// Cuándo se guardó lo último (0 = no se espera nada) y cuándo se miró.
+static LATIDO: AtomicI64 = AtomicI64::new(0);
+static MIRADO: AtomicI64 = AtomicI64::new(0);
+
+/// Quien graba guardó algo en el disco, o avisa de que no lo hará por ahora.
+pub fn latido(hay: bool) -> u32 {
+    LATIDO.store(if hay { reloj::monotonico().max(1) } else { 0 }, Ordering::Relaxed);
+    if activa() { SESION.load(Ordering::Relaxed) } else { 0 }
+}
+
+/// Lo llama el vigilante cada segundo, en cada CPU. Hilos que se esperan entre sí dejan
+/// las CPU descansando, así que ninguna otra vigilancia lo nota.
+pub fn revisar_latido() {
+    let ahora = reloj::monotonico();
+    let antes = MIRADO.swap(ahora, Ordering::Relaxed);
+    let ultimo = LATIDO.load(Ordering::Relaxed);
+    if ultimo == 0 || !activa() {
+        return;
+    }
+    if ahora - antes > DORMIDA_NS {
+        LATIDO.store(ahora, Ordering::Relaxed);
+    } else if ahora - ultimo > SIN_GUARDAR_NS {
+        panic!("medicion: hace {} s que no se puede guardar nada en el disco: la máquina está parada y los hilos se esperan entre sí", (ahora - ultimo) / 1_000_000_000);
+    }
+}
+
+/// Dónde está en el programa un hilo que no corre: entrega su `rip` al entrar al núcleo y
+/// las direcciones de quien lo llamó. Solo con las demás CPU detenidas.
+pub fn cadena_de_programa(h: &Hilo, maximo: usize, f: &mut dyn FnMut(u64)) {
+    if h.es_del_nucleo() {
+        return;
+    }
+    let donde = h.pila_nucleo().tope().0 - size_of::<MarcoInterrupcion>() as u64;
+    // SEGURIDAD: como en `seguir_entrada`: la pila del núcleo de un hilo vivo está mapeada
+    // y lo que haya se comprueba antes de usarlo.
+    let marco = unsafe { &*(donde as *const MarcoInterrupcion) };
+    if marco.cs != u64::from(SELECTOR_CODIGO_USUARIO) || !rango_de_usuario(marco.rip, 1) {
+        return;
+    }
+    f(marco.rip);
+    let mut lector = Lector { raiz: h.proceso().espacio().raiz(), pagina: u64::MAX, directa: 0 };
+    let (mut rbp, mut minimo) = (marco.rbp, marco.rsp);
+    for _ in 1..maximo {
+        if rbp < minimo {
+            return;
+        }
+        let (Some(siguiente), Some(retorno)) = (lector.palabra(rbp), lector.palabra(rbp.wrapping_add(8))) else { return };
+        if !rango_de_usuario(retorno, 1) {
+            return;
+        }
+        f(retorno);
+        minimo = rbp + 16;
+        rbp = siguiente;
+    }
 }
 
 fn tic(cpu: usize) {
@@ -502,6 +566,7 @@ fn muestrear(marco: &MarcoInterrupcion) {
     if !anillo.toca.swap(false, Ordering::Relaxed) {
         return;
     }
+    traza::registrar(traza::categoria::INTERRUPCIONES, traza::tipo::MUESTRA, marco.rip, u32::from(marco.es_usuario()));
     let mut contado = pmu::leer_cpu();
     for (valor, antes) in contado.iter_mut().zip(&anillo.contado) {
         // Si se reiniciaron (al volver de suspender), lo que llevan es lo nuevo.

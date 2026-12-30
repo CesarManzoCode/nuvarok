@@ -20,6 +20,7 @@ mod levantar;
 mod monitores;
 mod plataforma_teclas;
 mod pantalla;
+mod perro;
 mod prueba;
 mod sesion;
 mod soltar;

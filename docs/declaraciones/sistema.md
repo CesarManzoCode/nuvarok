@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059, D-065]
-errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433, E-445, E-448, E-458]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433, E-445, E-448, E-458, E-453]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -149,7 +149,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 aplicador le pasa a [inicio](inicio.md) `medicion.activa` y `medicion.limite_mb` al guardarse; si falla se dice como cualquier
 clave. Con instalación recuerda la medición encendida en la variable UEFI `NuvarokMidiendo`, para que el
 [cargador](arranque.md) arranque ya midiendo. Al apagar, reiniciar o soltar los discos pide que se guarde lo último **antes** de
-desmontar; espera 90 s como mucho. La opción de arranque `medir` pone `medicion.activa = si` una sola vez por imagen (la huella
+desmontar; espera 90 s como mucho. Con instalación, mientras se mide arma el vigilante de la placa a 90 s y le da un latido cada 20
+(`perro.rs`; 2026-12-30, sin probar en la máquina real): lo para al dejar de medir y antes de desmontar. Si `sistema` o `buses` mueren y no vuelven, la máquina se
+reinicia. La opción de arranque `medir` pone `medicion.activa = si` una sola vez por imagen (la huella
 queda en `/sistema/mediciones/pedida`): si después se apaga, apagada se queda.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).

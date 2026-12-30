@@ -1644,6 +1644,11 @@ impl Espacio {
         }
     }
 
+    /// La raíz de sus tablas, para leerlas sin cargarlo.
+    pub fn raiz(&self) -> DirFisica {
+        self.principal.raiz
+    }
+
     /// Tramos de direcciones donde vive el código del programa: los de la
     /// zona anfitriona o, sin huésped, todo el espacio de usuario. Alguno
     /// puede ser vacío.

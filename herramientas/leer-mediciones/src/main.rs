@@ -6,12 +6,15 @@
 //!   Nuvarok montado (o una carpeta de segmentos), o la partición NUVAROK-PRUEBAS.
 //! - `informe <carpeta>`: escribe los informes en cada sesión y dice cuáles.
 //! - `comparar <sesión antes> <sesión después>`: qué cambió.
+//! - `parada <archivo> [núcleo con símbolos]`: qué hacía cada CPU cuando la máquina se
+//!   paró de golpe (`parada-*.caja`, junto a las mediciones).
 //! - `simbolos <paquete> <completos> <destino>`: lo usa `construir.sh`.
 
 mod escritorio;
 mod informe;
 mod lectura;
 mod nombres;
+mod parada;
 mod simbolos;
 
 use std::path::Path;
@@ -26,8 +29,10 @@ fn main() -> ExitCode {
         ["sacar", de, a] => lectura::sacar(Path::new(de), Path::new(a)),
         ["informe", carpeta] => informe::escribir(Path::new(carpeta)),
         ["comparar", antes, despues] => informe::comparar(Path::new(antes), Path::new(despues)),
+        ["parada", archivo] => parada::leer(Path::new(archivo), None),
+        ["parada", archivo, nucleo] => parada::leer(Path::new(archivo), Some(Path::new(nucleo))),
         ["simbolos", paquete, completos, destino] => simbolos::preparar(Path::new(paquete), Path::new(completos), Path::new(destino)),
-        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | comparar <antes> <después>".into()),
+        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | comparar <antes> <después> | parada <archivo> [núcleo]".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

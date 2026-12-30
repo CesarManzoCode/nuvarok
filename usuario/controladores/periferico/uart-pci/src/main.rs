@@ -29,7 +29,7 @@ use controlador::familias::periferico::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{AparatoModulo, Causa, Con, Contexto, Fallo, Regla};
-use nv::Aparato;
+use nv::{Aparato, Error};
 use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
 
@@ -432,7 +432,11 @@ fn de_placa(aparato: &dyn AparatoAcpi, diario: &mut Diario) -> Result<Placa, Fal
         _ => None,
     });
     let banco: Box<dyn Banco> = if base.is_some() {
-        let puertos = comun_buses::acpi::puertos(aparato, 0)?;
+        // Si ya los usa otro (la consola del núcleo, casi siempre), no es una avería.
+        let puertos = comun_buses::acpi::puertos(aparato, 0).map_err(|f| match f.causa {
+            Causa::Sistema(Error::Ocupado) => Fallo::nuevo(Causa::NoEsSuyo, f.texto),
+            _ => f,
+        })?;
         if puertos.largo() < 8 {
             return Err(Fallo::protocolo(format!("{}: su rango mide {} puertos", aparato.ruta(), puertos.largo())));
         }

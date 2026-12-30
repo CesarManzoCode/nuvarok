@@ -22,6 +22,7 @@ use core::arch::asm;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use comun::medicion::caja;
 use comun::arranque::InfoArranque;
 use comun::llamadas::{Error, EventoSeguridad};
 use comun::volcado::{
@@ -52,6 +53,14 @@ static PREVIO: AtomicU64 = AtomicU64::new(0);
 /// Tamaño del volcado previo que se entregó a `inicio`.
 static ENTREGADO: AtomicU64 = AtomicU64::new(0);
 
+/// Dónde va, al final de la región persistente, la caja de `medicion::traza`; `None` si
+/// la región no alcanza para las tres cosas.
+pub fn fin_de_region(info: &InfoArranque) -> Option<u64> {
+    let total = info.registro_previo_tamano;
+    let cabe = info.registro_previo != 0 && total >= formato::DESPLAZAMIENTO_EN_REGION + 4 * caja::BYTES as u64;
+    cabe.then(|| info.registro_previo + total - caja::BYTES as u64)
+}
+
 /// Ubica la región del volcado en la región persistente y valida el volcado
 /// del arranque anterior, si lo hay. La llama `fallos::iniciar`.
 pub(super) fn iniciar(info: &InfoArranque) {
@@ -64,7 +73,7 @@ pub(super) fn iniciar(info: &InfoArranque) {
         return;
     }
     let fisica = info.registro_previo + formato::DESPLAZAMIENTO_EN_REGION;
-    let tamano = total - formato::DESPLAZAMIENTO_EN_REGION;
+    let tamano = total - formato::DESPLAZAMIENTO_EN_REGION - if fin_de_region(info).is_some() { caja::BYTES as u64 } else { 0 };
     REGION.store(fisica, Ordering::Relaxed);
     TAMANO.store(tamano, Ordering::Release);
     let Some(bytes) = region_bytes() else { return };

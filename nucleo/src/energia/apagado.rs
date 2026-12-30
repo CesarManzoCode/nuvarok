@@ -68,6 +68,7 @@ pub fn apagar() -> Result<Infallible, Error> {
     if let Err(e) = aml::preparar_reposo(5) {
         crate::error!("energía: _PTS(5) falló ({}); se apaga igual", e);
     }
+    crate::medicion::traza::cerrar_caja();
     crate::info!("energía: apagando (S5, SLP_TYP {}/{})", tipo_a, tipo_b);
 
     let quedan = crate::cpu::ipi::parar_las_demas();
@@ -123,6 +124,7 @@ pub fn reiniciar() -> ! {
         if registro_fadt.is_some() { "registro de la FADT, " } else { "" },
         if uefi { ", UEFI" } else { "" }
     );
+    crate::medicion::traza::cerrar_caja();
     crate::cpu::ipi::parar_las_demas();
     registros::deshabilitar_interrupciones();
     crate::aparatos::iommu::apagar_para_salir();

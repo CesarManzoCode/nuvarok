@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/periferico/uart-pci
 depende_de: [controlador, comun-periferico, biblioteca]
 decisiones: [D-011, D-029, D-035, D-061]
-errores: [E-314]
+errores: [E-314, E-460]
 zonas_protegidas: []
 ---
 

@@ -2860,6 +2860,9 @@ pub mod papel {
     pub const VOLCADO_PREVIO: u32 = 12;
     /// Memoria de solo lectura con los datos del arranque (`DatosArranque`).
     pub const ARRANQUE: u32 = 13;
+    /// Memoria de solo lectura con lo último que hizo cada CPU en un arranque anterior
+    /// que no acabó apagando ni reiniciando (`comun::medicion::caja`).
+    pub const CAJA_PREVIA: u32 = 14;
 }
 
 /// Lo que `inicio` necesita saber de cómo se arrancó (`papel::ARRANQUE`).

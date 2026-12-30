@@ -101,6 +101,7 @@ fn tic(yo: usize) {
         return;
     }
     super::informar_pendientes();
+    crate::medicion::muestreo::revisar_latido();
     observar(yo);
 }
 

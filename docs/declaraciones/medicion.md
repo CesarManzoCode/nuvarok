@@ -64,6 +64,12 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   - las **notas** de los programas, dónde quedó cargado cada uno y cuándo termina.
   Además cuenta veces y tiempo de cada llamada, fallo de página, giro, vaciado de TLB e interrupción. Mientras
   graba, la PMU es suya: `ContadoresCrear` da `Ocupado`. Apagada, cada punto cuesta una lectura atómica.
+- **Caja** (`traza`; [E-453](../errores/E-453.md); 2026-12-30, sin probar en la máquina real): los anillos de trazas de las 15 primeras CPU viven en el último MiB de la
+  región persistente (`comun::medicion::caja`) y se escriben sin caché (`movnti`), porque la caché se pierde en el reinicio. Al apagar o
+  reiniciar bien se borra su firma; si al arrancar sigue ahí, la máquina se paró de golpe y su copia se entrega a `inicio`
+  (`papel::CAJA_PREVIA`). Mientras se mide se encienden todas las categorías menos la memoria, y cada muestra anota dónde estaba.
+- **Latido** (`muestreo::revisar_latido`): si quien graba dio alguno y pasan 40 s sin otro, el núcleo cae a propósito: hilos que se
+  esperan entre sí no los nota ninguna otra vigilancia.
 - **Llamadas** (`llamadas/medicion.rs`): `MedicionAnotar` (sin recurso), `MedicionEncender`, `MedicionLeer`, `MedicionLlamadas`, `MedicionesCpu`, `MedicionesSistema`,
   `ContadoresCrear`, `ContadoresLeer`, `ContadoresControlar`, `TrazaControlar`,
   `TrazaLeer`, y `DepuradorProbar` (la prueba de la declaración `depurador`);

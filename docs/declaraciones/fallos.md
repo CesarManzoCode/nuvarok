@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/fallos/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, tareas, avisos, errores, medicion, depurador, seguridad, volcado, pila-sombra]
 decisiones: [D-029, D-035, D-045]
-errores: [E-022]
+errores: [E-022, E-453]
 zonas_protegidas:
   - ruta: nucleo/src/fallos/mod.rs#reentrada
     huella: ""
@@ -39,7 +39,7 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
   código de error decodificado, dirección y región, registros, bytes en `rip`,
   pila y cadena de llamadas con símbolos del ELF del programa si lo registró
   (`Proceso::simbolos()`). El sistema sigue.
-- La pantalla tiene 24 bloques en orden de utilidad: parar las demás CPU, tomar
+- La pantalla tiene 25 bloques en orden de utilidad: parar las demás CPU, tomar
   consola y registro, registrar la causa, limpiar, título, qué pasó, código de
   error, dirección (CR2) y su región, dónde (símbolo), quién (CPU, hilo,
   proceso), cadena de llamadas, registros, bytes en `rip`, pila, candados, otras
@@ -75,6 +75,8 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
   demás. Una CPU que no avanza en 10 s recibe una NMI y muestra su propia
   pantalla de fallo con el estado en que está atascada; si ni la NMI responde
   en un segundo, la CPU que lo detectó muestra el fallo con lo que sabe.
+- **Hilos**: el bloque «hilos» deja en el registro, por cada uno, sus llamadas en el núcleo (`N`) y en su programa (`P`, desde su base)
+  (2026-12-30, sin probar en la máquina real).
 - **Machine check**: en AMD con SMCA lee los bancos (`MCA_STATUS`, `ADDR`,
   `MISC0`, `IPID`, `SYND`), decodifica el bloque del procesador por `IPID` y el
   tipo de error por el código de `STATUS`. Es fatal si algún banco tiene `UC` con

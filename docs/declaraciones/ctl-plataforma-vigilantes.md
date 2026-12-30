@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/plataforma/vigilantes
 depende_de: [controlador, plataforma]
 decisiones: [D-011, D-021, D-029, D-035, D-061]
-errores: []
+errores: [E-453]
 zonas_protegidas: []
 ---
 
@@ -17,7 +17,7 @@ Vigilantes del conjunto de chips; los de Super I/O van en su módulo. Fuentes en
 - Intel 6300ESB; TCO de AMD en sus cuatro formas (SP5100, SB800, EFCH por puertos y por
   memoria); TCO de Intel versiones 1 a 6 (la 4 con NO_REBOOT en la banda lateral y la 5 en el
   controlador de energía INT34D2); y la tabla WDAT del ACPI, que se prefiere.
-- Ninguno se arma solo; se para al suspender y al soltar.
+- Ninguno se arma solo; lo arma [sistema](sistema.md) mientras se mide ([E-453](../errores/E-453.md)); se para al suspender y al soltar.
 
 ## Se toca libremente
 Textos.

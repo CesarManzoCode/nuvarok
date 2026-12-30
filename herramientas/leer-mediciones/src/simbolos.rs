@@ -49,6 +49,15 @@ fn imagenes() -> Vec<PathBuf> {
     std::iter::once(imagen.join("simbolos")).chain(antes).collect()
 }
 
+/// El núcleo de la última imagen hecha antes de una parada, por la hora de su nombre (la
+/// del arranque siguiente).
+pub fn nucleo_de(parada: &Path) -> Option<PathBuf> {
+    let s: u64 = parada.file_stem()?.to_str()?.strip_prefix(comun::medicion::caja::PREFIJO)?.parse().ok()?;
+    let hecha = |c: &PathBuf| Some(fs::metadata(c.join("nucleo")).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+    let elegida = imagenes().into_iter().filter_map(|c| Some((hecha(&c)?, c))).filter(|x| x.0 <= s).max_by_key(|x| x.0)?;
+    Some(elegida.1.join("nucleo"))
+}
+
 /// Copia los símbolos de la imagen que tenía esos ejecutables en `sesion` (hora de
 /// pared en ns). Devuelve los que no se hallaron.
 pub fn copiar(ejecutables: &[(u64, String)], sesion: u64, destino: &Path) -> R<Vec<String>> {

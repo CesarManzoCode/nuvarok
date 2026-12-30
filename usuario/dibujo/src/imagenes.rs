@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::efectos::{Imagen, color_entre};
 use crate::entero::{coseno, seno};
 use crate::formas::Forma;
+use crate::sse::{mezclar_renglon, opaco};
 use crate::{Lienzo, Rect, mezclar};
 
 /// El color de la imagen en `(u, v)` (Q16, en píxeles de ella), mezclando los
@@ -158,6 +159,11 @@ fn estirar(l: &mut Lienzo<'_>, destino: Rect, origen: &Imagen<'_>, opacidad: u32
     }
 }
 
+/// Puntos corridos desde los que una malla se copia por tramos.
+const DEPRISA: i32 = 3;
+/// Puntos seguidos que se corren lo mismo.
+const TRAMO: usize = 16;
+
 /// Un punto de la malla: cuánto se corrió de su sitio, en dieciseisavos de píxel.
 pub type Corrido = (i32, i32);
 
@@ -189,6 +195,8 @@ pub fn copiar_deformada(
     let columnas: Vec<(usize, i64)> = (visto.x..visto.derecha()).map(|x| situar(i64::from(x - destino.x), w)).collect();
     let mut nudos = alloc::vec![(0i64, 0i64); fila];
     let igual = (w, h) == (ow, oh);
+    // Moviéndose rápido no se distinguen las fracciones de punto: por tramos, de una vez.
+    let deprisa = igual && holgura > DEPRISA;
     for y in visto.y..visto.abajo() {
         let Some((x0, p)) = l.renglon(y, visto.x, visto.ancho) else { continue };
         let v = i64::from(y - destino.y);
@@ -197,6 +205,32 @@ pub fn copiar_deformada(
             let (a, b) = (malla[fy * fila + c], malla[(fy + 1) * fila + c]);
             let entre = |a: i32, b: i32| i64::from(a) * (256 - ty) + i64::from(b) * ty;
             *n = (entre(a.0, b.0), entre(a.1, b.1));
+        }
+        if deprisa {
+            for (k, p) in p.chunks_mut(TRAMO).enumerate() {
+                let desde = k * TRAMO;
+                let (fx, tx) = columnas[desde + p.len() / 2];
+                let (a, b) = (nudos[fx], nudos[fx + 1]);
+                // De dieciseisavos por 2^16 a puntos enteros.
+                let corrido = |a: i64, b: i64| (a * (256 - tx) + b * tx + (1 << 19)) >> 20;
+                let fila = v - corrido(a.1, b.1);
+                let u = i64::from(x0 - destino.x) + desde as i64 - corrido(a.0, b.0);
+                if fila < 0 || fila >= oh {
+                    continue;
+                }
+                let (antes, sigue) = ((-u).clamp(0, p.len() as i64) as usize, (ow - u).clamp(0, p.len() as i64) as usize);
+                if sigue <= antes {
+                    continue;
+                }
+                let i = (u + antes as i64) as usize;
+                let (p, o) = (&mut p[antes..sigue], &origen.renglon(fila as i32)[i..i + sigue - antes]);
+                if opaco(p) {
+                    mezclar_renglon(p, o, opacidad.min(255));
+                } else {
+                    p.iter_mut().zip(o).for_each(|(p, o)| *p = mezclar(*p, *o, opacidad.min(255)));
+                }
+            }
+            continue;
         }
         let (de_u, de_v) = (i64::from(x0 - destino.x), (v << 16) + 32768);
         for (i, (p, &(fx, tx))) in p.iter_mut().zip(&columnas).enumerate() {

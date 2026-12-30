@@ -14,25 +14,33 @@
 //! opción `traza=N` del arranque (N = máscara de categorías) y los programas la
 //! cambian con la llamada `TrazaControlar`.
 //!
-//! Los anillos se reservan una sola vez por CPU (`iniciar_cpu`) con memoria
-//! puesta a cero y no se liberan nunca. Si no hay memoria para uno, esa CPU
-//! simplemente no traza.
+//! Los anillos están al final de la región que sobrevive a un reinicio en caliente
+//! (`comun::medicion::caja`): si la máquina se para entera, el arranque siguiente los
+//! copia y se los entrega a `inicio`. Los eventos se escriben sin pasar por la caché, que
+//! se pierde en el reinicio. Las CPU que no caben, o todas si no hay región, usan memoria
+//! normal puesta a cero que no se libera nunca; si no la hay, esa CPU no traza.
 
 use alloc::alloc::{Layout, alloc_zeroed};
+use alloc::vec::Vec;
+use core::arch::asm;
 use core::fmt::{self, Write};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
+use comun::arranque::InfoArranque;
 use comun::llamadas::Error;
+use comun::medicion::caja;
 
 use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
 use crate::cpu::registros;
+use crate::memoria::{DirFisica, fisica_a_virtual};
 use crate::reloj;
+use crate::sinc::Candado;
 
 /// Eventos de cada anillo (potencia de 2).
-pub const EVENTOS_POR_CPU: usize = 2048;
+pub const EVENTOS_POR_CPU: usize = caja::EVENTOS;
 /// Bytes de un evento al leerlo desde un programa.
-pub const BYTES_EVENTO: usize = 32;
+pub const BYTES_EVENTO: usize = caja::BYTES_EVENTO;
 
 /// Categorías de eventos: un bit cada una en la máscara.
 pub mod categoria {
@@ -47,6 +55,9 @@ pub mod categoria {
     pub const ENERGIA: u64 = 1 << 8;
     /// Todas las categorías definidas.
     pub const TODAS: u64 = (1 << 9) - 1;
+    /// Las que se encienden mientras se mide: dicen dónde se paró una CPU. Sin la
+    /// memoria, que es la más frecuente y la que menos dice.
+    pub const AL_MEDIR: u64 = TODAS & !MEMORIA;
 }
 
 /// Tipos de evento por categoría (el campo `tipo` de los metadatos).
@@ -57,6 +68,8 @@ pub mod tipo {
     pub const DESPERTAR: u8 = 2;
     /// Interrupciones: entrada; dato = vector.
     pub const INTERRUPCION: u8 = 1;
+    /// Interrupciones: lo que corría al tomar una muestra; dato = su dirección.
+    pub const MUESTRA: u8 = 2;
     /// Llamadas: entrada; dato = número de llamada.
     pub const LLAMADA: u8 = 1;
     /// Fallos de página: dato = dirección; extra = código de error.
@@ -114,6 +127,8 @@ struct Anillo {
     cursor: AtomicU64,
     /// Un lector a la vez en `leer`.
     leyendo: AtomicBool,
+    /// Está en la región que sobrevive: se escribe sin caché.
+    sobrevive: AtomicBool,
 }
 
 impl Anillo {
@@ -122,6 +137,7 @@ impl Anillo {
         cabeza: AtomicU64::new(0),
         cursor: AtomicU64::new(0),
         leyendo: AtomicBool::new(false),
+        sobrevive: AtomicBool::new(false),
     };
 
     fn evento(&self, secuencia: u64) -> Option<&Evento> {
@@ -142,8 +158,93 @@ static ANILLOS: PorCpu<Anillo> = PorCpu([const { Anillo::NUEVO }; MAX_CPUS]);
 /// Categorías encendidas.
 static MASCARA: AtomicU64 = AtomicU64::new(0);
 
-/// Lee la opción `traza=N` del arranque y reserva el anillo de esta CPU.
-pub fn iniciar() {
+/// Dirección virtual de la caja (0 = no hay).
+static CAJA: AtomicU64 = AtomicU64::new(0);
+/// La del arranque anterior, si se quedó sin cerrar.
+static PREVIA: Candado<Option<Vec<u8>>> = Candado::new(None);
+
+/// Escribe una palabra en memoria sin dejarla en la caché.
+#[inline(always)]
+fn escribir_directo(palabra: &AtomicU64, valor: u64) {
+    // SEGURIDAD: es una palabra alineada de un anillo o de la cabecera de la caja, que
+    // solo se leen y escriben enteras.
+    unsafe { asm!("movnti [{}], {}", in(reg) palabra.as_ptr(), in(reg) valor, options(nostack, preserves_flags)) };
+}
+
+/// Que lo escrito con `escribir_directo` salga ya hacia la memoria.
+#[inline(always)]
+fn asentar() {
+    // SEGURIDAD: solo ordena las escrituras anteriores.
+    unsafe { asm!("sfence", options(nostack, preserves_flags)) };
+}
+
+fn palabra_de_caja(n: usize) -> Option<&'static AtomicU64> {
+    let base = CAJA.load(Ordering::Acquire);
+    // SEGURIDAD: la caja está en la región persistente, en el mapa directo y para
+    // siempre; `n` es de la cabecera, que mide 4096 bytes.
+    (base != 0 && n < caja::CABECERA / 8).then(|| unsafe { &*(base as *const AtomicU64).add(n) })
+}
+
+/// Rescata la caja del arranque anterior y empieza una nueva.
+fn iniciar_caja(info: &InfoArranque) {
+    let Some(desde) = crate::fallos::volcado::fin_de_region(info) else { return };
+    let base = fisica_a_virtual(DirFisica(desde)) as u64;
+    CAJA.store(base, Ordering::Release);
+    let palabra = |n: usize| palabra_de_caja(n).map_or(0, |p| p.load(Ordering::Relaxed));
+    if palabra(0) == caja::FIRMA && palabra(caja::EN_VERSION) == caja::VERSION {
+        let mut copia = Vec::new();
+        if copia.try_reserve_exact(caja::BYTES).is_ok() {
+            // SEGURIDAD: la caja mide `caja::BYTES` y todavía nadie escribe en ella.
+            copia.extend_from_slice(unsafe { core::slice::from_raw_parts(base as *const u8, caja::BYTES) });
+            *PREVIA.lock() = Some(copia);
+        }
+        crate::aviso!("medicion: el arranque anterior no terminó apagando ni reiniciando; queda lo último que hizo cada CPU");
+    }
+    // Los eventos viejos no se pueden confundir con los nuevos.
+    for n in 0..caja::BYTES / 8 {
+        // SEGURIDAD: dentro de la caja, alineada; nadie más la usa todavía.
+        escribir_directo(unsafe { &*(base as *const AtomicU64).add(n) }, 0);
+    }
+    let (tsc, ns) = (registros::leer_tsc(), reloj::monotonico());
+    let cabecera = [
+        (caja::EN_VERSION, caja::VERSION),
+        (caja::EN_EVENTOS, EVENTOS_POR_CPU as u64),
+        (caja::EN_FRECUENCIA, reloj::frecuencia_tsc()),
+        (caja::EN_NUCLEO, info.nucleo_virtual),
+        (caja::EN_TSC, tsc),
+        (caja::EN_NS, ns as u64),
+        (0, caja::FIRMA),
+    ];
+    for (n, valor) in cabecera {
+        if let Some(p) = palabra_de_caja(n) {
+            escribir_directo(p, valor);
+        }
+    }
+    asentar();
+}
+
+/// Lo del arranque anterior, una sola vez.
+pub fn tomar_previa() -> Option<Vec<u8>> {
+    PREVIA.lock().take()
+}
+
+/// La máquina se apaga o se reinicia como debe: no hay nada que rescatar.
+pub fn cerrar_caja() {
+    if let Some(p) = palabra_de_caja(0) {
+        escribir_directo(p, 0);
+        asentar();
+    }
+}
+
+/// Las categorías de `AL_MEDIR`, además de las que se pidieron en el arranque.
+pub fn al_medir(si: bool) {
+    let pedidas = crate::opciones::opcion_numero("traza").unwrap_or(0) & categoria::TODAS;
+    MASCARA.store(if si { pedidas | categoria::AL_MEDIR } else { pedidas }, Ordering::Relaxed);
+}
+
+/// Lee la opción `traza=N` del arranque y prepara la caja.
+pub fn iniciar(info: &InfoArranque) {
+    iniciar_caja(info);
     if let Some(valor) = crate::opciones::opcion_numero("traza") {
         MASCARA.store(valor & categoria::TODAS, Ordering::Relaxed);
     }
@@ -153,6 +254,12 @@ pub fn iniciar() {
 pub fn iniciar_cpu() {
     let anillo = ANILLOS.actual();
     if !anillo.base.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    let (cpu, en_caja) = (percpu::indice(), CAJA.load(Ordering::Acquire));
+    if en_caja != 0 && cpu < caja::CPUS {
+        anillo.sobrevive.store(true, Ordering::Relaxed);
+        anillo.base.store((en_caja as usize + caja::CABECERA + cpu * caja::POR_CPU) as *mut Evento, Ordering::Release);
         return;
     }
     let Ok(disposicion) = Layout::array::<Evento>(EVENTOS_POR_CPU) else {
@@ -232,6 +339,16 @@ fn registrar_encendido(categoria: u64, tipo: u8, dato: u64, extra: u32) {
     };
     let indice_categoria = categoria.trailing_zeros() as u64;
     let meta = indice_categoria | (u64::from(tipo) << 8) | ((cpu as u64 & 0xFFFF) << 16) | (u64::from(extra) << 32);
+    if anillo.sobrevive.load(Ordering::Relaxed) {
+        escribir_directo(&evento.secuencia, 0);
+        escribir_directo(&evento.tsc, registros::leer_tsc_sin_orden());
+        escribir_directo(&evento.meta, meta);
+        escribir_directo(&evento.dato, dato);
+        asentar();
+        escribir_directo(&evento.secuencia, secuencia + 1);
+        asentar();
+        return;
+    }
     evento.secuencia.store(0, Ordering::Release);
     evento.tsc.store(registros::leer_tsc_sin_orden(), Ordering::Relaxed);
     evento.meta.store(meta, Ordering::Relaxed);

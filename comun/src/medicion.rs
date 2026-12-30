@@ -53,6 +53,11 @@ pub mod orden {
     pub const ENCENDER: u32 = 1;
     /// Apagada, devuelve la memoria de lo que quede sin sacar.
     pub const SOLTAR: u32 = 2;
+    /// Se acaba de guardar algo en el disco. Desde el primero, si pasan 40 s sin otro la
+    /// máquina está parada, aunque el núcleo siga: cae para decir qué espera cada hilo.
+    pub const LATIDO: u32 = 3;
+    /// No habrá más latidos por ahora.
+    pub const SIN_LATIDO: u32 = 4;
 }
 
 /// Lo que `sistema` le pide a `inicio`, que es quien graba: `u32` operación y lo suyo.
@@ -481,6 +486,41 @@ pub const BYTES_FILA: usize = 22;
 /// NUVAROK-PRUEBAS.
 pub const ZONA_DESDE_MIB: u64 = 64;
 pub const ZONA_MIB: u64 = 168;
+
+/// Lo último que hizo cada CPU, en memoria que sobrevive a un reinicio en caliente: si la
+/// máquina se para entera, ahí queda dónde.
+///
+/// Una cabecera de `CABECERA` bytes con palabras de 64 bits (`FIRMA`, versión, eventos por
+/// CPU, frecuencia del TSC, dirección virtual del núcleo, y el TSC y los ns monotónicos de
+/// un mismo instante) y un anillo por CPU, cada `POR_CPU` bytes. Un evento son cuatro
+/// palabras: secuencia + 1 (0 = nada), TSC, metadatos y dato (`nucleo/medicion/traza.rs`).
+pub mod caja {
+    pub const FIRMA: u64 = u64::from_le_bytes(*b"NVKCAJA1");
+    pub const VERSION: u64 = 1;
+    /// Al final de la región persistente.
+    pub const BYTES: usize = 1 << 20;
+    pub const CABECERA: usize = 4096;
+    pub const EVENTOS: usize = 2048;
+    pub const BYTES_EVENTO: usize = 32;
+    pub const POR_CPU: usize = EVENTOS * BYTES_EVENTO;
+    /// Las CPU que caben.
+    pub const CPUS: usize = (BYTES - CABECERA) / POR_CPU;
+
+    /// Lugares de la cabecera.
+    pub const EN_VERSION: usize = 1;
+    pub const EN_EVENTOS: usize = 2;
+    pub const EN_FRECUENCIA: usize = 3;
+    pub const EN_NUCLEO: usize = 4;
+    pub const EN_TSC: usize = 5;
+    pub const EN_NS: usize = 6;
+
+    /// Lo que se guarda en el disco (`parada-<segundos>.caja`, en `CARPETA`): esta firma y
+    /// tres partes, cada una con su largo (`u64`) delante: el registro del núcleo, la caja
+    /// y el volcado del fallo. La que falte mide 0.
+    pub const FIRMA_ARCHIVO: [u8; 8] = *b"NVKPARAD";
+    pub const PREFIJO: &str = "parada-";
+    pub const EXTENSION: &str = ".caja";
+}
 
 /// Bytes de un segmento, como mucho.
 pub const SEGMENTO: u64 = 8 << 20;

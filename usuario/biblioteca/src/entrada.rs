@@ -89,6 +89,7 @@ pub struct Inicio {
     programas: Vec<ProgramaInicial>,
     registro_previo: Option<Memoria>,
     volcado_previo: Option<Memoria>,
+    caja_previa: Option<Memoria>,
     arranque: DatosArranque,
     otras: Vec<ManijaSuelta>,
 }
@@ -106,6 +107,7 @@ impl Inicio {
             programas: Vec::new(),
             registro_previo: None,
             volcado_previo: None,
+            caja_previa: None,
             arranque: DatosArranque::default(),
             otras: Vec::new(),
         }
@@ -148,6 +150,9 @@ impl Inicio {
                 if self.volcado_previo.is_none() =>
             {
                 self.volcado_previo = Some(Memoria::desde_manija(manija));
+            }
+            (papel::CAJA_PREVIA, Some(TipoObjeto::Memoria)) if self.caja_previa.is_none() => {
+                self.caja_previa = Some(Memoria::desde_manija(manija));
             }
             (papel::ARRANQUE, Some(TipoObjeto::Memoria)) => {
                 let mut b = [0u8; DatosArranque::BYTES];
@@ -247,6 +252,12 @@ impl Inicio {
     /// arranque anterior (formato `comun::volcado`), si lo hubo.
     pub fn volcado_previo(&self) -> Option<&Memoria> {
         self.volcado_previo.as_ref()
+    }
+
+    /// Lo último que hizo cada CPU en el arranque anterior, si se paró de golpe
+    /// (`comun::medicion::caja`).
+    pub fn caja_previa(&self) -> Option<&Memoria> {
+        self.caja_previa.as_ref()
     }
 
     /// Si se arrancó con la opción `pruebas`.

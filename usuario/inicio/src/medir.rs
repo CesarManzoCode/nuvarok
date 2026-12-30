@@ -23,12 +23,13 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use biblioteca as nv;
 use comun::bloques::AparatoBloques;
 use comun::medicion::{
     ALINEACION, BYTES_FILA, BYTES_REGISTRO, CABECERA, CARPETA, CabeceraTrozo, EXTENSION, Meta, PALABRAS, PERIODO_NS, Procesador, SEGMENTO,
-    SUMA_INICIAL, clase, cuenta, grabador, modo, nota, orden, seccion, sumar,
+    SUMA_INICIAL, caja, clase, cuenta, grabador, modo, nota, orden, seccion, sumar,
 };
 use entorno::codec::Lector;
 use nv::canal::ManijaRecibida;
@@ -114,6 +115,7 @@ struct Comun {
     raiz: Recurso,
     cpus: u32,
     usb: Mutex<Option<usb::Cliente>>,
+    parada_guardada: AtomicBool,
 }
 
 pub struct Grabador(Arc<Comun>);
@@ -153,7 +155,7 @@ fn lanzar(ctx: &Ctx, inicio: &'static Inicio) -> Result<Grabador, String> {
         escribiendo: false,
         fallo: None,
     };
-    let comun = Arc::new(Comun { estado: Mutex::new(estado), cambio: Condvar::new(), inicio, raiz, cpus: ctx.cpus, usb: Mutex::new(None) });
+    let comun = Arc::new(Comun { estado: Mutex::new(estado), cambio: Condvar::new(), inicio, raiz, cpus: ctx.cpus, usb: Mutex::new(None), parada_guardada: AtomicBool::new(false) });
     let (junta, escribe) = (comun.clone(), comun.clone());
     hilo::lanzar("medir", move || juntar(&junta)).map_err(|e| fallo("crear el hilo que junta", e))?.desprender();
     hilo::lanzar("medir-guardar", move || escribir(&escribe)).map_err(|e| fallo("crear el hilo que guarda", e))?.desprender();
@@ -218,7 +220,48 @@ fn pedido(c: &Comun, datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<Strin
     Ok(String::new())
 }
 
+/// Las paradas que se guardan.
+const PARADAS: usize = 4;
+
+/// Si el arranque anterior se paró de golpe, guarda lo que quedó de él: el registro del
+/// núcleo, lo último que hizo cada CPU y el volcado (`comun::medicion::caja`).
+fn guardar_parada(c: &Comun, a: &archivos::Cliente) -> Result<(), String> {
+    let (caja, volcado) = (c.inicio.caja_previa(), c.inicio.volcado_previo());
+    if (caja.is_none() && volcado.is_none()) || c.parada_guardada.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut v = Vec::from(caja::FIRMA_ARCHIVO);
+    for parte in [c.inicio.registro_previo(), caja, volcado] {
+        let largo = parte.map_or(0, |m| m.tamano().unwrap_or(0)) as usize;
+        v.extend_from_slice(&(largo as u64).to_le_bytes());
+        let desde = v.len();
+        v.resize(desde + largo, 0);
+        if let Some(m) = parte {
+            m.leer(0, &mut v[desde..]).map_err(|e| fallo("leer lo que quedó del arranque anterior", e))?;
+        }
+    }
+    let _ = a.crear_directorio(CARPETA, 0o700);
+    let ruta = format!("{}/{}{}{}", CARPETA, caja::PREFIJO, pared() / 1_000_000_000, caja::EXTENSION);
+    a.escribir_archivo(&ruta, &v, 0o600).map_err(|e| format!("guardar {}: {}", ruta, e))?;
+    println!("La máquina se paró de golpe la vez pasada; lo que hacía quedó en {}", ruta);
+    let mut hay: Vec<String> = a
+        .directorio(CARPETA)
+        .map_err(|e| format!("ver {}: {}", CARPETA, e))?
+        .iter()
+        .map(|x| String::from(x.nombre_texto()))
+        .filter(|n| n.starts_with(caja::PREFIJO) && n.ends_with(caja::EXTENSION))
+        .collect();
+    hay.sort_unstable();
+    for viejo in &hay[..hay.len().saturating_sub(PARADAS)] {
+        a.borrar(&format!("{}/{}", CARPETA, viejo)).map_err(|e| format!("borrar la parada más vieja: {}", e))?;
+    }
+    Ok(())
+}
+
 fn ajustar(c: &Comun, activa: bool, limite: u64, disco: Option<archivos::Cliente>) -> Result<(), String> {
+    if let Some(Err(t)) = disco.as_ref().map(|a| guardar_parada(c, a)) {
+        decir(&t);
+    }
     let mut e = c.estado.tomar();
     e.limite = limite;
     let mut disco = disco.map(|d| Arc::new(Lugar::Disco(d)));
@@ -264,6 +307,8 @@ fn cerrar(c: &Comun) {
     e = c.cambio.esperar_mientras(e, |e| (e.cortar && e.grabando) || (e.lugar.is_some() && (e.escribiendo || !e.trozos.is_empty())));
     // El que escribe ya soltó la suya: con esta se cierra la conexión.
     (e.lugar, e.otro_segmento) = (None, true);
+    // Nadie guardará hasta que haya otro disco: que no se espere.
+    let _ = c.raiz.medicion_encender(orden::SIN_LATIDO);
 }
 
 fn en_la_usb(c: &Comun) -> Result<EnUsb, String> {
@@ -297,7 +342,7 @@ fn escribir(c: &Comun) -> i64 {
         e.escribiendo = true;
         drop(e);
         let hecho = match (&*lugar, &trozo) {
-            (Lugar::Disco(a), Some(t)) => en_disco(a, &mut actual, limite, t),
+            (Lugar::Disco(a), Some(t)) => en_disco(&c.raiz, a, &mut actual, limite, t),
             (Lugar::Usb(u), Some(t)) => en_usb(u, &mut actual, t),
             _ => Ok(()),
         };
@@ -309,6 +354,7 @@ fn escribir(c: &Comun) -> i64 {
         e.escribiendo = false;
         if let Err(t) = hecho {
             actual = None;
+            let _ = c.raiz.medicion_encender(orden::SIN_LATIDO);
             let texto = format!("{}; se deja de medir", t);
             decir(&texto);
             (e.fallo, e.activa) = (Some(texto), false);
@@ -358,7 +404,7 @@ fn revisar_limite(a: &archivos::Cliente, limite: u64) {
     }
 }
 
-fn en_disco(a: &archivos::Cliente, actual: &mut Actual, limite: u64, t: &Trozo) -> Result<(), String> {
+fn en_disco(raiz: &Recurso, a: &archivos::Cliente, actual: &mut Actual, limite: u64, t: &Trozo) -> Result<(), String> {
     if t.nuevo {
         // Si ya estaba, falla; si falla por otra cosa, lo dice el siguiente paso.
         let _ = a.crear_directorio(CARPETA, 0o700);
@@ -376,6 +422,8 @@ fn en_disco(a: &archivos::Cliente, actual: &mut Actual, limite: u64, t: &Trozo) 
     }
     // Una vez: el disco se detiene en cada una, y un trozo a medias se conoce por su suma.
     f.vaciar().map_err(malo)?;
+    // Mientras haya de estos la máquina no está parada.
+    let _ = raiz.medicion_encender(orden::LATIDO);
     *actual = Some((numero, desde + t.bytes.len() as u64));
     Ok(())
 }

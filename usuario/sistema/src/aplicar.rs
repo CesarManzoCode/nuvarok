@@ -24,6 +24,8 @@ use politica_energia::protocolo::{accion, clave, perfil};
 use video::protocolo::varias::AjustesGrafica;
 
 use crate::base::{self, Base};
+use crate::perro::Perro;
+use crate::plataforma_teclas::Compartido;
 
 /// Lo que este hilo le manda al principal: textos `que`, `valor`.
 pub const PROBLEMA: &str = "problema";
@@ -110,14 +112,16 @@ pub struct Medicion {
     disco: Option<Canal>,
     instalada: bool,
     preguntada: bool,
+    perro: Perro,
+    equipo: Compartido,
 }
 
 impl Medicion {
     /// `disco` si hay dónde guardar en él.
-    pub fn nueva(base: &Base, archivos: archivos::Cliente, disco: Option<Canal>) -> Option<Medicion> {
+    pub fn nueva(base: &Base, archivos: archivos::Cliente, disco: Option<Canal>, perro: Perro, equipo: Compartido) -> Option<Medicion> {
         let grabador = Canal::desde_manija(base.medicion.as_ref()?.duplicar_igual().ok()?);
         let raiz = base.raiz.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
-        Some(Medicion { grabador, raiz, archivos, instalada: disco.is_some(), disco, preguntada: false })
+        Some(Medicion { grabador, raiz, archivos, instalada: disco.is_some(), disco, preguntada: false, perro, equipo })
     }
 
     fn pedir(&self, cuerpo: &Escritor, adjuntas: &[Adjunto<'_>]) -> Result<String, String> {
@@ -652,6 +656,12 @@ impl Aplicador {
         let dicho = m.pedir(Escritor::default().u32(grabador::AJUSTAR).u32(u32::from(activa)).u64(limite), &adjuntas)?;
         // Ya la tiene.
         m.disco = None;
+        // Sin disco no habría dónde guardar lo que quede.
+        if activa && m.instalada && dicho.is_empty() {
+            m.perro.cuidar(&m.equipo)?;
+        } else {
+            m.perro.soltar(&m.equipo);
+        }
         let recordado = m.recordar(activa);
         if !dicho.is_empty() {
             return Err(format!("medicion.*: {}", dicho));

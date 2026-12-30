@@ -83,6 +83,8 @@ struct Cara<'a> {
     titulo: i32,
     sombra: bool,
     difumina: bool,
+    /// Lo difuminado se pinta en su hoja, y no debajo.
+    en_hoja: bool,
     /// Lo difuminado es solo el fondo de pantalla.
     del_fondo: bool,
     /// Con cuánto alfa se pone lo difuminado.
@@ -183,14 +185,16 @@ impl<'a> Escena<'a> {
         }
         let deformada = estado.is_some_and(|e| !e.malla.is_empty());
         let quieta = i.giro & 0xffff == 0 && !deformada;
-        // La sombra y el difuminado siguen a un rectángulo derecho.
+        // Deformada, lo difuminado se deforma con ella: sin él parpadearía transparente.
+        let en_hoja = i.giro & 0xffff == 0 && deformada;
+        // La sombra sigue a un rectángulo derecho.
         let sombra = quieta
             && !v.completa
             && a.sombra.unwrap_or(estilo.sombra && con_adornos)
             && alfa > CON_SOMBRA
             && ef.sombra.alcance > 0;
         let deja_ver = if v.completa { suya < 255 } else { opacidad < 255 || translucida };
-        let difumina = quieta && estilo.desenfoque && deja_ver && a.desenfoque.unwrap_or(!v.sin_marco);
+        let difumina = (quieta || en_hoja) && estilo.desenfoque && deja_ver && a.desenfoque.unwrap_or(!v.sin_marco);
         let oscuro = match a.oscurecer {
             Some(false) => 0,
             Some(true) if ef.oscurecer_inactivas == 0 => 127,
@@ -206,6 +210,7 @@ impl<'a> Escena<'a> {
             titulo: self.gestor.titulo_de(v),
             sombra,
             difumina,
+            en_hoja,
             del_fondo: a.del_fondo.unwrap_or(ef.desenfoque.del_fondo),
             alfa_difuso: if ef.desenfoque.segun_opacidad { opacidad } else { alfa },
             translucida,
@@ -587,13 +592,11 @@ impl Compositor {
         self.reloj.parte(parte::DESENFOCAR);
         let mut pasos = self.pasos(escena, &toca);
         self.reloj.parte(parte::PREPARAR);
-        self.pintar_apartes(escena, &mut pasos);
-        self.reloj.parte(parte::APARTES);
 
         // Un desenfoque por rehacer necesita ver compuesto lo que tiene debajo: hasta él
         // se pinta de una vez, y así con el siguiente.
         let pendientes: Vec<Rect> = self.traseros.iter().filter(|t| !t.vale).map(|t| t.zona).collect();
-        let mut desde = 0;
+        let (mut desde, mut hojas) = (0, 0);
         while desde < pasos.len() {
             let mut hasta = desde;
             while hasta < pasos.len() && (hasta == desde || self.por_hacer(&pasos[hasta]).is_none()) {
@@ -603,10 +606,13 @@ impl Compositor {
                 self.rehacer(k, escena);
                 self.reloj.parte(parte::DESENFOCAR);
             }
+            hojas = self.pintar_apartes(escena, &mut pasos[desde..hasta], hojas);
+            self.reloj.parte(parte::APARTES);
             self.pintar_pasos(escena, zonas, &pendientes, &pasos, desde..hasta);
             self.reloj.parte(parte::PINTAR);
             desde = hasta;
         }
+        self.apartes.truncate(hojas);
     }
 
     /// El desenfoque sin hacer que ese paso necesita.
@@ -792,8 +798,8 @@ impl Compositor {
     }
 
     /// Las ventanas que se copian giradas, deformadas o con estela se pintan una vez.
-    fn pintar_apartes(&mut self, escena: &Escena<'_>, pasos: &mut [Paso<'_>]) {
-        let mut van = 0;
+    /// `van`: las hojas ya usadas en este cuadro; da las que van después.
+    fn pintar_apartes(&mut self, escena: &Escena<'_>, pasos: &mut [Paso<'_>], mut van: usize) -> usize {
         for p in pasos.iter_mut() {
             let Paso::Ventana(v) = p else { continue };
             if !v.c.aparte {
@@ -807,16 +813,20 @@ impl Compositor {
             let hoja = &mut self.apartes[van];
             van += 1;
             hoja.resize(ancho as usize * alto as usize, 0);
+            let detras = if v.c.en_hoja { detras_de(&self.borroso, &self.traseros, v.detras) } else { None };
             // SEGURIDAD: pintar una ventana solo lee.
-            let obra = unsafe { Prestado::nuevo((escena, &**v)) };
+            let obra = unsafe { Prestado::nuevo((escena, &**v, detras)) };
             por_tiras(hoja, (ancho as usize * TIRA).max(1), |i, trozo| {
-                let (escena, v) = obra.ver();
+                let (escena, v, detras) = obra.ver();
                 trozo.fill(0);
                 let mut l = Lienzo::tira(trozo, ancho, alto, (i * TIRA) as i32);
+                if let Some(d) = detras {
+                    poner_en_hoja(&mut l, d, v);
+                }
                 pintar_cuerpo(&mut l, escena, &v.item, &v.c, Rect::nuevo(0, 0, ancho, alto), v.luz.as_deref(), true);
             });
         }
-        self.apartes.truncate(van);
+        van
     }
 
     fn pintar_pasos(&mut self, escena: &Escena<'_>, zonas: &[Rect], pendientes: &[Rect], pasos: &[Paso<'_>], cuales: Range<usize>) {
@@ -1285,6 +1295,41 @@ impl Detras<'_> {
     }
 }
 
+fn detras_de<'a>(borroso: &'a Difusa, traseros: &'a [Trasero], de: Tras) -> Option<Detras<'a>> {
+    match de {
+        Tras::Nada => None,
+        Tras::Fondo => Some(Detras::Reducido(borroso)),
+        Tras::Propio(k) => {
+            let t = &traseros[k];
+            if !t.entera.is_empty() {
+                Some(Detras::Entero { pixeles: &t.entera, zona: t.zona })
+            } else {
+                (!t.vestida.vacia()).then_some(Detras::Reducido(&t.vestida))
+            }
+        }
+    }
+}
+
+/// Lo difuminado, debajo de todo en la hoja de una ventana, con su forma.
+fn poner_en_hoja(l: &mut Lienzo<'_>, d: &Detras<'_>, v: &Vestida<'_>) {
+    let (c, donde) = (&v.c, v.item.rect);
+    let forma = Forma::nueva(l.todo(), [c.radio; 4], c.potencia);
+    let dentro = l.recorte();
+    for y in dentro.y..dentro.abajo() {
+        let (izquierda, derecha) = forma.en_renglon(y);
+        let Some((x0, p)) = l.renglon(y, dentro.x, dentro.ancho) else { continue };
+        d.renglon(p, donde.x + x0, donde.y + y);
+        let (a, b) = (izquierda, forma.r.derecha() - derecha);
+        for (i, p) in p.iter_mut().enumerate() {
+            let x = x0 + i as i32;
+            let cubre = if x >= a && x < b { c.alfa_difuso } else { forma.cobertura(x, y) * c.alfa_difuso / 255 };
+            if cubre < 255 {
+                *p = *p & 0x00ff_ffff | cubre << 24;
+            }
+        }
+    }
+}
+
 /// La imagen de una capa o de una hija en `r`, con lo difuminado detrás donde su alfa
 /// llega a `minimo`.
 fn pintar_capa(l: &mut Lienzo<'_>, c: &Contenido, r: Rect, alfa: u32, detras: Option<Detras<'_>>, minimo: u32) {
@@ -1466,18 +1511,7 @@ impl Obra<'_, '_> {
     }
 
     fn detras(&self, de: Tras) -> Option<Detras<'_>> {
-        match de {
-            Tras::Nada => None,
-            Tras::Fondo => Some(Detras::Reducido(self.borroso)),
-            Tras::Propio(k) => {
-                let t = &self.traseros[k];
-                if !t.entera.is_empty() {
-                    Some(Detras::Entero { pixeles: &t.entera, zona: t.zona })
-                } else {
-                    (!t.vestida.vacia()).then_some(Detras::Reducido(&t.vestida))
-                }
-            }
-        }
+        detras_de(self.borroso, self.traseros, de)
     }
 
     fn ventana(&self, l: &mut Lienzo<'_>, v: &Vestida<'_>) {
@@ -1495,7 +1529,7 @@ impl Obra<'_, '_> {
                 }
             });
         }
-        if let Some(d) = self.detras(v.detras) {
+        if let Some(d) = self.detras(v.detras).filter(|_| !c.en_hoja) {
             pintando(pintado::DETRAS, || {
                 pintar_forma(l, r, &Forma::nueva(r, [v.radio; 4], c.potencia), Fuente::Difuso(d), c.alfa_difuso, false);
             });
@@ -1511,7 +1545,10 @@ impl Obra<'_, '_> {
     /// o nada si algo se ve a través.
     fn lleno_de(&self, v: &Vestida<'_>) -> Rect {
         let (c, r) = (&v.c, v.r);
-        if c.opacidad < 255 || c.translucida || v.item.giro & 0xffff != 0 || self.escena.estilo.fondo() >> 24 != 255 {
+        // Con lo difuminado en la hoja no hay nada a través de ella.
+        let cerrada = c.en_hoja && c.alfa_difuso >= 255 && self.detras(v.detras).is_some();
+        let opaca = c.opacidad >= 255 && !c.translucida && self.escena.estilo.fondo() >> 24 == 255;
+        if v.item.giro & 0xffff != 0 || !(cerrada || opaca) {
             return Rect::default();
         }
         let corrido = c.estado.map_or(0, |e| e.malla.iter().fold(0, |a, m| a.max(m.0.abs()).max(m.1.abs()))) / 16;

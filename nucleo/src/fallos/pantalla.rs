@@ -174,7 +174,7 @@ impl Write for Salida {
 type Bloque = fn(&Datos, &mut Salida) -> fmt::Result;
 
 /// Los bloques en orden, con su nombre para el aviso de bloque fallido.
-pub const BLOQUES: [(&str, Bloque); 24] = [
+pub const BLOQUES: [(&str, Bloque); 25] = [
     ("parar las demás CPU", parar_cpus),
     ("tomar consola y registro", tomar_consola),
     ("registrar la causa", registrar_causa),
@@ -197,6 +197,7 @@ pub const BLOQUES: [(&str, Bloque); 24] = [
     ("depurador", depurador),
     ("trazas", trazas),
     ("registro", registro),
+    ("hilos", hilos),
     ("volcado", volcado),
     ("pie", pie),
 ];
@@ -760,6 +761,45 @@ fn registro(_: &Datos, s: &mut Salida) -> fmt::Result {
     s.bloque(LINEAS_REGISTRO + 2);
     writeln!(s, "{ROJO}ÚLTIMAS LÍNEAS DEL REGISTRO{NORMAL}")?;
     crate::registro::ultimas_lineas(LINEAS_REGISTRO, s)
+}
+
+/// Lugares de cada hilo que se anotan.
+const LUGARES: usize = 14;
+
+/// Deja en el registro qué espera cada hilo que no corre: sus llamadas en el núcleo y en
+/// el programa. Son demasiados para la pantalla.
+fn hilos(_: &Datos, s: &mut Salida) -> fmt::Result {
+    let mut cuantos = 0u32;
+    crate::tareas::para_cada_hilo_en_fallo(|h| {
+        let (estado, cpu, rsp, _) = h.datos_volcado();
+        let mut donde: Buf<420> = Buf::nuevo();
+        // `contexto::cambiar` deja seis registros, las banderas y a dónde vuelve.
+        let palabra = |d: u64| {
+            let mut b = [0u8; 8];
+            (super::leer_memoria_nucleo(d, &mut b) == 8).then(|| u64::from_le_bytes(b))
+        };
+        let (mut rbp, mut minimo) = (palabra(rsp.wrapping_add(40)).unwrap_or(0), rsp);
+        for _ in 0..LUGARES {
+            if rbp & 7 != 0 || rbp < minimo {
+                break;
+            }
+            let (Some(siguiente), Some(retorno)) = (palabra(rbp), palabra(rbp.wrapping_add(8))) else { break };
+            if !super::es_texto_nucleo(retorno) {
+                break;
+            }
+            let _ = write!(donde, " N{:x}", retorno);
+            minimo = rbp.wrapping_add(16);
+            rbp = siguiente;
+        }
+        let base = h.proceso().simbolos().try_lock().and_then(|s| s.as_ref().map(|s| s.base)).unwrap_or(0);
+        crate::medicion::muestreo::cadena_de_programa(h, LUGARES, &mut |d| {
+            let _ = write!(donde, " P{:x}", d.wrapping_sub(base));
+        });
+        crate::depurar!("hilo {} «{}» de {} «{}» estado {} cpu {}:{}", h.id(), h.nombre(), h.proceso().id(), h.proceso().nombre(), estado, cpu, donde.texto());
+        cuantos += 1;
+    });
+    s.bloque(1);
+    writeln!(s, "{ROJO}HILOS{NORMAL} {} con lo que espera cada uno, en el registro", cuantos)
 }
 
 /// Guarda el volcado de memoria en la región persistente y dice cómo salió.

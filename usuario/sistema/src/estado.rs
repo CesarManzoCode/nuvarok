@@ -157,6 +157,8 @@ pub struct Estado {
     /// Las teclas de ACPI y WMI, y lo que se le puede pedir a `plataforma`.
     teclas_de_plataforma: Option<Canal>,
     plataforma: crate::plataforma_teclas::Compartido,
+    /// El vigilante de la placa, que se arma mientras se mide.
+    perro: crate::perro::Perro,
     /// Se arma con la primera pregunta por los aparatos.
     aparatos: Option<crate::aparatos::Preguntas>,
     /// Los LED que se pidieron por última vez.
@@ -243,6 +245,7 @@ impl Estado {
             teclado: Teclado::nueva("latinoamericano"),
             teclas_de_plataforma: None,
             plataforma: Default::default(),
+            perro: Default::default(),
             aparatos: None,
             luces: None,
             especiales: None,
@@ -322,6 +325,7 @@ impl Estado {
 
     /// Guarda lo último que se midió y suelta el disco, que se va a desmontar.
     fn guardar_mediciones(&self) {
+        self.perro.soltar(&self.plataforma);
         let Some(c) = &self.base.medicion else { return };
         if nv::medir::activa() {
             println!("Guardando las mediciones…");
@@ -500,7 +504,7 @@ impl Estado {
             _ => None,
         };
         let archivos = archivos::Cliente::nuevo(levantar::conexion_archivos(&self.archivos)?);
-        let medicion = Medicion::nueva(&self.base, archivos, disco);
+        let medicion = Medicion::nueva(&self.base, archivos, disco, self.perro.clone(), self.plataforma.clone());
         let aplicador = Aplicador::nuevo(&self.base, c, usuarios, medicion, suyo);
         nv::hilo::lanzar("aplicador", move || aplicador.correr()).map_err(|e| format!("crear el hilo: {}", e.nombre()))?;
         self.aplicador = Some(nuestro);

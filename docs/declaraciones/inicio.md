@@ -127,6 +127,10 @@ desmontar) y `PEDIDA` (la huella de la imagen, si se arrancó con la opción `me
   ([E-453](../errores/E-453.md)).
 - Si no se puede guardar, lo dice, deja de medir y contesta el motivo a quien lo encendió.
 
+- Si el arranque anterior se paró de golpe, al tener disco guarda en `parada-<segundos>.caja` el registro del núcleo, la caja y el
+  volcado; quedan las 4 últimas ([E-453](../errores/E-453.md); 2026-12-30, sin probar en la máquina real).
+- Cada trozo guardado en el disco es un latido para el núcleo (`orden::LATIDO`); al soltar el disco se le avisa que no habrá más.
+
 Lo lee [leer-mediciones](leer-mediciones.md).
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo

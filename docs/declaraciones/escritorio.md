@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065]
-errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""

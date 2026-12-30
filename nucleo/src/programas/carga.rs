@@ -438,6 +438,12 @@ fn armar_entregas(
             .inspect_err(|e| crate::error!("programas: no se pudo copiar el registro del arranque anterior: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::REGISTRO_PREVIO, 0, ""));
     }
+    if let Some(caja) = crate::medicion::traza::tomar_previa() {
+        match copiar_a_memoria(&caja, None) {
+            Ok(memoria) => lista.push(Entrega::solo_lectura(memoria, papel::CAJA_PREVIA, 0, "")),
+            Err(e) => crate::error!("programas: no se pudo copiar lo último que hizo cada CPU: {}", e.nombre()),
+        }
+    }
     // El volcado del último fallo del núcleo, si el arranque anterior terminó
     // en uno. Si no se puede copiar, `inicio` arranca igual sin él.
     if let Some(volcado) = crate::fallos::volcado::previo() {
