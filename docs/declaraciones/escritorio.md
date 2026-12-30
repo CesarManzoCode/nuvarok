@@ -13,7 +13,7 @@ zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#presentar
     huella: ""
     motivo: "Cada superficie lleva su propio daño pendiente y nunca se lee la memoria de video; escribir solo lo del cuadro en curso deja restos del anterior."
-  - ruta: usuario/escritorio/src/principal.rs#copiar
+  - ruta: usuario/escritorio/src/principal/ventanas.rs#copiar
     huella: ""
     motivo: "Lee la memoria que entrega un programa: las medidas se acotan antes de reservar y de leer."
 ---
@@ -143,7 +143,7 @@ puntero.
 - `Pantalla::soltar`: la pantalla vuelve siempre a la consola.
 - `Pantalla::presentar`: un daño pendiente por superficie y la memoria de video
   solo se escribe.
-- `principal::copiar`: medidas acotadas antes de tocar la memoria ajena.
+- `principal::ventanas::copiar`: medidas acotadas antes de tocar la memoria ajena.
 
 ## Dónde tener más cuidado
 - Leer una superficie de video es lentísimo: se compone en memoria normal.
