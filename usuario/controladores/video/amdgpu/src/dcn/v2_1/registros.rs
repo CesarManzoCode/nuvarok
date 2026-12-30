@@ -77,6 +77,9 @@ impl<'a> Puerto<'a> {
     pub fn pausa(&self, us: u64) {
         self.regs.pausa_us(us);
     }
+    pub fn descansar(&self, pasado: u64) {
+        self.regs.descansar(pasado);
+    }
     pub fn dormir(&self, us: u64) {
         self.regs.dormir_us(us);
     }

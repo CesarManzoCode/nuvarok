@@ -8,7 +8,7 @@
 //! mapeado, y lo que pide escribir y ejecutar alterna. El fallo que sale de
 //! esa diferencia lo resuelve `fallos`.
 //!
-//! Orden de candados: `paso` → `zonas`. Con `zonas` tomado no se toca la
+//! Orden de candados: el turno de `pausa` → `paso` → `zonas`. Con `zonas` tomado no se toca la
 //! memoria del programa ni se llama a un archivo.
 
 use alloc::collections::BTreeMap;
@@ -26,6 +26,7 @@ use crate::errno::{Errno, Res};
 pub mod fallos;
 pub mod llamadas;
 mod paso;
+mod pausa;
 pub mod zonas;
 
 pub use llamadas::atender;
@@ -59,6 +60,7 @@ pub struct EspacioLinux {
     /// alterna entre escribir y ejecutar.
     paso: Mutex<Option<nv::Memoria>>,
     barrera: Mutex<Option<nv::Memoria>>,
+    pausa: pausa::Pausa,
 }
 
 /// Dónde vive una palabra de futex: igual para todos los que ven la misma.
@@ -120,11 +122,12 @@ impl EspacioLinux {
             barreras: AtomicU32::new(0),
             paso: Mutex::new(None),
             barrera: Mutex::new(None),
+            pausa: Default::default(),
         })
     }
 
     /// Copia para `fork`: lo privado se reparte con copia al escribir y lo
-    /// compartido es lo mismo.
+    /// compartido es lo mismo. Quien llama tiene detenido el programa (`detener`).
     pub fn copiar(&self, nombre: &str) -> Res<EspacioLinux> {
         let nuevo = EspacioLinux::nuevo(nombre)?;
         nuevo.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);

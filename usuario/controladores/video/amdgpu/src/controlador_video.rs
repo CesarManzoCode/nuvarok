@@ -2109,7 +2109,13 @@ impl ControladorVideo for Radeon {
             let v = self.video.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
             return Ok(v.esperar(&*self.e.regs, trabajo)?);
         }
-        self.con_dibujo(|d, g, _| d.esperar(g, trabajo))
+        let r = self.con_dibujo(|d, g, _| d.esperar(g, trabajo));
+        if let Some(g) = self.e.motores.as_ref().and_then(Motores::renoir)
+            && let Some(aviso) = g.llevar_ritmo(Instante::ahora().como_ns() as u64 / 1000)
+        {
+            self.diario.avisar(aviso);
+        }
+        r
     }
 
     // --- Video ----------------------------------------------------------------------------
@@ -2296,6 +2302,9 @@ impl ControladorVideo for Radeon {
         }
         let Some(m) = &self.e.motores else { return sucesos };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
+        if let Some(aviso) = m.renoir().and_then(|g| g.aflojar_ritmo(ahora, nv::medir::activa())) {
+            sucesos.push(Suceso::Aviso(aviso));
+        }
         let Some(hecho) = m.vigilar(ahora) else { return sucesos };
         self.motor_recuperado.set(true);
         if let Some(d) = self.e.dibujo.as_mut() {

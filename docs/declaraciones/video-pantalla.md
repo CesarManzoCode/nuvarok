@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/video/amdgpu/src/dcn
 depende_de: [video-atom, video-edid, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035]
-errores: [E-192, E-193, E-197, E-198, E-204]
+errores: [E-192, E-193, E-197, E-198, E-204, E-468]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/mod.rs#encender_cabeza
     huella: ""
@@ -57,7 +57,7 @@ sabe volver. Sirve de DCE 12 a DCN 4.1. Lo aprendido del aparato está en
   y valor ([D-035](../decisiones/D-035.md)).
   Desde el 2026-12-23 (escrito, sin probar en la máquina real) `esperar_vsync` duerme en vez de girar: calcula
   el comienzo del cuadro siguiente con el período del modo y el último que vio, despierta 0,6 ms antes y mira
-  el contador. Sin fase vista (la primera vez, tras 120 cuadros sin esperar, con otro período o si durmió de
+  el contador, dormido entre una mirada y otra ([E-468](../errores/E-468.md)). Sin fase vista (la primera vez, tras 120 cuadros sin esperar, con otro período o si durmió de
   más) mira el contador el cuadro entero. Vuelve en el mismo momento que antes: al empezar el cuadro.
   `Registros` da para esto `dormir_us` y `ahora_ns`. Las esperas de encender, apagar y comprobar siguen
   mirando el contador.

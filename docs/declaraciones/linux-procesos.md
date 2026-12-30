@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059, D-065]
-errores: [E-308, E-309, E-313, E-314, E-315, E-317, E-442, E-447, E-454, E-457]
+errores: [E-308, E-309, E-313, E-314, E-315, E-317, E-442, E-447, E-454, E-457, E-466]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""
@@ -29,7 +29,7 @@ zonas_protegidas:
 ## Qué hace y qué promete
 - Cada espacio de memoria de Linux (`EspacioLinux`) es un proceso del núcleo en la zona de huéspedes, con las manijas y la zona anfitriona compartidas; cada hilo de Linux, un hilo del núcleo que da vueltas en `bucle`: entrar al programa, atender por qué salió, volver.
 - `exec` arma el programa nuevo en otro proceso del núcleo con el viejo intacto. Si falla antes de `confirmar`, el programa sigue igual. Después el mismo `Hilo` (o uno nuevo con el número del proceso, si no era el principal) lo sigue un hilo del núcleo nuevo, que arranca lo último que hace el viejo.
-- `fork` clona las zonas privadas con copia al escribir; las compartidas son las mismas. El hijo hereda registros, bases y estado vectorial.
+- `fork` clona las zonas privadas con copia al escribir; las compartidas son las mismas. El hijo hereda registros, bases y estado vectorial. Mientras copia, ningún otro hilo de esa memoria corre el programa (`memoria/pausa.rs`, [E-466](../errores/E-466.md); 2026-12-30, compila, sin probar en la máquina real): el hijo la recibe como estaba en un instante.
 - Un hilo solo termina por sí mismo: a los demás se les pide con `morir` y `despertar`. El último deja el proceso en zombi. Los huérfanos van al cosechador más cercano; si no hay, se recogen solos. 
 - Proceso 1 (`uno.rs`, [E-447](../errores/E-447.md); 2026-12-29, escrito, sin compilar ni probar): existe para quien pregunta por él, y no corre nada. Es de root: señalarlo sin permiso da `EPERM`, y con él la señal se acepta sin efecto. Lo que falta: `pidfd_open`, `ptrace` y `process_vm_*` sobre él dan `ESRCH`; sus tiempos y su memoria salen en 0, y lo suyo en `/proc` es de solo lectura.
 - `futex`: claves por memoria y desplazamiento en lo compartido, por espacio y dirección en lo privado. Con herencia de prioridad se le presta al dueño por el futex del núcleo.
@@ -77,6 +77,7 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - `exec` lee de una vez hasta 4096 bytes del principio (`PRINCIPIO`) y de ahí saca la tabla de segmentos y la ruta del intérprete si caen dentro; qué es el archivo se decide con los primeros 256 (`CABECERA`). El archivo se mapea con su primer segmento y los demás usan el mismo `Objeto` (`Pedido::objeto`), menos el que tenga los permisos del anterior, que lo pide aparte para seguir siendo otra zona en `/proc/PID/maps` (2026-12-23, sin probar en la máquina real).
 - Quien crea un hilo vuelve a mirar `saliendo` y `ejecutando` después de ponerlo en la lista: el que los cuenta pudo no verlo.
 - `EspacioLinux::entrar` y `salir` cuentan los hilos; con el último se vacía la zona de huéspedes, aunque `/proc` tenga todavía el objeto.
+- `Hilo::en_programa` se pone antes de mirar la pausa, y quien detiene la pone antes de mirar a los hilos: al revés, uno se escapa. Todo `huesped_entrar` va entre `al_entrar` y `al_salir`, o con el candado `paso`.
 - No se pregunta el tamaño de un archivo ni se suelta uno con el candado de las zonas tomado: puede contestar otra pieza.
 - Un archivo mapeado que creció se vuelve a mapear en el fallo; antes de eso, pasar de su fin da `SIGBUS`.
 - La tabla de descriptores compartida se separa sin cerrar nada (`separar_descriptores`): cerrar soltaría los candados de archivo del proceso.

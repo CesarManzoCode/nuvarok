@@ -1370,13 +1370,27 @@ impl Servicio {
             operacion::MEDIO if self.conexiones[posicion].mueve => Hacer::Suelta(Que::Medio(medio_de(c.particion)?)),
             _ => self.escribir_sectores(posicion, c, material)?,
         };
-        // Lo que se escribe en el disco entero puede haber tocado la tabla.
-        let entero = c.particion == SIN_PARTICION
-            && matches!(c.operacion, operacion::ESCRIBIR | operacion::ESCRIBIR_MEMORIA | operacion::DESCARTAR | operacion::CEROS);
-        let con_tabla = entero || matches!(c.operacion, operacion::PARTICIONES | operacion::CRUDA);
+        let con_tabla = matches!(c.operacion, operacion::PARTICIONES | operacion::CRUDA)
+            || c.particion == SIN_PARTICION && self.alcanza_la_tabla(c.disco, &que);
         let (motor, unidad) = self.disco(c.disco)?;
         let tabla = con_tabla && self.de_sectores(c.disco).is_ok_and(|i| i.tipo == TipoUnidad::Disco);
         motor.encargar(Encargo::Trabajo(Trabajo { numero, unidad, que, tabla }))
+    }
+
+    /// Si lo que se escribe en el disco entero puede cambiar su tabla de particiones:
+    /// cae fuera de donde van las particiones, o el disco no tiene una que lo diga.
+    fn alcanza_la_tabla(&self, disco: u32, que: &Hacer) -> bool {
+        let sector = self.de_sectores(disco).map_or(1, |i| u64::from(i.tamano_sector).max(1));
+        let toca = |lba: u64, sectores: u64| {
+            self.con_unidad(disco, |_, u| Ok(u.tabla.as_ref().is_none_or(|t| !t.entre_particiones(lba, sectores)))).unwrap_or(true)
+        };
+        match que {
+            Hacer::Escribir { lba, datos, .. } => toca(*lba, datos.len() as u64 / sector),
+            Hacer::Memoria { escribir: true, lba, largo, .. } => toca(*lba, *largo as u64 / sector),
+            Hacer::Ceros(r) => toca(r.lba, r.sectores),
+            Hacer::Descartar(rangos) => rangos.iter().any(|r| toca(r.lba, r.sectores)),
+            _ => false,
+        }
     }
 
     /// ZONA PROTEGIDA: la única función del servicio que arma un trabajo que

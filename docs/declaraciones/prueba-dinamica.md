@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/prueba-dinamica
 depende_de: [comun, biblioteca, cargador-dinamico]
 decisiones: [D-029, D-035, D-038]
-errores: []
+errores: [E-470]
 zonas_protegidas:
   - ruta: usuario/prueba-dinamica/biblioteca/src/main.rs#global_asm
     huella: ""
@@ -27,7 +27,8 @@ en el paquete de arranque; los arranca la sección «cargador dinámico» de
   objetivo no tiene enlace dinámico). La biblioteca se compila como
   ejecutable sin entrada (`#![no_main]`) y su `build.rs` pide al enlazador
   `-shared -no-pie -soname=libprueba.so` con páginas de 4 KiB y segmentos
-  separados. Solo usa `core`; su pánico es `ud2`.
+  separados. Solo usa `core`; su pánico es `ud2`. `construir.sh` la compila con
+  `relocation-model=pic` ([E-470](../errores/E-470.md)).
 - El programa usa la biblioteca de Nuvarok (`programa!`). Su `build.rs`
   enlaza con `-pie --dynamic-linker=cargador-dinamico.elf
   --allow-shlib-undefined` y la ruta de `libprueba.so`, que `construir.sh`

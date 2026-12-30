@@ -121,8 +121,9 @@ RUSTFLAGS="$banderas_comunes" \
     --target-dir target/usuario
 
 echo "== prueba del cargador dinámico"
-# Primero la biblioteca compartida: el programa se enlaza contra ella.
-RUSTFLAGS="$banderas_comunes" \
+# Primero la biblioteca compartida: el programa se enlaza contra ella. Con `pic`
+# cada símbolo exportado pasa por la GOT; sin él lo decide la versión de rustc.
+RUSTFLAGS="$banderas_comunes -C relocation-model=pic" \
     cargo build --profile "$perfil" -p prueba-dinamica-biblioteca --target x86_64-unknown-none \
     --target-dir target/usuario
 NUVAROK_LIBPRUEBA="$raiz/$usuario/libprueba" RUSTFLAGS="$banderas_comunes" \

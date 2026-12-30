@@ -28,6 +28,8 @@ pub enum Mensaje {
     RelojMemoria = 0x2b,
     RelojGraficoMinimo = 0x2c,
     RelojGraficoMaximo = 0x2d,
+    /// En MHz; la SMU puede ir más alto, no más bajo.
+    FijarGraficoMinimo = 0x31,
     ApagarJpeg = 0x3b,
     EncenderJpeg = 0x3c,
 }

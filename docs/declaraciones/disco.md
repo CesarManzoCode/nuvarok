@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/disco
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, scsi, optica, cinta]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-061]
-errores: [E-045, E-046, E-048, E-150, E-417]
+errores: [E-045, E-046, E-048, E-150, E-417, E-469]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores
     huella: ""
@@ -60,7 +60,7 @@ catálogo no maneja ningún disco, y lo dice.
 - Sin `sabe::FUA`, una escritura con `FUA` se hace y después se vacía.
 - Los datos por mensaje van por hasta 32 búferes propios de 64 KiB; sin
   `ControladorAlmacenamiento::dma`, por `Datos::Bytes`.
-- Lee la GPT al aparecer un disco y después de toda escritura al disco entero.
+- Lee la GPT al aparecer un disco y cuando una escritura pudo cambiarla (`alcanza_la_tabla`).
 
 ### Fijar memoria de los clientes (`fijacion.rs`, [E-150](../errores/E-150.md))
 Ni el hilo del servicio ni el del controlador fijan memoria ajena: esa llamada espera
@@ -90,7 +90,8 @@ primaria no sirve usa la de respaldo (`estado_gpt::SOLO_RESPALDO`); si
 ninguna sirve el estado es `INVALIDA` y no hay particiones; sin firma, `SIN_GPT`.
 Las particiones son las entradas con tipo distinto de cero, comprobadas contra
 el área usable. El servicio vuelve a leer la tabla en `PARTICIONES` y después
-de toda escritura al disco entero.
+de una escritura al disco entero que salga del área usable, o si no hay una GPT
+válida ([E-469](../errores/E-469.md); 2026-12-30, compila, sin probar en la máquina real).
 
 **Tabla editable (`gpt::TablaGpt`, 2026-12-22).** La usa la instalación sobre
 cualquier `AparatoBloques`: `leer` o `nueva(tamaño de bloque, bloques, azar)`,

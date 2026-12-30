@@ -156,6 +156,16 @@ pub struct Tabla {
     pub particiones: Vec<InfoParticion>,
 }
 
+impl Tabla {
+    /// Si esos sectores están enteros donde van las particiones: escribir ahí no cambia
+    /// la tabla. Sin una GPT buena no se sabe.
+    pub fn entre_particiones(&self, lba: u64, sectores: u64) -> bool {
+        self.info.estado == estado_gpt::VALIDA
+            && lba >= self.info.primer_usable
+            && lba.checked_add(sectores).is_some_and(|fin| fin <= self.info.ultimo_usable + 1)
+    }
+}
+
 /// Lee la tabla de un disco de `total` sectores lógicos de `tamano_sector`
 /// bytes. `leer(lba, sectores)` devuelve exactamente `sectores` sectores; un
 /// error suyo corta la lectura y se devuelve tal cual.

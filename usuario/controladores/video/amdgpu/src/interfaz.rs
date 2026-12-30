@@ -42,6 +42,11 @@ pub enum Bloque {
     Vcn,
 }
 
+/// Lo que se espera girando antes de dormir: despertar cuesta parecido.
+const GIRO_US: u64 = 30;
+/// Cada cuánto se mira lo que tarda más.
+const SIESTA_US: u64 = 60;
+
 /// Registros de la gráfica. `segmento` es el índice de base del registro
 /// (`BASE_IDX`) y `registro`, su desplazamiento en palabras de 32 bits dentro
 /// del segmento. Lo que no cabe en el BAR va por el índice indirecto.
@@ -70,8 +75,9 @@ pub trait Registros: RegistrosAbsolutos {
     /// Espera a que `registro & mascara == valor`; al vencer el plazo, el error
     /// dice qué se esperaba y lo último leído.
     fn esperar(&self, que: &str, bloque: Bloque, segmento: usize, registro: u32, mascara: u32, valor: u32, plazo_us: u64) -> R<u32> {
-        let mut pasado = 0;
+        let desde = self.ahora_ns();
         loop {
+            let pasado = (self.ahora_ns() - desde) / 1000;
             let v = self.leer(bloque, segmento, registro);
             if v & mascara == valor {
                 return Ok(v);
@@ -82,9 +88,14 @@ pub trait Registros: RegistrosAbsolutos {
                     que, bloque, segmento, registro, mascara, valor, plazo_us, v
                 )));
             }
-            self.pausa_us(10);
-            pasado += 10;
+            self.descansar(pasado);
         }
+    }
+
+    /// Entre dos miradas a algo que se espera desde hace `pasado` µs: gira si acaba de
+    /// empezar y después duerme, que lo largo no ocupe un hilo.
+    fn descansar(&self, pasado: u64) {
+        if pasado < GIRO_US { self.pausa_us(5) } else { self.dormir_us(SIESTA_US) }
     }
 }
 

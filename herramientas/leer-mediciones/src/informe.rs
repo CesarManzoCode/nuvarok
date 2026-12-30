@@ -86,7 +86,11 @@ struct Todo {
 
 impl Todo {
     fn abrir(carpeta: &Path) -> R<Todo> {
-        let m = leer(carpeta)?;
+        Todo::abrir_tramo(carpeta, None)
+    }
+
+    fn abrir_tramo(carpeta: &Path, tramo: Option<(i64, i64)>) -> R<Todo> {
+        let m = leer(carpeta, tramo)?;
         let s = Simbolos::de(&m, carpeta)?;
         Ok(Todo { m, s, n: Nombres::leer() })
     }
@@ -457,6 +461,22 @@ fn escribir_una(carpeta: &Path) -> R<()> {
         fs::write(&ruta, texto).map_err(|e| format!("escribir {}: {e}", ruta.display()))?;
         println!("{}", ruta.display());
     }
+    Ok(())
+}
+
+fn segundos(t: &str) -> R<i64> {
+    t.parse::<f64>().map(|s| (s * 1e9) as i64).map_err(|e| format!("«{t}» no son segundos: {e}"))
+}
+
+/// `procesador.txt` de solo un tramo.
+pub fn tramo(carpeta: &Path, desde: &str, hasta: &str) -> R<()> {
+    print!("{}", Todo::abrir_tramo(carpeta, Some((segundos(desde)?, segundos(hasta)?)))?.procesador());
+    Ok(())
+}
+
+pub fn listar_cuadros(carpeta: &Path, desde: &str, hasta: &str) -> R<()> {
+    let (desde, hasta) = (segundos(desde)?, segundos(hasta)?);
+    print!("{}", escritorio::cuadros_entre(&Todo::abrir(carpeta)?.m, desde, hasta));
     Ok(())
 }
 

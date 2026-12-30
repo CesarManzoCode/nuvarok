@@ -39,9 +39,9 @@ const C_MEDICION: &[Clave] = &[
     clave("activa", SiNo, "no", "Medir la velocidad de todo lo que hace la máquina.",
         "Con `si`, se anota en qué se va el tiempo: el procesador, los discos, los programas y cada cuadro del escritorio. Se enciende y se apaga al momento; al apagarla, o al apagar la máquina, se guarda lo último. Si queda en `si`, el siguiente arranque se mide desde el principio. Se guarda en `/sistema/mediciones`; sin instalación, en la memoria USB de arranque.",
         &["activa = si"]),
-    clave("limite_mb", Entero(32, 65536), "256", "Megabytes que ocupan las mediciones guardadas, como mucho.",
+    clave("limite_mb", Entero(32, 65536), "1024", "Megabytes que ocupan las mediciones guardadas, como mucho.",
         "Lo nuevo no reemplaza lo anterior: se va sumando, y al llegar a este tamaño se borra lo más viejo.",
-        &["limite_mb = 1024"]),
+        &["limite_mb = 4096"]),
 ];
 
 const C_CUENTAS: &[Clave] = &[

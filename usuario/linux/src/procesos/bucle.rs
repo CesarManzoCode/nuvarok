@@ -103,6 +103,8 @@ fn preparar(h: &Arc<Hilo>, comienzo: Comienzo) -> Result<(), nv::Error> {
 /// Hasta que el hilo termina (`None`) o hace `exec` (quien sigue).
 fn dar_vueltas(h: &Arc<Hilo>) -> Option<Arc<Hilo>> {
     let mut rechazos = 0;
+    // Solo cambia en `exec`, y ahí sigue otro hilo del núcleo.
+    let memoria = h.memoria();
     loop {
         while h.mirar.swap(false, Ordering::SeqCst) && !h.debe_morir() {
             rseq::al_interrumpir(h);
@@ -113,8 +115,10 @@ fn dar_vueltas(h: &Arc<Hilo>) -> Option<Arc<Hilo>> {
             return None;
         }
         let opciones = ptrace::opciones_huesped(h);
+        memoria.al_entrar(h);
         // SEGURIDAD: en el propio hilo; la referencia acaba con la llamada.
         let salida = nv::llamada::huesped_entrar(unsafe { &mut h.propio().huesped }, opciones);
+        memoria.al_salir(h);
         if salida != Ok(SalidaHuesped::Llamada) {
             // SEGURIDAD: en el propio hilo; la referencia no sale de aquí.
             unsafe { h.propio() }.llamada = -1;

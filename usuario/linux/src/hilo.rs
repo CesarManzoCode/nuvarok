@@ -84,6 +84,8 @@ pub struct Hilo {
     propio: UnsafeCell<EstadoPropio>,
     /// El hilo del núcleo que lo corre ahora.
     pub nucleo: Mutex<Option<Arc<nv::Hilo>>>,
+    /// Corre el programa, o está por hacerlo (`memoria::pausa`).
+    pub en_programa: AtomicBool,
     pub timbre: Arc<Timbre>,
     /// Hay algo que mirar antes de volver al programa (señal, parada, muerte).
     pub mirar: AtomicBool,
@@ -142,6 +144,7 @@ impl Hilo {
             proceso: p.proceso,
             propio: UnsafeCell::new(EstadoPropio { huesped: p.estado, llamada: -1, mascara_guardada: None }),
             nucleo: Mutex::new(None),
+            en_programa: AtomicBool::new(false),
             timbre: Arc::new(Timbre::nuevo()),
             mirar: AtomicBool::new(false),
             morir: AtomicBool::new(false),

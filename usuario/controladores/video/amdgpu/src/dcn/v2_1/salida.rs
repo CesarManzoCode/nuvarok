@@ -302,7 +302,7 @@ pub fn esperar_cuadro(p: Puerto, i: usize, periodo_ns: u64, fase: &Cell<Option<F
             return Err(sin_avanzar(p, i, 1, pasado, desde));
         }
         antes = ahora;
-        p.pausa(50);
+        p.descansar(pasado);
     }
 }
 

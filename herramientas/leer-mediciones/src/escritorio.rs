@@ -194,6 +194,24 @@ fn fila_mala(t: &mut String, v: &Visto) {
     );
 }
 
+/// Los cuadros de ese rato, uno por renglón, con las partes en milisegundos.
+pub fn cuadros_entre(m: &Medicion, desde: i64, hasta: i64) -> String {
+    let mut t = String::from("  segundo  perdió");
+    for n in parte::NOMBRES {
+        let _ = write!(t, "  {n}");
+    }
+    t.push_str("  repintó %  desenfoques  ventanas  dónde  qué pasaba\n");
+    for v in cuadros(m).iter().filter(|v| (desde..=hasta).contains(&v.instante)) {
+        let _ = write!(t, "{:9.3} {:7}", v.instante as f64 / 1e9, v.perdidos());
+        for (n, ns) in parte::NOMBRES.iter().zip(v.c.partes) {
+            let _ = write!(t, "  {:>1$.2}", f64::from(ns) / 1e6, n.chars().count());
+        }
+        let repintado = entre(u64::from(v.c.puntos) * 100, v.c.pantalla.into());
+        let _ = writeln!(t, "  {repintado:9.1}  {:11}  {:8}  {}  {}", v.c.desenfoques, v.c.ventanas, v.motivo, v.que_pasaba());
+    }
+    t
+}
+
 pub fn fluidez(m: &Medicion) -> String {
     let todos = cuadros(m);
     let mut t = String::from(

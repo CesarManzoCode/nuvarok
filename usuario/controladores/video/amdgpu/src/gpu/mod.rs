@@ -11,6 +11,7 @@ pub mod microcodigo;
 pub mod paquetes;
 mod prueba;
 pub mod registros;
+mod ritmo;
 pub mod sucesos;
 mod volcado;
 
@@ -42,6 +43,7 @@ use gart::Gart;
 use interrupciones::Interrupciones;
 use microcodigo::Trozo;
 use psp::Psp;
+use ritmo::Ritmo;
 use sucesos::Sucesos;
 
 /// Lugar del estado limpio, delante de la memoria fija del cómputo.
@@ -77,6 +79,7 @@ pub struct Gpu {
     foto: RefCell<Option<Foto>>,
     /// Lo que se vio en el último reinicio del motor gráfico.
     visto: RefCell<String>,
+    ritmo: Ritmo,
 }
 
 /// Cómo se levanta el cómputo después de un reinicio.
@@ -126,6 +129,7 @@ impl Gpu {
             lugar: Cell::new(Lugar::default()),
             foto: RefCell::new(None),
             visto: RefCell::new(String::new()),
+            ritmo: Ritmo::default(),
             microcodigo: microcodigo.to_vec(),
             espacios,
             gart,
@@ -300,6 +304,21 @@ impl Gpu {
 
     pub fn medir(&self) -> R<smu::Medidas> {
         smu::medir(&*self.regs, &*self.medidas)
+    }
+
+    /// Ajusta el reloj gráfico a lo que se esperó desde la última vez. Si la SMU no lo
+    /// admite, lo dice una vez.
+    pub fn llevar_ritmo(&self, ahora_us: u64) -> Option<String> {
+        let us = self.motores().iter().map(|a| a.tomar_espera()).sum();
+        self.ritmo.sumar(&*self.regs, ahora_us, us).err().map(|e| e.texto)
+    }
+
+    /// Lo mismo cuando nadie espera: suelta el reloj que ya no hace falta.
+    pub fn aflojar_ritmo(&self, ahora_us: u64, medir: bool) -> Option<String> {
+        if medir {
+            self.ritmo.anotar(&*self.regs);
+        }
+        self.ritmo.aflojar(&*self.regs, ahora_us).err().map(|e| e.texto)
     }
 
     /// Atiende el aviso de la gráfica. Lo llama el servicio al recibir la
@@ -561,6 +580,7 @@ impl Gpu {
         self.gart.reanudar()?;
         self.espacios.reponer()?;
         self.intentos.iter().for_each(|i| i.set((0, 0)));
+        self.ritmo.olvidar();
         self.arrancar();
         let malas: Vec<String> =
             self.etapas.borrow().iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
@@ -584,7 +604,7 @@ impl Gpu {
             Ok(p) => p.informe(),
             Err(e) => format!("PSP: {e}"),
         };
-        s += &format!("\n{}\n", smu::informe(regs, &*self.medidas));
+        s += &format!("\n{}\n{}\n", smu::informe(regs, &*self.medidas), self.ritmo.informe());
         for a in self.motores() {
             s += &format!("{}\n", a.informe());
         }

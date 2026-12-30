@@ -278,7 +278,10 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         h.memoria()
     } else {
         let vieja = h.memoria();
-        let nueva = Arc::new(vieja.copiar(&format!("linux {tid}"))?);
+        let nueva = {
+            let _detenido = vieja.detener(h);
+            Arc::new(vieja.copiar(&format!("linux {tid}"))?)
+        };
         crate::eventos::al_copiar_espacio(&vieja, &nueva);
         if espacios.entrar_en_tiempo() {
             vdso::preguntar(&nueva)?;

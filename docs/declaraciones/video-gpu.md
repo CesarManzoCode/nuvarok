@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/video/amdgpu/src/gpu/, usuario/controladores/video/amdgpu/src/gfx/v9/, usuario/controladores/video/amdgpu/src/gmc/, usuario/controladores/video/amdgpu/src/sdma/, usuario/controladores/video/amdgpu/src/psp/, usuario/controladores/video/amdgpu/src/smu/, usuario/controladores/video/amdgpu/src/ih/
 depende_de: [ctl-video-amdgpu]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217]
+errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217, E-467, E-468]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/gmc/v9/concentrador.rs#programar
     huella: ""
@@ -84,6 +84,13 @@ de 64 bits y avisa por interrupción. En gráficos se carga además el estado de
 contexto, para que un cliente no herede el de otro. El IB de copias va alineado
 a 32 bytes y mide un múltiplo de 8 palabras. `esperar` que vence devuelve el
 error con el volcado del motor; no reinicia nada, porque el plazo es de quien llama.
+Toda espera pasa por `Registros::descansar`: gira 30 µs y después duerme ([E-468](../errores/E-468.md)).
+
+### Reloj gráfico (`gpu/ritmo.rs`)
+2026-12-30, compila, sin probar en la máquina real ([E-467](../errores/E-467.md)). Cada anillo suma lo que se le esperó. Si en un cuadro pasa de
+1,5 ms, `llevar_ritmo` pide a la SMU un mínimo en proporción, entre los límites que ella da; `aflojar_ritmo` lo baja al pico del último segundo. Si la
+SMU se niega, se dice una vez y no se insiste hasta reanudar. Con la medición encendida quedan `grafica.reloj_mhz`, `grafica.tejido_mhz` y
+`grafica.minimo_mhz`. Lo que falta: las gráficas de los demás motores no tienen este ajuste.
 
 ### Espacios de clientes
 Direcciones de 0 a 2^47, páginas de 4 KiB, permisos de lectura, escritura y

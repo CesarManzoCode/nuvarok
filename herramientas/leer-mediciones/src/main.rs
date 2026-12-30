@@ -5,6 +5,9 @@
 //!   símbolos de su imagen para que se pueda leer siempre. De dónde: el sistema de
 //!   Nuvarok montado (o una carpeta de segmentos), o la partición NUVAROK-PRUEBAS.
 //! - `informe <carpeta>`: escribe los informes en cada sesión y dice cuáles.
+//! - `cuadros <sesión> <desde> <hasta>`: los cuadros del escritorio entre esos segundos
+//!   desde el encendido, uno por renglón.
+//! - `tramo <sesión> <desde> <hasta>`: en qué se fue el procesador entre esos segundos.
 //! - `comparar <sesión antes> <sesión después>`: qué cambió.
 //! - `parada <archivo> [núcleo con símbolos]`: qué hacía cada CPU cuando la máquina se
 //!   paró de golpe (`parada-*.caja`, junto a las mediciones).
@@ -29,10 +32,12 @@ fn main() -> ExitCode {
         ["sacar", de, a] => lectura::sacar(Path::new(de), Path::new(a)),
         ["informe", carpeta] => informe::escribir(Path::new(carpeta)),
         ["comparar", antes, despues] => informe::comparar(Path::new(antes), Path::new(despues)),
+        ["cuadros", sesion, desde, hasta] => informe::listar_cuadros(Path::new(sesion), desde, hasta),
+        ["tramo", sesion, desde, hasta] => informe::tramo(Path::new(sesion), desde, hasta),
         ["parada", archivo] => parada::leer(Path::new(archivo), None),
         ["parada", archivo, nucleo] => parada::leer(Path::new(archivo), Some(Path::new(nucleo))),
         ["simbolos", paquete, completos, destino] => simbolos::preparar(Path::new(paquete), Path::new(completos), Path::new(destino)),
-        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | comparar <antes> <después> | parada <archivo> [núcleo]".into()),
+        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | cuadros|tramo <sesión> <desde s> <hasta s> | comparar <antes> <después> | parada <archivo> [núcleo]".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

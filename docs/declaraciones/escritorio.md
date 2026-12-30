@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065, D-066]
-errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465, E-467]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -114,8 +114,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md);
   probado en la máquina real (dicho por César el 2026-12-29)).
 
-**Con la gráfica** (`compositor/`; [D-066](../decisiones/D-066.md), [E-465](../errores/E-465.md); 2026-12-30, compila, sin probar
-en la máquina real). En una gráfica GFX9 (`Taller::sirve`) cada cuadro lo dibuja ella:
+**Con la gráfica** (`compositor/`; [D-066](../decisiones/D-066.md), [E-465](../errores/E-465.md); probado en la máquina
+real el 2026-12-30: 0,3 % de 230 432 cuadros tarde; los del cambio de espacio, [E-467](../errores/E-467.md)). En una gráfica GFX9 (`Taller::sirve`) cada cuadro lo dibuja ella:
 - `grafica`: los mismos pasos que con el procesador (`Compositor::pasos`) hechos rectángulos, solo donde hay daño, y el remate (zoom,
   filtro, giro, escala, color) directo a la superficie que se va a mostrar. El fondo de pantalla, su versión desenfocada y las máscaras de
   esquinas, bordes, sombras y resplandor las calcula el procesador una vez.

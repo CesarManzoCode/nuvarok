@@ -191,7 +191,7 @@ pub fn sacar(de: &Path, a: &Path) -> R<()> {
             fs::write(&ruta, s).map_err(|e| format!("escribir {}: {e}", ruta.display()))?;
             bytes += s.len();
         }
-        let m = leer(&carpeta)?;
+        let m = leer(&carpeta, None)?;
         let faltan = crate::simbolos::copiar(&m.ejecutables, sesion, &carpeta.join("simbolos"))?;
         println!("{}: {:.1} MiB en {} segmentos, {:.0} s", carpeta.display(), bytes as f64 / f64::from(1 << 20), suyos.len(), m.segundos());
         if !faltan.is_empty() {
@@ -213,7 +213,9 @@ pub fn sesiones(carpeta: &Path) -> R<Vec<PathBuf>> {
     if v.is_empty() { Err(format!("{} no tiene ninguna sesión", carpeta.display())) } else { Ok(v) }
 }
 
-pub fn leer(carpeta: &Path) -> R<Medicion> {
+/// Lo que hay entre esos dos instantes: de las muestras y las ventanas, los trozos que
+/// lo tocan; de lo demás, todo.
+pub fn leer(carpeta: &Path, tramo: Option<(i64, i64)>) -> R<Medicion> {
     let carpeta = carpeta.join(SEGMENTOS);
     let dentro = fs::read_dir(&carpeta).map_err(|e| format!("{}: {e}", carpeta.display()))?;
     let mut rutas: Vec<PathBuf> = dentro.flatten().map(|e| e.path()).collect();
@@ -226,9 +228,23 @@ pub fn leer(carpeta: &Path) -> R<Medicion> {
         let mut resto = bytes.as_slice();
         while let Some(c) = CabeceraTrozo::de(resto) {
             let mut l = Lector(&resto[CabeceraTrozo::BYTES..CabeceraTrozo::BYTES + c.largo as usize]);
+            let mut secciones = Vec::new();
             while !l.0.is_empty() {
                 let (tipo, largo) = (l.u32()?, l.u32()? as usize);
-                m.seccion(tipo, Lector(l.bytes(largo)?))?;
+                secciones.push((tipo, l.bytes(largo)?));
+            }
+            let mut dentro = tramo.is_none();
+            if let Some((desde, hasta)) = tramo {
+                for (_, v) in secciones.iter().filter(|s| s.0 == seccion::VENTANA) {
+                    let mut v = Lector(v);
+                    let (empieza, acaba) = (v.i64()?, v.i64()?);
+                    dentro |= empieza < hasta && acaba > desde;
+                }
+            }
+            for (tipo, bytes) in secciones {
+                if dentro || !matches!(tipo, seccion::VENTANA | seccion::CUENTAS) {
+                    m.seccion(tipo, Lector(bytes))?;
+                }
             }
             resto = &resto[c.ocupa() as usize..];
         }

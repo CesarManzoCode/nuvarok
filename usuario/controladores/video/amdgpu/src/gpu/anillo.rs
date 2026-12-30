@@ -62,6 +62,8 @@ pub struct AnilloMotor {
     reinicios: Cell<u32>,
     /// Última valla vista por `vigilar` y desde cuándo.
     vigilancia: Cell<(u64, u64)>,
+    /// Microsegundos que se le esperó y que nadie ha tomado.
+    espera: Cell<u64>,
 }
 
 impl AnilloMotor {
@@ -90,6 +92,7 @@ impl AnilloMotor {
             perdidos: Cell::new((1, 0)),
             reinicios: Cell::new(0),
             vigilancia: Cell::new((0, 0)),
+            espera: Cell::new(0),
         })
     }
 
@@ -101,6 +104,10 @@ impl AnilloMotor {
 
     pub fn instancia(&self) -> u32 {
         self.instancia
+    }
+
+    pub fn tomar_espera(&self) -> u64 {
+        self.espera.take()
     }
 
     fn ranura(&self, campo: usize) -> usize {
@@ -208,9 +215,10 @@ impl AnilloMotor {
         let desde = self.escrito.get();
         let hasta = (desde + v.len() as u64).next_multiple_of(TRAMO);
         v.resize((hasta - desde) as usize, relleno);
-        let mut pasado = 0;
+        let empezo = self.regs.ahora_ns();
         // Nunca lleno del todo: con los punteros iguales, el motor lo ve vacío.
         while self.palabras_libres() <= v.len() as u64 {
+            let pasado = (self.regs.ahora_ns() - empezo) / 1000;
             if pasado >= PLAZO_LUGAR_US {
                 return Err(Falla::nueva(format!(
                     "anillo de {:?} lleno durante {PLAZO_LUGAR_US} us. {}",
@@ -219,8 +227,7 @@ impl AnilloMotor {
                 )));
             }
             self.sucesos.apartar();
-            self.regs.pausa_us(20);
-            pasado += 20;
+            self.regs.descansar(pasado);
         }
         for (i, &p) in v.iter().enumerate() {
             poner32(&*self.memoria, ((desde + i as u64) % PALABRAS) as usize * 4, p);
@@ -338,8 +345,9 @@ impl Anillo for AnilloMotor {
                 self.emitida.get()
             )));
         }
-        let mut pasado = 0;
+        let desde = self.regs.ahora_ns();
         while !self.terminada(valla) {
+            let pasado = (self.regs.ahora_ns() - desde) / 1000;
             if pasado >= plazo_us {
                 return Err(Falla::nueva(format!(
                     "anillo de {:?}: la valla {} no llegó en {plazo_us} us. {}",
@@ -350,11 +358,9 @@ impl Anillo for AnilloMotor {
             }
             // Un acceso sin mapa detiene al motor hasta que se le da página.
             self.sucesos.apartar();
-            // Los trabajos cortos se ven enseguida y los largos no gastan bus.
-            let paso = (pasado / 8).clamp(1, 100);
-            self.regs.pausa_us(paso);
-            pasado += paso;
+            self.regs.descansar(pasado);
         }
+        self.espera.set(self.espera.get() + (self.regs.ahora_ns() - desde) / 1000);
         // Lo que el trabajo dejó en memoria de video se lee fresco.
         self.generacion().invalidar_hdp(&*self.regs);
         let (desde, hasta) = self.perdidos.get();

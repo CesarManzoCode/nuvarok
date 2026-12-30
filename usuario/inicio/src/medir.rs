@@ -69,7 +69,7 @@ const PAGINA: u64 = 4096;
 /// Cuánto se espera a que el servicio USB reconozca la de arranque.
 const ESPERA_USB: Duracion = Duracion::desde_s(20);
 /// Lo que se guarda como mucho si nadie dijo otra cosa.
-const LIMITE: u64 = 256 << 20;
+const LIMITE: u64 = 1 << 30;
 
 struct EnUsb {
     cliente: usb::Cliente,

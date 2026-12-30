@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/dibujo
 depende_de: [comun, biblioteca]
 decisiones: [D-015, D-019, D-029, D-063, D-065]
-errores: [E-445, E-451, E-456, E-459]
+errores: [E-445, E-451, E-456, E-459, E-472]
 zonas_protegidas:
   - ruta: usuario/dibujo/src/lib.rs#mezclar_opaco
     huella: ""
