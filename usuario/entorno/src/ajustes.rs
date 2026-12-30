@@ -76,6 +76,16 @@ impl Ajustes {
         milesimas(self.texto(clave), fabrica)
     }
 
+    /// Pone lo que no esté: para quien trae sus propios valores de fábrica.
+    pub fn completar(&mut self, clave: String, valor: String) {
+        self.pares.entry(clave).or_insert(valor);
+    }
+
+    /// Pone ese valor, esté o no.
+    pub fn sustituir(&mut self, clave: &str, valor: &str) {
+        self.pares.insert(String::from(clave), String::from(valor));
+    }
+
     /// Los de ese tipo, en el orden en que están escritos.
     pub fn objetos(&self, tipo: &str) -> Vec<&str> {
         self.texto(&format!("objetos.{}", tipo)).map_or_else(Vec::new, |v| v.split(',').filter(|o| !o.is_empty()).collect())

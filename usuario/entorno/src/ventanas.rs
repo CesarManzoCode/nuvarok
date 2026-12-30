@@ -36,7 +36,11 @@ pub mod orden {
     pub const COPIAR: u32 = 6;
     /// → texto.
     pub const PEGAR: u32 = 7;
-    /// Textos título y cuerpo: un aviso a la vista unos segundos.
+    /// Textos título y cuerpo: un aviso a la vista unos segundos. Puede seguir
+    /// con texto aplicación, `u32` urgencia, textos categoría e icono, `i32`
+    /// progreso (-1), texto etiqueta, `i32` milisegundos (-1), textos acciones
+    /// `id=Rótulo`, `u32` el que reemplaza, y adjuntar el canal por el que se
+    /// dice la acción elegida → `u32` número.
     pub const AVISAR: u32 = 8;
     /// `u32` madre, `i32` x, `i32` y (desde la esquina del contenido de la
     /// madre), `u32` ancho, `u32` alto, `u32` `opcion::*`; adjunta el canal de
@@ -284,6 +288,27 @@ impl Ventana {
 #[derive(Debug)]
 pub struct Escritorio(pub Conexion);
 
+/// Lo de un aviso; lo que no se diga va vacío.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DetalleDeAviso<'a> {
+    pub titulo: &'a str,
+    pub cuerpo: &'a str,
+    pub aplicacion: &'a str,
+    /// 0 baja, 1 normal, 2 crítica.
+    pub urgencia: u32,
+    pub categoria: &'a str,
+    /// Una ruta o el nombre de un icono.
+    pub icono: &'a str,
+    /// De 0 a 100: sale una barra.
+    pub progreso: Option<u32>,
+    /// Con la misma etiqueta del mismo programa, reemplaza.
+    pub etiqueta: &'a str,
+    pub duracion_ms: Option<u32>,
+    /// `identificador=Rótulo`.
+    pub acciones: &'a [&'a str],
+    pub reemplaza: u32,
+}
+
 impl Escritorio {
     pub fn nuevo(canal: Canal) -> Escritorio {
         Escritorio(Conexion::nueva(canal))
@@ -386,5 +411,20 @@ impl Escritorio {
 
     pub fn avisar(&self, titulo: &str, cuerpo: &str) -> R<()> {
         self.0.pedir(orden::AVISAR, Escritor::default().texto(titulo).texto(cuerpo), &[]).map(drop)
+    }
+
+    /// Un aviso con todo lo que puede llevar. Da su número, con el que otro lo
+    /// reemplaza. Por `respuesta` llega (`u32` número, texto) la acción que se
+    /// elija.
+    pub fn avisar_con(&self, a: &DetalleDeAviso<'_>, respuesta: Option<&Canal>) -> R<u32> {
+        let mut e = Escritor::default();
+        e.texto(a.titulo).texto(a.cuerpo).texto(a.aplicacion).u32(a.urgencia).texto(a.categoria).texto(a.icono);
+        e.i32(a.progreso.map_or(-1, |p| p.min(100) as i32)).texto(a.etiqueta);
+        e.i32(a.duracion_ms.map_or(-1, |d| d.min(600_000) as i32));
+        e.textos(a.acciones).u32(a.reemplaza);
+        let adjuntas: alloc::vec::Vec<_> = respuesta.iter().map(|c| c.manija()).collect();
+        let v = self.0.pedir(orden::AVISAR, &e, &adjuntas)?;
+        let numero = v.lector().u32()?;
+        Ok(numero)
     }
 }
