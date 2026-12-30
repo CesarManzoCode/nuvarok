@@ -182,39 +182,55 @@ SI HAY UN PROBLEMA
 ";
 
 const RECETAS: &str = "\
-RECETAS COMPLETAS (poner o cambiar estas líneas; lo demás queda como está)
+RECETAS COMPLETAS (poner o cambiar estas líneas; lo demás queda como está). Antes de cada parte va el archivo donde se escribe.
 
 Escritorio con todos sus efectos y las ventanas en mosaico, que se abre al entrar:
+sistema.txt, de la máquina:
 [sistema]
 escritorio_al_entrar = si
-[escritorio]
+ventanas.txt:
+[ventanas]
 acomodo = mosaico
-fondo = degradado
 separacion = 8
 margen = 12
+fondo.txt:
+[fondo]
+tipo = degradado
+efectos.txt:
+[borde]
 radio = 12
-sombra = si
-desenfoque = si
-animaciones = si
-opacidad_inactiva = 92
-barra = arriba
+[sombra]
+poner = si
+[desenfoque]
+poner = si
+[opacidad]
+inactiva = 92
+animaciones.txt:
+[animaciones]
+activas = si
+barra.txt:
+[barra.principal]
+lado = arriba
 
-Equipo sin escritorio (solo consola de texto, por ejemplo un servidor):
+Equipo sin escritorio (solo consola de texto, por ejemplo un servidor); los tres archivos son de la máquina:
+sistema.txt:
 [sistema]
 escritorio_al_entrar = no
+energia.txt:
 [energia]
 suspender_minutos = 0
+sonido.txt:
 [sonido]
 silencio = si
-(Sin abrir el escritorio nada de [escritorio] ni [atajos] se usa; no hay que borrarlo.)
+(Sin abrir el escritorio nada de sus archivos se usa; no hay que borrarlos.)
 
-Red con dirección fija (ajustar las direcciones a las de la red de la persona):
+Red con dirección fija, en red.txt, de la máquina (ajustar las direcciones a las de la red de la persona):
 [red]
 direccion = 192.168.1.5/24
 puerta = 192.168.1.1
 dns = 1.1.1.1,8.8.8.8
 
-Volver a la dirección automática:
+Volver a la dirección automática, en red.txt:
 [red]
 direccion = automatica
 puerta =

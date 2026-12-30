@@ -127,7 +127,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `politica-energia` no puede, se usa el recurso raíz.
 - **Instalar** (`instalar.rs`, orden `INSTALADO`): vuelve a levantar sobre el
   disco, crea la persona con su directorio en `/personas`, el grupo
-  `configuracion` (dueño del archivo de configuración) y los derechos
+  `configuracion` (dueño de los archivos de configuración de la máquina) y los derechos
   `maquina.apagar` y `volumenes.montar`, define el super sudo y le pone a la
   cuenta del dueño una contraseña al azar guardada en `/sistema/dueno.clave`
   (solo la lee el dueño). Ese archivo marca que la instalación terminó. Si algo
@@ -217,7 +217,7 @@ reproduce no la detiene. Lo que los programas en marcha hacen por sus propias
 conexiones sigue mientras está bloqueada. El modo avión no enciende ningún LED.
 Sin compilar ni probar.
 
-**Letras** (`letras.rs`, 2026-12-29, escrito, sin probar en la máquina real): copia en un hilo aparte las letras que trae la
+**Letras** (`letras.rs`, probado en la máquina real (dicho por César el 2026-12-29)): copia en un hilo aparte las letras que trae la
 imagen a `/sistema/letras`, saltándose las que ya están ([letras](letras.md)).
 
 ## Se toca libremente

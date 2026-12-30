@@ -263,6 +263,9 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - Las secciones de la ventana de aplicaciones son ahora pestañas ([D-062](docs/decisiones/D-062.md)); probadas en la máquina real y aprobadas por
   César el 2026-12-29.
 - `nuvarok actualizar` no mostró respuesta en la tercera de esas pruebas; sin causa conocida.
+- El escritorio configurable ([D-063](docs/decisiones/D-063.md)), con los arreglos de [E-450](docs/errores/E-450.md),
+  [E-451](docs/errores/E-451.md) y [E-452](docs/errores/E-452.md), está probado en la máquina real: la velocidad ya es usable y no hay
+  errores claros; quedan cosas poco fluidas, por pulir (dicho por César el 2026-12-29).
 
 ## Hecho
 
@@ -430,7 +433,7 @@ Cada una con su declaración y su sección en `inicio`.
 - [x] `entorno`: contratos y clientes que comparten estas piezas
 - [x] `nucleo-ancla`: protecciones de la base que se levantan por proceso, registros MSR y secuencias de la consola (E-218)
 - [x] `ancla`: super sudo, protecciones y la única escritura en discos, USB e internos: hecho
-- [x] `configuracion`: archivo de texto, esquema, guía para la IA y avisos de cambio
+- [x] `configuracion`: archivos de texto por tema, esquema, guía para la IA y avisos de cambio
 - [x] `sistema`: montaje de la instalación, sesiones, consola de texto y aplicación de la configuración
 - [x] `teclado`, `interprete` e `instalador`
 - [x] `ext4::formatear`, `disco::gpt::TablaGpt` y montaje de `archivos` desde un disco
@@ -471,7 +474,7 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 **Lo propio de Nuvarok (sin nada que dependa de Linux, [D-054](docs/decisiones/D-054.md))**
 - [x] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)). Servicio `ancla`, protecciones de la base en el núcleo (`nucleo-ancla`) y orden `super-sudo`. Probado en la máquina real el 2026-12-22.
-- [x] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: `/sistema/configuracion.txt` y su guía. Probado en la máquina real el 2026-12-22.
+- [x] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: un archivo por tema en `/sistema/configuracion/` y `~/.config/nuvarok/`, y su guía ([D-063](docs/decisiones/D-063.md)). Probado en la máquina real el 2026-12-22.
 - [x] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Deja elegir el disco, USB o interno, y pone en él su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión: hecho. Preguntar, crear la partición de sistema y entrar, probado en la máquina real el 2026-12-22 sobre la memoria USB; el arranque del disco y `actualizar`, sin probar todavía.
 - [x] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Probado en la máquina real el 2026-12-22.
 

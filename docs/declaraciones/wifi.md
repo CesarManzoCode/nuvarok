@@ -87,7 +87,7 @@ escribir, y antes de dormir se espera 1 s a lo pendiente.
   ([escritorio](escritorio.md)).
 - **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro`, `wifi.despertar` y
   `wifi.mac_aleatoria`
-  ([configuracion](configuracion.md)). Las redes y sus contraseñas no van en el archivo de
+  ([configuracion](configuracion.md)). Las redes y sus contraseñas no van en los archivos de
   configuración, que lo puede leer cualquiera.
 
 Los programas piden la conexión a `sistema` (`CANAL` con `sesion::WIFI`) y usan

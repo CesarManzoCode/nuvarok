@@ -13,7 +13,7 @@ zonas_protegidas: []
 
 ## Qué hace y qué promete
 Cómo se ve cualquier cosa del escritorio y de los programas ([D-063](../decisiones/D-063.md)): de lo escrito en la configuración
-a píxeles (2026-12-29, escrito, sin probar en la máquina real).
+a píxeles (probado en la máquina real (dicho por César el 2026-12-29)).
 
 - `Caja`: fondo, borde, esquinas, sombra, letra, márgenes, medidas, desenfoque, transición, animación y forma del puntero de un
   objeto y de cada uno de sus estados. Sus claves están en `CLAVES` y son las mismas de `esquema/caja.rs`.
@@ -21,7 +21,7 @@ a píxeles (2026-12-29, escrito, sin probar en la máquina real).
 - `Animador`: transiciones entre estados, fotogramas e imágenes animadas; da solo los rectángulos que cambiaron, y quieto no
   pide cuadros.
 - Se guardan las cajas ya resueltas (por el sello de `Ajustes`, la escala, el objeto y sus estados), los textos repartidos en
-  renglones, sus máscaras y las sombras ([E-451](../errores/E-451.md); 2026-12-29, escrito, sin probar en la máquina real).
+  renglones, sus máscaras y las sombras ([E-451](../errores/E-451.md); probado en la máquina real (dicho por César el 2026-12-29)).
 - `arbol`: partes dentro de partes que se miden, se colocan, se pintan y dicen qué hay bajo el puntero. Lo usan barras,
   paneles, avisos, bloqueo y widgets.
 

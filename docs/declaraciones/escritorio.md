@@ -108,8 +108,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   salvo que en la zona haya un desenfoque por rehacer, que lee los vecinos.
 - El desenfoque sobre ventanas se rehace solo si cambió algo de lo que está debajo y su imagen reducida ya no es la misma.
 - `pintar` arma la lista de pasos en orden y la corta donde un desenfoque necesita ver compuesto lo de debajo. Cada parte se
-  pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md); 2026-12-29,
-  escrito, sin probar en la máquina real).
+  pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md);
+  probado en la máquina real (dicho por César el 2026-12-29)).
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
@@ -140,7 +140,8 @@ el menú de salida.
 
 ## Todo se configura
 [D-063](../decisiones/D-063.md); César lo probó el 2026-12-29 en la máquina real y salieron
-[E-450](../errores/E-450.md) y [E-451](../errores/E-451.md), cuyo arreglo falta probar. De fábrica se ve y se comporta como antes; todo se puede apagar por separado, y apagado
+[E-450](../errores/E-450.md) y [E-451](../errores/E-451.md). Con el arreglo lo volvió a probar ese día: la velocidad ya es usable
+y no hay errores claros; quedan cosas poco fluidas, por pulir. De fábrica se ve y se comporta como antes; todo se puede apagar por separado, y apagado
 no cuesta. Las claves y sus explicaciones están solo en la guía de [configuracion](configuracion.md).
 
 - **Ventanas** (`gestor`, `acomodos`, `reglas`, `grupos`, `conducta`, `adornos`): mitades, maestro, columnas, una sola, rejilla
@@ -204,7 +205,7 @@ puntero.
   se atienden antes que la principal.
 
 ### Lo que falta
-- Lo del 2026-12-26 y los arreglos de E-450 y E-451: compila, sin probar en la máquina real.
+- Lo del 2026-12-26: compila, sin probar en la máquina real.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.
 - Una gráfica sin aviso de cambio: las demás pantallas esperan un cuadro por tiempo y pueden

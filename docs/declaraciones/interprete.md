@@ -21,7 +21,7 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - En una ventana del escritorio `salir` (`exit`) cierra solo esa terminal, y en la consola, la sesión. `escritorio` entra al
   escritorio y, dentro de él, le pide salir con `ventanas::orden::SALIR` ([D-062](../decisiones/D-062.md); 2026-12-29,
   escrito, sin probar en la máquina real).
-- `escritorio` con subórdenes lo controla desde fuera ([D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real):
+- `escritorio` con subórdenes lo controla desde fuera ([D-063](../decisiones/D-063.md); probado en la máquina real (dicho por César el 2026-12-29)):
   consultas (ventanas, espacios, monitores, atajos, capas, opciones), `accion`, `opcion` (hasta recargar), `sucesos` y
   `lote`; con `--json`, para guiones.
 - A la terminal le dice su carpeta (`OSC 7`) y dónde empieza y acaba cada orden (`OSC 133`).

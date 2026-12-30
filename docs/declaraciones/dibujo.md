@@ -36,7 +36,7 @@ zona de recorte; nada dibuja fuera.
 
   Colores y consultas `OSC`, subrayados con estilo y color, protocolo de teclado de kitty, imágenes (protocolo de kitty y
   sixel), enlaces, portapapeles, avisos, carpeta actual y marcas de orden. Lo que puede hacer un programa va en
-  `capacidades` y de fábrica viene apagado (2026-12-29, escrito, sin probar en la máquina real).
+  `capacidades` y de fábrica viene apagado (probado en la máquina real (dicho por César el 2026-12-29)).
 - `degradados` (lineales, radiales y cónicos), `formas` (esquinas de cualquier potencia, bordes por lado), `sombras` (de
   fuera, de dentro y resplandor), `borroso`, `filtros`, `vidrios`, `imagenes` (escalar y copiar) y `transiciones` (entre dos
   imágenes, para los fondos) (2026-12-29).
@@ -45,8 +45,8 @@ zona de recorte; nada dibuja fuera.
 - `cuadrilla`: los hilos que ayudan a dibujar. Reparte un trabajo entre dos tercios de los procesadores y no vuelve hasta
   acabarlo; con poco trabajo, u ocupada, lo hace quien llama. `Lienzo::tira` es un lienzo de solo unos renglones de la imagen.
 
-Los hilos, lo reducido y las tablas de curvas y degradados ([E-451](../errores/E-451.md)): 2026-12-29, escrito, sin probar en
-la máquina real.
+Los hilos, lo reducido y las tablas de curvas y degradados ([E-451](../errores/E-451.md)):
+probado en la máquina real (dicho por César el 2026-12-29).
 
 `mezclar_renglon`, `tenir_renglon` y `opaco` recorren los píxeles de a cuatro
 o más con SSE2 en ensamblador, con los mismos resultados que `mezclar_opaco`

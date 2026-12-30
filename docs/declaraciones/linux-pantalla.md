@@ -106,7 +106,7 @@ selección, la clase en `sysfs` para `udev` (quien busca las cámaras ahí no la
 abre `/dev/video0` sí), ni se quitan los nodos de una cámara desenchufada.
 
 - Le dice al escritorio el programa (`app_id` o la clase de X) y la distribución de cada ventana, para sus reglas
-  ([D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real).
+  ([D-063](../decisiones/D-063.md); probado en la máquina real (dicho por César el 2026-12-29)).
 
 ## Se toca libremente
 Las variables de entorno, las versiones y formatos que se anuncian, los nombres

@@ -19,7 +19,7 @@ zonas_protegidas:
 
 ## Qué hace y qué promete
 Todo lo que el usuario decide está en archivos de texto, uno por cosa, y cada cambio se aplica sin reconstruir
-([D-033](../decisiones/D-033.md), [D-063](../decisiones/D-063.md); los varios archivos: 2026-12-29, escrito, sin probar en la máquina real).
+([D-033](../decisiones/D-033.md), [D-063](../decisiones/D-063.md); los varios archivos: probado en la máquina real (dicho por César el 2026-12-29)).
 
 - **Dónde:** `/sistema/configuracion/` es de la máquina; `~/.config/nuvarok/` es de cada persona y solo admite lo personal
   (escritorio, colores, ventanas, barras, terminal, programas…). Rige la fábrica, encima la máquina y encima la persona.
@@ -27,8 +27,8 @@ Todo lo que el usuario decide está en archivos de texto, uno por cosa, y cada c
   y `/sistema/configuracion` en su misma ruta: ahí la alcanza Claude Code.
 - **Los archivos:** `aspecto`, `colores`, `escritorio`, `ventanas`, `efectos`, `animaciones`, `fondo`, `barra`, `paneles`,
   `widgets`, `atajos`, `terminal` y `programas`, personales; y uno por tema de la máquina. Solo se leen
-  esos: otro `.txt` en la carpeta no vale y se dice como problema ([D-064](../decisiones/D-064.md); 2026-12-29, escrito, sin
-  probar en la máquina real). Una clave vale en cualquiera de ellos.
+  esos: otro `.txt` en la carpeta no vale y se dice como problema ([D-064](../decisiones/D-064.md);
+  probado en la máquina real (dicho por César el 2026-12-29)). Una clave vale en cualquiera de ellos.
 - **Objetos y estados:** `[tipo.NOMBRE]` y `[tipo.NOMBRE:estado]`. Se busca de lo más propio a lo general, y una clave puede
   heredar de otra (`terminal.fondo` de `programa.fondo`, y esa de `colores.fondo`).
 - `[variables]` con `$nombre`.

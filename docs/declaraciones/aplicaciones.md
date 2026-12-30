@@ -24,7 +24,7 @@ por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
 
-**Configurables** ([D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real):
+**Configurables** ([D-063](../decisiones/D-063.md); probado en la máquina real (dicho por César el 2026-12-29)):
 
 - Todos salen de `[programa]`, y `[programa.NOMBRE]` cambia solo ese. Cada control (botón, campo, lista, fila, encabezado,
   pestaña, casilla, menú, diálogo, barras, separador, medidor, gráfica) tiene su sección con aspecto y estados, y
@@ -36,7 +36,7 @@ muestra entero y el programa sigue.
   ratón, campana, pestañas y divisiones con acomodos, colores, fondo, acciones, modos, sesiones y control por órdenes.
   De fábrica solo tiene los cuatro atajos de siempre; pestañas y divisiones aparecen al darles uno.
   Solo rehace lo que cambia: el tramo distinto de cada renglón, la estela y el cursor; al correr el texto sobre un fondo liso se
-  copian los píxeles ([E-451](../errores/E-451.md); 2026-12-29, escrito, sin probar en la máquina real). Con un cuadro modal
+  copian los píxeles ([E-451](../errores/E-451.md); probado en la máquina real (dicho por César el 2026-12-29)). Con un cuadro modal
   abierto se repinta toda la ventana en cada latido del cursor.
 
 - **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
