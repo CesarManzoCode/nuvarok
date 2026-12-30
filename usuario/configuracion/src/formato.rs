@@ -4,7 +4,7 @@
 //!
 //! `#` abre un comentario al principio de la línea (tras los espacios) y, después
 //! de un valor, solo si lo precede un espacio y no empieza un color (`#RRGGBB`
-//! o `#RRGGBBAA` seguido de espacio, coma o fin de línea). Por eso un
+//! o `#RRGGBBAA` seguido de espacio, coma, `;`, `)` o fin de línea). Por eso un
 //! comentario al final de una línea se escribe con un espacio tras el `#`.
 
 use alloc::format;
@@ -31,10 +31,15 @@ fn nombre_valido(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || "_+".contains(c))
 }
 
+/// `tipo`, `tipo.objeto`, `tipo:estado` o `tipo.objeto:estado`.
+fn encabezado_valido(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 160 && n.chars().all(|c| c.is_ascii_alphanumeric() || "_+-.:".contains(c))
+}
+
 fn empieza_color(desde: &str) -> bool {
     let Some(h) = desde.strip_prefix('#') else { return false };
     let n = h.bytes().take_while(u8::is_ascii_hexdigit).count();
-    (n == 6 || n == 8) && h[n..].chars().next().is_none_or(|c| c.is_whitespace() || c == ',')
+    (n == 6 || n == 8) && h[n..].chars().next().is_none_or(|c| c.is_whitespace() || ",;)".contains(c))
 }
 
 /// Lo que queda de `texto` (lo que sigue al `=`) sin su comentario.
@@ -52,6 +57,28 @@ pub fn sin_comentario(texto: &str) -> &str {
 /// La línea sin fin de línea ni la marca de orden de bytes.
 fn cuerpo(linea: &str) -> &str {
     linea.trim_start_matches('\u{feff}').trim_end_matches(['\n', '\r'])
+}
+
+/// El texto partido por sus encabezados, cada trozo con el suyo y los
+/// comentarios pegados encima; lo de antes del primero va con él.
+pub fn trozos(texto: &str) -> Vec<(String, String)> {
+    let lineas: Vec<&str> = texto.split_inclusive('\n').collect();
+    let mut inicios: Vec<(usize, String)> = Vec::new();
+    for (i, linea) in lineas.iter().enumerate() {
+        let Some(resto) = cuerpo(linea).trim().strip_prefix('[') else { continue };
+        let nombre = resto.split(']').next().unwrap_or("").trim().to_ascii_lowercase();
+        let mut desde = i;
+        while desde > 0 && cuerpo(lineas[desde - 1]).trim().starts_with('#') {
+            desde -= 1;
+        }
+        inicios.push((desde, nombre));
+    }
+    if inicios.is_empty() {
+        return alloc::vec![(String::new(), String::from(texto))];
+    }
+    inicios[0].0 = 0;
+    let fines: Vec<usize> = inicios.iter().skip(1).map(|x| x.0).chain([lineas.len()]).collect();
+    inicios.into_iter().zip(fines).map(|((desde, nombre), hasta)| (nombre, lineas[desde..hasta].concat())).collect()
 }
 
 impl Documento {
@@ -75,7 +102,7 @@ impl Documento {
                 Clase::Comentario
             } else if let Some(resto) = t.strip_prefix('[') {
                 match resto.split_once(']') {
-                    Some((n, cola)) if nombre_valido(n.trim()) && (cola.trim().is_empty() || cola.trim().starts_with('#')) => {
+                    Some((n, cola)) if encabezado_valido(n.trim()) && (cola.trim().is_empty() || cola.trim().starts_with('#')) => {
                         seccion = n.trim().to_ascii_lowercase();
                         Clase::Seccion(seccion.clone())
                     }

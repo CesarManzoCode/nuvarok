@@ -1,4 +1,4 @@
-//! El editor de texto. Con el archivo de configuración, además, dice tras
+//! El editor de texto. Con un archivo de la configuración, además, dice tras
 //! guardar lo que el servicio no aceptó y pide el super sudo para lo protegido.
 
 use alloc::format;
@@ -221,39 +221,21 @@ impl Editor<'_> {
     fn guardado(&mut self, ruta: &str, cerrar: bool) {
         self.texto.marcar_guardado();
         self.estado = format!("Guardado: {}", ruta);
-        if ruta == configuracion::RUTA {
+        if configuracion::es_de_configuracion(ruta) {
             self.revisar_configuracion();
         }
         // Con algo que decir, la ventana se queda hasta que se lea.
         self.salir = cerrar && self.dialogo.is_none();
     }
 
-    /// Las claves protegidas cuyo valor escrito no es el que rige.
-    fn pendientes(&self) -> Result<Vec<String>, String> {
-        let mut lista = Vec::new();
-        for (clave, escrito) in protegidas::escritas(&self.texto.texto()) {
-            let rige = self.s.configuracion.leer(clave).map_err(|f| format!("{}: {}", clave, f))?;
-            if !protegidas::iguales(&escrito, &rige) {
-                lista.push(format!("{} = {} (rige «{}»)", clave, escrito, rige));
-            }
-        }
-        Ok(lista)
-    }
-
     fn revisar_configuracion(&mut self) {
         let c = &self.s.configuracion;
         let problemas = c.aplicar(None).and_then(|_| c.problemas());
-        let mut problemas = match problemas {
+        let problemas = match problemas {
             Ok(p) => p,
             Err(f) => return self.fallo("La configuración se guardó pero no se pudo comprobar", format!("{}", f)),
         };
-        let pendientes = match self.pendientes() {
-            Ok(p) => p,
-            Err(texto) => {
-                problemas.push(texto);
-                Vec::new()
-            }
-        };
+        let (pendientes, problemas) = protegidas::repartir(problemas);
         if !pendientes.is_empty() {
             // Si el ancla no protege lo del sistema, no hace falta la clave.
             if self.s.ancla.estado().is_ok_and(|e| e.abiertas() & proteccion::SISTEMA != 0) {
@@ -382,7 +364,7 @@ impl Editor<'_> {
     }
 
     fn botones(&self) -> &'static [&'static str] {
-        if self.ruta.as_deref() == Some(configuracion::RUTA) { &BOTONES_DE_AJUSTES } else { &BOTONES }
+        if self.ruta.as_deref().is_some_and(configuracion::es_de_configuracion) { &BOTONES_DE_AJUSTES } else { &BOTONES }
     }
 
     fn abrir_distribuciones(&mut self, app: &App) {

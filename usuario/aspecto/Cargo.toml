@@ -1,0 +1,18 @@
+[package]
+name = "aspecto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+archivos-cliente = { path = "../archivos-cliente" }
+biblioteca = { path = "../biblioteca" }
+dibujo = { path = "../dibujo" }
+entorno = { path = "../entorno" }
+letras = { path = "../letras" }
+usuarios = { path = "../usuarios" }

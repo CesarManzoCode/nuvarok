@@ -37,6 +37,7 @@ sonido = { path = "../sonido" }
 bluetooth = { path = "../bluetooth" }
 politica-energia = { path = "../politica-energia" }
 disco = { path = "../disco" }
+fat = { path = "../fat" }
 capas = { path = "../capas" }
 dibujo = { path = "../dibujo" }
 respaldo = { path = "../respaldo" }

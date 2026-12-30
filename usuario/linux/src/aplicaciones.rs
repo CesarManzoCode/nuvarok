@@ -37,6 +37,10 @@ pub fn a_nuvarok(raiz: &str, ruta: &str) -> Option<String> {
     if let Some(resto) = dentro("/home") {
         return Some(format!("/personas{}", resto));
     }
+    // Montada en su misma ruta (`montajes::armar`).
+    if dentro("/sistema/configuracion").is_some() {
+        return Some(String::from(ruta));
+    }
     if let Some(resto) = dentro("/nuvarok") {
         return Some(String::from(if resto.is_empty() { "/" } else { resto }));
     }

@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 
 use biblioteca as nv;
-use comun::archivos::{Cambios, ErrorArchivos, Permisos};
+use comun::archivos::{Cambios, ErrorArchivos, Permisos, TipoNodo};
 use entorno::ancla::proteccion;
 use entorno::configuracion;
 use entorno::llamar::Fallo;
@@ -79,12 +79,19 @@ pub fn instalar(
     dueno.fijar_contrasena(nombre, &datos.contrasena).map_err(|e| fallo(format!("poner la contraseña: {}", e)))?;
     si_falta("crear el grupo configuracion", dueno.alta_grupo(GRUPO_CONFIGURACION, None))?;
     si_falta("meter a la persona en el grupo configuracion", dueno.agregar_miembro(GRUPO_CONFIGURACION, nombre))?;
-    // El instalador escribió el archivo antes de que el grupo existiera.
+    // El instalador escribió los archivos antes de que el grupo existiera.
     let gid = dueno.info_grupo(GRUPO_CONFIGURACION).map_err(|e| fallo(format!("mirar el grupo {}: {}", GRUPO_CONFIGURACION, e)))?.gid;
-    let cambios = Cambios { grupo: Some(gid), permisos: Some(Permisos(0o664)), ..Cambios::NINGUNO };
-    archivos
-        .cambiar(configuracion::RUTA, &cambios, false)
-        .map_err(|e| fallo(format!("dar {} al grupo {}: {}", configuracion::RUTA, GRUPO_CONFIGURACION, e)))?;
+    let dar = |ruta: &str, permisos: u16| {
+        let cambios = Cambios { grupo: Some(gid), permisos: Some(Permisos(permisos)), ..Cambios::NINGUNO };
+        archivos.cambiar(ruta, &cambios, false).map_err(|e| fallo(format!("dar {} al grupo {}: {}", ruta, GRUPO_CONFIGURACION, e)))
+    };
+    let carpeta = configuracion::CARPETA;
+    dar(carpeta, 0o775)?;
+    for e in archivos.directorio(carpeta).map_err(|e| fallo(format!("mirar {}: {}", carpeta, e)))? {
+        if e.tipo == TipoNodo::Archivo {
+            dar(&format!("{}/{}", carpeta, e.nombre_texto()), 0o664)?;
+        }
+    }
     let sujeto = Sujeto::Usuario(String::from(nombre));
     for derecho in [derechos::APAGAR, derechos::MONTAR] {
         si_falta(derecho, dueno.dar_derecho(&sujeto, derecho))?;

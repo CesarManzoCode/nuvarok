@@ -6,9 +6,17 @@
 
 extern crate alloc;
 
+pub mod borroso;
+pub mod degradados;
 pub mod efectos;
+pub mod entero;
+pub mod filtros;
+pub mod formas;
+pub mod imagenes;
 pub mod rejilla;
+pub mod sombras;
 mod sse;
+pub mod transiciones;
 
 pub use sse::{mezclar_renglon, opaco, tenir_renglon};
 

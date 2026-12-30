@@ -77,14 +77,10 @@ fn lista_y_rutas() -> R {
 }
 
 fn claves_protegidas() -> R {
-    let escritas = protegidas::escritas("[ancla]\ndiscos = no # fuera\n#base = no\n[sistema]\nentrada_automatica = ana\n");
-    let valor = |c: &str| escritas.iter().find(|x| x.0 == c).map(|x| x.1.as_str());
-    exigir(
-        valor("ancla.discos") == Some("no") && valor("ancla.base") == Some("si") && valor("sistema.entrada_automatica") == Some("ana"),
-        || format!("leídas: {:?}", escritas),
-    )?;
-    exigir(protegidas::iguales("015", "15") && !protegidas::iguales("no", "si"), || String::from("comparar valores falla"))?;
-    Ok(dice("lee del archivo las claves que piden super sudo", format!("{} claves", escritas.len())))
+    let pendiente = format!("ancla.txt línea 3: «ancla.discos» = «no» {}", entorno::configuracion::PENDIENTE);
+    let (pendientes, demas) = protegidas::repartir(alloc::vec![pendiente, String::from("red.txt línea 2: mal")]);
+    exigir(pendientes.len() == 1 && demas.len() == 1, || format!("repartidos: {:?} y {:?}", pendientes, demas))?;
+    Ok(dice("aparta los problemas de claves que piden super sudo", format!("{} pendiente", pendientes.len())))
 }
 
 pub fn ejecutar(informe: &mut Informe) {

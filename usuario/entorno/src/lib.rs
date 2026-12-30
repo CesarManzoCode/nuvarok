@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod ajustes;
 pub mod ancla;
 pub mod aparatos;
 pub mod bloqueo;

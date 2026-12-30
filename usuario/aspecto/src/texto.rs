@@ -1,0 +1,431 @@
+//! El texto de una caja: marcas, renglones, puntos suspensivos, sombra y
+//! degradado. La memoria de trabajo se reusa de un cuadro a otro.
+
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use dibujo::degradados::Tinta;
+use dibujo::sombras::desenfocar_mascara;
+use dibujo::{Lienzo, Rect};
+use letras::{Letra, Pedido};
+
+use crate::valores::{self, Adorno, Alinear};
+use crate::{Caja, Recursos, atenuar};
+
+/// Lo que más se escribe de una vez.
+const LARGO: usize = 16 * 1024;
+const PUNTOS: &str = "…";
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Estilo {
+    negrita: bool,
+    cursiva: bool,
+    subrayado: bool,
+    tachado: bool,
+    color: Option<u32>,
+    /// En centésimas de píxel.
+    tamano: Option<i32>,
+}
+
+/// Un tramo seguido del texto con un solo estilo.
+#[derive(Clone, Copy)]
+struct Trozo {
+    ini: usize,
+    fin: usize,
+    estilo: Estilo,
+    /// Termina el renglón.
+    salto: bool,
+    x: i32,
+    ancho: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Renglon {
+    desde: usize,
+    hasta: usize,
+    ancho: i32,
+    alto: i32,
+    subida: i32,
+    /// Lleva puntos suspensivos en esta columna.
+    puntos: Option<i32>,
+}
+
+#[derive(Default)]
+pub(crate) struct Taller {
+    trozos: Vec<Trozo>,
+    piezas: Vec<Trozo>,
+    renglones: Vec<Renglon>,
+    pixeles: Vec<u32>,
+    mascara: Vec<u8>,
+    sombra: Vec<u8>,
+    aux: Vec<u8>,
+    variantes: Vec<Pedido>,
+}
+
+/// Lo que dice una marca como `<b>` o `</color>`.
+fn marca(dentro: &str, estilos: &mut [Estilo; 8], n: &mut usize, escala: i32) -> bool {
+    let (cierra, nombre) = match dentro.strip_prefix('/') {
+        Some(r) => (true, r),
+        None => (false, dentro),
+    };
+    let (nombre, valor) = match nombre.split_once('=') {
+        Some((a, b)) => (a, Some(b)),
+        None => (nombre, None),
+    };
+    if cierra {
+        if valor.is_some() || !matches!(nombre, "b" | "i" | "u" | "s" | "color" | "tamano") {
+            return false;
+        }
+        *n = n.saturating_sub(1);
+        return true;
+    }
+    let mut e = estilos[*n];
+    match (nombre, valor) {
+        ("b", None) => e.negrita = true,
+        ("i", None) => e.cursiva = true,
+        ("u", None) => e.subrayado = true,
+        ("s", None) => e.tachado = true,
+        ("color", Some(v)) => match valores::color(v) {
+            Ok(c) => e.color = Some(c),
+            Err(_) => return false,
+        },
+        ("tamano", Some(v)) => match valores::centesimas(v) {
+            Ok(t) => e.tamano = Some((t.clamp(100, 50_000) * i64::from(escala) / 100) as i32),
+            Err(_) => return false,
+        },
+        _ => return false,
+    }
+    *n = (*n + 1).min(estilos.len() - 1);
+    estilos[*n] = e;
+    true
+}
+
+/// El texto en tramos de un estilo, sin las marcas.
+fn partir(texto: &str, c: &Caja, trozos: &mut Vec<Trozo>) {
+    trozos.clear();
+    let mut estilos = [Estilo::default(); 8];
+    let mut n = 0;
+    let mut ini = 0;
+    let bytes = texto.as_bytes();
+    let mut i = 0;
+    let mut poner = |ini: usize, fin: usize, estilo: Estilo, salto: bool| {
+        if fin > ini || salto {
+            trozos.push(Trozo { ini, fin, estilo, salto, x: 0, ancho: 0 });
+        }
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                poner(ini, i, estilos[n], true);
+                i += 1;
+                ini = i;
+            }
+            b'<' if c.marcas => {
+                let antes = estilos[n];
+                let cierre = bytes[i + 1..].iter().take(32).position(|&b| b == b'>');
+                match cierre {
+                    Some(k) if marca(&texto[i + 1..i + 1 + k], &mut estilos, &mut n, c.escala) => {
+                        poner(ini, i, antes, false);
+                        i += k + 2;
+                        ini = i;
+                    }
+                    _ => i += 1,
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    poner(ini, bytes.len(), estilos[n], false);
+}
+
+fn letra(c: &Caja, e: &Estilo, recursos: &mut Recursos, variantes: &mut Vec<Pedido>) -> Rc<RefCell<Letra>> {
+    if !e.negrita && !e.cursiva && e.tamano.is_none() {
+        return match &c.letra_hecha {
+            Some(l) => l.clone(),
+            None => recursos.letra(&c.letra),
+        };
+    }
+    let base = &c.letra;
+    let peso = if e.negrita { base.peso.max(700) } else { base.peso };
+    let (cursiva, tamano) = (base.cursiva || e.cursiva, e.tamano.unwrap_or(base.tamano));
+    // Las variantes se arman una vez y se guardan: nada se reserva al repetirlas.
+    let hecha = variantes.iter().find(|p| {
+        p.tamano == tamano
+            && p.peso == peso
+            && p.cursiva == cursiva
+            && p.espaciado == base.espaciado
+            && p.ligaduras == base.ligaduras
+            && p.familias == base.familias
+            && p.rasgos == base.rasgos
+    });
+    if let Some(p) = hecha {
+        return recursos.letra(p);
+    }
+    if variantes.len() >= 32 {
+        variantes.remove(0);
+    }
+    let p = Pedido { tamano, peso, cursiva, ..Pedido::clone(base) };
+    let l = recursos.letra(&p);
+    variantes.push(p);
+    l
+}
+
+/// Cuántos bytes de `t` caben en `ancho`, y lo que miden.
+fn caben(letra: &mut Letra, t: &str, ancho: i32) -> (usize, i32) {
+    let (mut bajo, mut alto) = (0, t.len());
+    let mut mide = 0;
+    while bajo < alto {
+        let mut medio = (bajo + alto).div_ceil(2);
+        while !t.is_char_boundary(medio) {
+            medio += 1;
+        }
+        let w = letra.medir(&t[..medio]);
+        if w <= ancho {
+            (bajo, mide) = (medio, w);
+        } else {
+            alto = medio - 1;
+            while !t.is_char_boundary(alto) {
+                alto -= 1;
+            }
+        }
+    }
+    (bajo, mide)
+}
+
+/// Reparte el texto en renglones dentro de `ancho`×`alto`.
+fn componer(texto: &str, c: &Caja, ancho: i32, alto: i32, recursos: &mut Recursos, t: &mut Taller) {
+    partir(texto, c, &mut t.trozos);
+    t.piezas.clear();
+    t.renglones.clear();
+    let maximo = if c.renglones == 0 { 256 } else { c.renglones.min(256) as usize };
+    let base = letra(c, &Estilo::default(), recursos, &mut t.variantes);
+    // Se miden una vez: la base puede ser la misma letra que se está usando.
+    let (alto_base, subida_base) = {
+        let l = base.borrow();
+        (l.alto(), l.subida())
+    };
+    let nuevo =
+        |desde: usize| Renglon { desde, hasta: desde, ancho: 0, alto: alto_base, subida: subida_base, puntos: None };
+    let mut r = nuevo(0);
+    let mut sobra = false;
+    'todo: for k in 0..t.trozos.len() {
+        let trozo = t.trozos[k];
+        let fuente = letra(c, &trozo.estilo, recursos, &mut t.variantes);
+        let mut fuente = fuente.borrow_mut();
+        let mut ini = trozo.ini;
+        while ini < trozo.fin {
+            let resto = &texto[ini..trozo.fin];
+            // Por palabras si se ajusta; si no, de una vez.
+            let fin = match resto.find(' ') {
+                Some(e) if c.ajustar => ini + e + 1,
+                _ => trozo.fin,
+            };
+            let palabra = &texto[ini..fin];
+            let w = fuente.medir(palabra);
+            if c.ajustar && r.ancho > 0 && r.ancho + fuente.medir(palabra.trim_end()) > ancho {
+                t.renglones.push(r);
+                if t.renglones.len() >= maximo {
+                    sobra = true;
+                    break 'todo;
+                }
+                r = nuevo(t.piezas.len());
+            }
+            t.piezas.push(Trozo { ini, fin, x: r.ancho, ancho: w, ..trozo });
+            r.hasta = t.piezas.len();
+            r.ancho = r.ancho.saturating_add(w);
+            r.alto = r.alto.max(fuente.alto());
+            r.subida = r.subida.max(fuente.subida());
+            ini = fin;
+        }
+        if trozo.salto {
+            t.renglones.push(r);
+            if t.renglones.len() >= maximo {
+                sobra = k + 1 < t.trozos.len();
+                break;
+            }
+            r = nuevo(t.piezas.len());
+        }
+    }
+    if !sobra && t.renglones.len() < maximo {
+        t.renglones.push(r);
+    }
+    // Los que no caben de alto se van; el primero queda siempre.
+    let mut van = 0;
+    let mut suma = 0;
+    for r in &t.renglones {
+        suma += r.alto + if van > 0 { c.separacion_renglones } else { 0 };
+        if van > 0 && suma > alto {
+            break;
+        }
+        van += 1;
+    }
+    sobra |= van < t.renglones.len();
+    t.renglones.truncate(van);
+    let ultimo = t.renglones.len().saturating_sub(1);
+    for n in 0..t.renglones.len() {
+        let r = t.renglones[n];
+        if r.ancho <= ancho && !(sobra && n == ultimo) {
+            continue;
+        }
+        let estilo = t.piezas.get(r.hasta.wrapping_sub(1)).map_or(Estilo::default(), |p| p.estilo);
+        let puntos = letra(c, &estilo, recursos, &mut t.variantes).borrow_mut().medir(PUNTOS);
+        let hueco = ancho - puntos;
+        let mut fin_x = 0;
+        let mut hasta = r.desde;
+        for i in r.desde..r.hasta {
+            let p = t.piezas[i];
+            if p.x + p.ancho <= hueco {
+                (fin_x, hasta) = (p.x + p.ancho, i + 1);
+                continue;
+            }
+            let fuente = letra(c, &p.estilo, recursos, &mut t.variantes);
+            let (bytes, w) = caben(&mut fuente.borrow_mut(), &texto[p.ini..p.fin], hueco - p.x);
+            if bytes > 0 {
+                t.piezas[i] = Trozo { fin: p.ini + bytes, ancho: w, ..p };
+                (fin_x, hasta) = (p.x + w, i + 1);
+            }
+            break;
+        }
+        // Sin sitio ni para los puntos, no se pone nada.
+        let r = &mut t.renglones[n];
+        r.hasta = hasta;
+        r.puntos = (hueco >= 0).then_some(fin_x);
+        r.ancho = if hueco >= 0 { fin_x + puntos } else { 0 };
+    }
+}
+
+fn alto_de(t: &Taller, c: &Caja) -> i32 {
+    t.renglones.iter().map(|r| r.alto).sum::<i32>() + c.separacion_renglones * (t.renglones.len() as i32 - 1).max(0)
+}
+
+fn acotado(texto: &str) -> &str {
+    let mut n = texto.len().min(LARGO);
+    while !texto.is_char_boundary(n) {
+        n -= 1;
+    }
+    &texto[..n]
+}
+
+/// Lo que mide el texto, sin borde ni relleno (eso lo suma `Caja::medida`).
+pub fn medir_texto(texto: &str, c: &Caja, recursos: &mut Recursos) -> (i32, i32) {
+    let texto = acotado(texto);
+    let lados = c.borde[1] + c.borde[3] + c.relleno[1] + c.relleno[3];
+    let ancho = c.ancho.or(c.ancho_maximo).map_or(i32::MAX / 2, |a| (a - lados).max(0));
+    let mut t = core::mem::take(&mut recursos.texto);
+    componer(texto, c, ancho, i32::MAX / 2, recursos, &mut t);
+    let medida = (t.renglones.iter().map(|r| r.ancho).max().unwrap_or(0), alto_de(&t, c));
+    recursos.texto = t;
+    medida
+}
+
+/// Escribe `texto` dentro del borde y el relleno de `c` puesta en `r`.
+pub fn pintar_texto(l: &mut Lienzo<'_>, r: Rect, texto: &str, c: &Caja, recursos: &mut Recursos) {
+    let texto = acotado(texto);
+    let r = c.vista(r);
+    let dentro = c.dentro(r);
+    let parte = c.opacidad.min(100) * 255 / 100;
+    if texto.is_empty() || dentro.ancho <= 0 || dentro.alto <= 0 || parte == 0 || r.cruzar(&l.recorte()).vacio() {
+        return;
+    }
+    let mut t = core::mem::take(&mut recursos.texto);
+    componer(texto, c, dentro.ancho, dentro.alto, recursos, &mut t);
+    let antes = l.recortar(r.cruzar(&l.recorte()));
+    let mut y = dentro.y + (dentro.alto - alto_de(&t, c)) / 2;
+    for n in 0..t.renglones.len() {
+        let renglon = t.renglones[n];
+        let x = dentro.x
+            + match c.alinear {
+                Alinear::Izquierda => 0,
+                Alinear::Centro => (dentro.ancho - renglon.ancho) / 2,
+                Alinear::Derecha => dentro.ancho - renglon.ancho,
+            };
+        let base = y + renglon.subida;
+        let mut estilo = Estilo::default();
+        for i in renglon.desde..renglon.hasta {
+            let p = t.piezas[i];
+            estilo = p.estilo;
+            let donde = Donde { x: x + p.x, base, ancho: p.ancho, caja: dentro, parte };
+            escribir(l, &texto[p.ini..p.fin], c, &p.estilo, donde, recursos, &mut t);
+        }
+        if let Some(columna) = renglon.puntos {
+            let ancho = letra(c, &estilo, recursos, &mut t.variantes).borrow_mut().medir(PUNTOS);
+            let donde = Donde { x: x + columna, base, ancho, caja: dentro, parte };
+            escribir(l, PUNTOS, c, &estilo, donde, recursos, &mut t);
+        }
+        y += renglon.alto + c.separacion_renglones;
+    }
+    l.recortar(antes);
+    recursos.texto = t;
+}
+
+#[derive(Clone, Copy)]
+struct Donde {
+    x: i32,
+    base: i32,
+    ancho: i32,
+    /// En la que se reparte un degradado.
+    caja: Rect,
+    parte: u32,
+}
+
+/// Un tramo: su sombra, sus letras y sus líneas.
+fn escribir(
+    l: &mut Lienzo<'_>,
+    texto: &str,
+    c: &Caja,
+    e: &Estilo,
+    d: Donde,
+    recursos: &mut Recursos,
+    t: &mut Taller,
+) {
+    let fuente = letra(c, e, recursos, &mut t.variantes);
+    let mut fuente = fuente.borrow_mut();
+    let (alto, subida) = (fuente.alto(), fuente.subida());
+    let lisa = e.color.or_else(|| c.color.lisa());
+    let sombras = c.texto_sombra.lista();
+    // La máscara del tramo hace falta para su sombra y para el degradado.
+    let margen = 4 + sombras.iter().map(|s| s.geometria.desenfoque).max().unwrap_or(0).clamp(0, 64);
+    let (mw, mh) = (d.ancho.clamp(0, 8192) + 2 * margen, alto.clamp(0, 1024) + 2 * margen);
+    let (mx, my) = (d.x - margen, d.base - subida - margen);
+    if !sombras.is_empty() || lisa.is_none() {
+        t.pixeles.clear();
+        t.pixeles.resize((mw * mh) as usize, 0);
+        if let Some(mut m) = Lienzo::nuevo(&mut t.pixeles, mw as u32, mh as u32, mw as usize) {
+            fuente.dibujar(&mut m, margen, margen + subida, texto, 0xffff_ffff);
+        }
+        t.mascara.clear();
+        t.mascara.extend(t.pixeles.iter().map(|p| (p >> 24) as u8));
+    }
+    for capa in sombras.iter().rev() {
+        let g = capa.geometria;
+        t.sombra.clear();
+        t.sombra.extend_from_slice(&t.mascara);
+        desenfocar_mascara(&mut t.sombra, mw as usize, g.desenfoque.clamp(0, 64) as usize, &mut t.aux);
+        let color = atenuar(capa.color, d.parte * capa.peso / 256);
+        l.mascara(mx + g.x, my + g.y, &t.sombra, mw as usize, &Tinta::Color(color), 255);
+    }
+    match lisa {
+        Some(color) => {
+            fuente.dibujar(l, d.x, d.base, texto, atenuar(color, d.parte));
+        }
+        None => recursos.con_tinta(&c.color, d.caja, c.giro, c.escala, |tinta| {
+            l.mascara(mx, my, &t.mascara, mw as usize, tinta, d.parte)
+        }),
+    }
+    let subraya = e.subrayado || c.letra_adorno == Adorno::Subrayado;
+    let tacha = e.tachado || c.letra_adorno == Adorno::Tachado;
+    if subraya || tacha {
+        let mut color = c.color_subrayado.or(lisa).unwrap_or(0);
+        if c.color_subrayado.or(lisa).is_none() {
+            recursos.con_tinta(&c.color, d.caja, c.giro, c.escala, |tinta| color = tinta.en(d.x, d.base));
+        }
+        let color = atenuar(color, d.parte);
+        if subraya {
+            l.llenar(Rect::nuevo(d.x, d.base + c.grosor_adorno, d.ancho, c.grosor_adorno), color);
+        }
+        if tacha {
+            l.llenar(Rect::nuevo(d.x, d.base - subida / 3, d.ancho, c.grosor_adorno), color);
+        }
+    }
+}

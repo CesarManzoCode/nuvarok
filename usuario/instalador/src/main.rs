@@ -563,13 +563,17 @@ impl Instalador<'_> {
         let fs = self.del_dueno()?;
         directorio(&fs, &format!("{}/sistema", PUNTO_DISCO))?;
         directorio(&fs, &format!("{}/personas", PUNTO_DISCO))?;
-        let ruta = format!("{}{}", PUNTO_DISCO, entorno::configuracion::RUTA);
+        let carpeta = format!("{}{}", PUNTO_DISCO, entorno::configuracion::CARPETA);
+        directorio(&fs, &carpeta)?;
         // La elegida queda anotada aunque su descarga falle.
         let mut cambios = vec![(entorno::linux::CLAVE_PERSONALIDAD, self.personalidad)];
         cambios.extend(self.distribucion.iter().map(|d| ("linux.distribucion", d.as_str())));
         cambios.extend(self.teclado.iter().map(|t| ("teclado.distribucion", t.as_str())));
-        let texto = configuracion::texto_inicial(&cambios);
-        fs.escribir_archivo(&ruta, texto.as_bytes(), 0o644).map_err(|e| format!("{}: {}", ruta, e))
+        for (nombre, texto) in configuracion::archivos_iniciales(&cambios) {
+            let ruta = format!("{}/{}", carpeta, nombre);
+            fs.escribir_archivo(&ruta, texto.as_bytes(), 0o644).map_err(|e| format!("{}: {}", ruta, e))?;
+        }
+        Ok(())
     }
 
     fn formato_arranque(&self, disco: &Disco, p: &InfoParticion) -> Result<(), String> {

@@ -57,6 +57,10 @@
 #   \NUVAROK\PROGRAMAS\GPU-*.BIN microcódigo de AMD para la gráfica Radeon
 #                             (Cezanne), descomprimido de linux-firmware de la
 #                             máquina que construye; no vive en el proyecto
+#   \NUVAROK\LETRAS.PAQ      las letras que trae Nuvarok y sus licencias, de
+#                             /usr/share/fonts de la máquina que construye; la
+#                             que falte se avisa. SISTEMA.ELF las deja en
+#                             /sistema/letras
 #
 # Cada carpeta usuario/controladores/<familia>/<nombre> es un módulo de
 # controlador, el paquete ctl-<familia>-<nombre>: se construyen todas, sin
@@ -442,6 +446,42 @@ for m in asd ce dmcub me mec pfp rlc sdma ta; do
     zstd -q -d -f "/usr/lib/firmware/amdgpu/green_sardine_$m.bin.zst" -o "$gpu_dir/gpu-$m.bin"
 done
 
+echo "== letras"
+letras_dir="target/letras"
+rm -rf "$letras_dir"
+mkdir -p "$letras_dir"
+python3 -I - "$letras_dir/letras.paq" <<'PY'
+import os, struct, sys
+entradas, faltan = [], []
+for carpeta, licencia, como, nombres in (
+    ("TTF", "ttf-jetbrains-mono-nerd/OFL.txt", "JetBrainsMono-OFL.txt",
+     [f"JetBrainsMonoNerdFont-{e}.ttf" for e in ("Regular", "Bold", "Italic", "BoldItalic")]),
+    ("noto", "noto-fonts/LICENSE", "NotoSans-LICENSE.txt", ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf"]),
+    ("noto", "noto-fonts-emoji/LICENSE", "NotoColorEmoji-LICENSE.txt", ["NotoColorEmoji.ttf"]),
+):
+    rutas = [(n, os.path.join("/usr/share/fonts", carpeta, n)) for n in nombres]
+    hay = [(n, r) for n, r in rutas if os.path.isfile(r)]
+    faltan += [r for _, r in rutas if not os.path.isfile(r)]
+    if hay:
+        entradas += hay
+        ruta = os.path.join("/usr/share/licenses", licencia)
+        if os.path.isfile(ruta):
+            entradas.append((como, ruta))
+        else:
+            faltan.append(ruta)
+for ruta in faltan:
+    print(f"   falta {ruta}: se sigue sin ello")
+if entradas:
+    datos = [open(ruta, "rb").read() for _, ruta in entradas]
+    with open(sys.argv[1], "wb") as f:
+        f.write(b"NVLETRAS" + struct.pack("<I", len(entradas)))
+        for (nombre, _), d in zip(entradas, datos):
+            n = nombre.encode()
+            f.write(struct.pack("<H", len(n)) + n + struct.pack("<Q", len(d)))
+        for d in datos:
+            f.write(d)
+PY
+
 echo "== imagen"
 # Lo que va en la partición EFI: primero se junta la lista, porque lo que pese
 # decide cuánto mide la partición.
@@ -515,6 +555,10 @@ for p in prueba-linux prueba-linux-pie; do
     poner "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "/NUVAROK/PRUEBAS/$p.elf"
 done
 poner "$controladores/ARRANQUE.PAQ" /NUVAROK/PROGRAMAS/ARRANQUE.PAQ
+# Fuera de PROGRAMAS: el cargador no lo lee.
+if [ -f "$letras_dir/letras.paq" ]; then
+    poner "$letras_dir/letras.paq" /NUVAROK/LETRAS.PAQ
+fi
 for p in "$controladores"/CONTROLADORES.P*; do
     poner "$p" "/NUVAROK/$(basename "$p")"
 done

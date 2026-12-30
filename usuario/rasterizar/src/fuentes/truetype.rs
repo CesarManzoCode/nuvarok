@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use super::variacion::Variacion;
 use crate::camino::{Camino, Matriz};
 
 pub struct TrueType {
@@ -91,21 +92,46 @@ impl TrueType {
 
     /// El contorno del glifo en unidades de la fuente, llevado por `m`.
     pub fn contorno(&self, gid: u16, m: &Matriz, camino: &mut Camino) {
-        self.compuesto(gid, m, camino, 0);
+        self.compuesto(gid, m, camino, 0, None);
     }
 
-    fn compuesto(&self, gid: u16, m: &Matriz, camino: &mut Camino, hondura: u32) {
+    /// Como `contorno`, en la instancia de una fuente variable.
+    pub fn contorno_variado(&self, gid: u16, m: &Matriz, camino: &mut Camino, v: &Variacion) {
+        self.compuesto(gid, m, camino, 0, Some(v));
+    }
+
+    /// Cuánto cambia el avance del glifo en esa instancia, en unidades de la fuente.
+    pub fn delta_avance(&self, gid: u16, v: &Variacion) -> f64 {
+        let Some(g) = self.tramo(gid) else {
+            return v.deltas(gid, &[(0.0, 0.0); 4], None).map_or(0.0, |d| d[1].0 - d[0].0);
+        };
+        let Some(contornos) = i16_en(g, 0) else { return 0.0 };
+        // Los cuatro puntos fantasma van detrás de los del glifo (o de sus partes).
+        let n = if contornos >= 0 {
+            match usize::from(contornos as u16).checked_sub(1) {
+                Some(k) => u16_en(g, 10 + 2 * k).map_or(0, |f| usize::from(f) + 1),
+                None => 0,
+            }
+        } else {
+            partes(g)
+        };
+        let puntos = alloc::vec![(0.0, 0.0); n + 4];
+        v.deltas(gid, &puntos, None).map_or(0.0, |d| d[n + 1].0 - d[n].0)
+    }
+
+    fn compuesto(&self, gid: u16, m: &Matriz, camino: &mut Camino, hondura: u32, v: Option<&Variacion>) {
         let Some(g) = self.tramo(gid) else { return };
         let Some(contornos) = i16_en(g, 0) else { return };
         if contornos >= 0 {
-            let _ = simple(g, contornos as usize, m, camino);
+            let _ = simple(g, contornos as usize, m, camino, v.map(|v| (v, gid)));
             return;
         }
         if hondura >= 6 {
             return;
         }
+        let movidas = v.and_then(|v| v.deltas(gid, &alloc::vec![(0.0, 0.0); partes(g) + 4], None));
         let mut pos = 10;
-        for _ in 0..128 {
+        for k in 0..128 {
             let (Some(banderas), Some(parte)) = (u16_en(g, pos), u16_en(g, pos + 2)) else { return };
             pos += 4;
             let (dx, dy) = if banderas & 0x0001 != 0 {
@@ -138,8 +164,9 @@ impl TrueType {
             } else {
                 (1.0, 0.0, 0.0, 1.0)
             };
-            let interna = Matriz::nueva(a, b, c, d, dx, dy).luego(m);
-            self.compuesto(parte, &interna, camino, hondura + 1);
+            let (mx, my) = movidas.as_ref().and_then(|d| d.get(k)).copied().unwrap_or((0.0, 0.0));
+            let interna = Matriz::nueva(a, b, c, d, dx + mx, dy + my).luego(m);
+            self.compuesto(parte, &interna, camino, hondura + 1, v);
             if banderas & 0x0020 == 0 {
                 return;
             }
@@ -157,48 +184,7 @@ impl TrueType {
     }
 
     fn en_subtabla(&self, en: usize, codigo: u32) -> Option<u16> {
-        let d = &self.datos;
-        match u16_en(d, en)? {
-            0 => d.get(en + 6 + usize::try_from(codigo).ok().filter(|&c| c < 256)?).map(|&g| u16::from(g)),
-            4 => {
-                let c = u16::try_from(codigo).ok()?;
-                let n = usize::from(u16_en(d, en + 6)?) / 2;
-                let fines = en + 14;
-                let inicios = fines + 2 * n + 2;
-                let deltas = inicios + 2 * n;
-                let desvios = deltas + 2 * n;
-                let k = (0..n).find(|&k| u16_en(d, fines + 2 * k).is_some_and(|f| f >= c))?;
-                let inicio = u16_en(d, inicios + 2 * k)?;
-                if c < inicio {
-                    return None;
-                }
-                let delta = u16_en(d, deltas + 2 * k)?;
-                let desvio = usize::from(u16_en(d, desvios + 2 * k)?);
-                if desvio == 0 {
-                    return Some(c.wrapping_add(delta));
-                }
-                let g = u16_en(d, desvios + 2 * k + desvio + 2 * usize::from(c - inicio))?;
-                Some(if g == 0 { 0 } else { g.wrapping_add(delta) })
-            }
-            6 => {
-                let primero = u32::from(u16_en(d, en + 6)?);
-                let n = u32::from(u16_en(d, en + 8)?);
-                let k = codigo.checked_sub(primero).filter(|&k| k < n)?;
-                u16_en(d, en + 10 + 2 * k as usize)
-            }
-            12 => {
-                let n = u32_en(d, en + 12)?.min(100_000);
-                (0..n as usize).find_map(|k| {
-                    let g = en + 16 + 12 * k;
-                    let (a, z) = (u32_en(d, g)?, u32_en(d, g + 4)?);
-                    if codigo < a || codigo > z {
-                        return None;
-                    }
-                    u16::try_from(u32_en(d, g + 8)?.checked_add(codigo - a)?).ok()
-                })
-            }
-            _ => None,
-        }
+        en_subtabla(&self.datos, en, codigo)
     }
 
     fn por(&self, plataforma: u16, codificacion: Option<u16>, codigo: u32) -> Option<u16> {
@@ -222,8 +208,94 @@ impl TrueType {
     }
 }
 
+/// Una subtabla de `cmap` que empieza en `en`.
+fn en_subtabla(d: &[u8], en: usize, codigo: u32) -> Option<u16> {
+    match u16_en(d, en)? {
+        0 => d.get(en + 6 + usize::try_from(codigo).ok().filter(|&c| c < 256)?).map(|&g| u16::from(g)),
+        4 => {
+            let c = u16::try_from(codigo).ok()?;
+            let n = usize::from(u16_en(d, en + 6)?) / 2;
+            let fines = en + 14;
+            let inicios = fines + 2 * n + 2;
+            let deltas = inicios + 2 * n;
+            let desvios = deltas + 2 * n;
+            let k = (0..n).find(|&k| u16_en(d, fines + 2 * k).is_some_and(|f| f >= c))?;
+            let inicio = u16_en(d, inicios + 2 * k)?;
+            if c < inicio {
+                return None;
+            }
+            let delta = u16_en(d, deltas + 2 * k)?;
+            let desvio = usize::from(u16_en(d, desvios + 2 * k)?);
+            if desvio == 0 {
+                return Some(c.wrapping_add(delta));
+            }
+            let g = u16_en(d, desvios + 2 * k + desvio + 2 * usize::from(c - inicio))?;
+            Some(if g == 0 { 0 } else { g.wrapping_add(delta) })
+        }
+        6 => {
+            let primero = u32::from(u16_en(d, en + 6)?);
+            let n = u32::from(u16_en(d, en + 8)?);
+            let k = codigo.checked_sub(primero).filter(|&k| k < n)?;
+            u16_en(d, en + 10 + 2 * k as usize)
+        }
+        12 => {
+            let n = u32_en(d, en + 12)?.min(100_000);
+            (0..n as usize).find_map(|k| {
+                let g = en + 16 + 12 * k;
+                let (a, z) = (u32_en(d, g)?, u32_en(d, g + 4)?);
+                if codigo < a || codigo > z {
+                    return None;
+                }
+                u16::try_from(u32_en(d, g + 8)?.checked_add(codigo - a)?).ok()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// El glifo de un carácter en una tabla `cmap` suelta (formatos 0, 4, 6 y 12).
+pub fn glifo_en_cmap(cmap: &[u8], codigo: u32) -> Option<u16> {
+    let n = u16_en(cmap, 2)?.min(64);
+    // La Unicode completa, la del plano básico, cualquiera de Unicode y la de símbolos.
+    for (plataforma, codificacion) in [(3, Some(10)), (3, Some(1)), (0, None), (3, Some(0))] {
+        for k in 0..usize::from(n) {
+            let e = 4 + 8 * k;
+            let (p, c, en) = (u16_en(cmap, e)?, u16_en(cmap, e + 2)?, u32_en(cmap, e + 4)? as usize);
+            if p == plataforma
+                && codificacion.is_none_or(|x| x == c)
+                && let Some(g) = en_subtabla(cmap, en, codigo).filter(|&g| g != 0)
+            {
+                return Some(g);
+            }
+        }
+    }
+    None
+}
+
+/// Cuántas partes tiene un glifo compuesto.
+fn partes(g: &[u8]) -> usize {
+    let mut pos = 10;
+    for k in 0..128 {
+        let Some(banderas) = u16_en(g, pos) else { return k };
+        pos += 4 + if banderas & 0x0001 != 0 { 4 } else { 2 };
+        pos += if banderas & 0x0008 != 0 {
+            2
+        } else if banderas & 0x0040 != 0 {
+            4
+        } else if banderas & 0x0080 != 0 {
+            8
+        } else {
+            0
+        };
+        if banderas & 0x0020 == 0 {
+            return k + 1;
+        }
+    }
+    128
+}
+
 /// Un glifo simple: sus contornos de puntos sobre y fuera de la curva.
-fn simple(g: &[u8], contornos: usize, m: &Matriz, camino: &mut Camino) -> Option<()> {
+fn simple(g: &[u8], contornos: usize, m: &Matriz, camino: &mut Camino, v: Option<(&Variacion, u16)>) -> Option<()> {
     let mut finales = Vec::with_capacity(contornos.min(1024));
     for k in 0..contornos.min(4096) {
         finales.push(usize::from(u16_en(g, 10 + 2 * k)?));
@@ -264,13 +336,21 @@ fn simple(g: &[u8], contornos: usize, m: &Matriz, camino: &mut Camino) -> Option
     };
     let xs = coordenadas(0x02, 0x10)?;
     let ys = coordenadas(0x04, 0x20)?;
+    let mut todos: Vec<(f64, f64)> = xs.iter().zip(&ys).map(|(&x, &y)| (f64::from(x), f64::from(y))).collect();
+    if let Some((v, gid)) = v {
+        todos.extend([(0.0, 0.0); 4]);
+        if let Some(d) = v.deltas(gid, &todos, Some(&finales)) {
+            for (p, d) in todos.iter_mut().zip(d) {
+                *p = (p.0 + d.0, p.1 + d.1);
+            }
+        }
+    }
     let mut desde = 0;
     for &fin in &finales {
         if fin < desde || fin >= puntos {
             return None;
         }
-        let p: Vec<(f64, f64, bool)> =
-            (desde..=fin).map(|i| (f64::from(xs[i]), f64::from(ys[i]), banderas[i] & 1 != 0)).collect();
+        let p: Vec<(f64, f64, bool)> = (desde..=fin).map(|i| (todos[i].0, todos[i].1, banderas[i] & 1 != 0)).collect();
         contorno_cuadratico(&p, m, camino);
         desde = fin + 1;
     }

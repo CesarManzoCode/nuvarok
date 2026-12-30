@@ -1006,8 +1006,8 @@ fn escapar(v: &[u8]) -> Vec<u8> {
 
 /// Arma los montajes de una distribución: su raíz (`/linux/<id>` con la
 /// conexión de cada quien), `/home` → `/personas`, `/proc`, `/sys`, `/dev`,
-/// `/dev/pts`, `/dev/shm`, `/run`, `/run/user/<uid>`, `/tmp` y `/nuvarok` (toda
-/// la raíz de Nuvarok).
+/// `/dev/pts`, `/dev/shm`, `/run`, `/run/user/<uid>`, `/tmp`,
+/// `/sistema/configuracion` y `/nuvarok` (toda la raíz de Nuvarok).
 pub fn armar(mundo: &Mundo) -> Res<()> {
     let m = &mundo.montajes;
     if !m.lista.tomar().is_empty() {
@@ -1037,6 +1037,12 @@ pub fn armar(mundo: &Mundo) -> Res<()> {
     m.montar(b"/dev/shm", temporal(0o1777, 0, 0), "tmpfs", "tmpfs", "nosuid,nodev", false);
     m.montar(b"/run", temporal(0o755, 0, 0), "tmpfs", "tmpfs", "nosuid,nodev", false);
     m.montar(b"/tmp", temporal(0o1777, 0, 0), "tmpfs", "tmpfs", "nosuid,nodev", false);
+    // La configuración de la máquina, adonde apunta `~/.config/nuvarok/sistema`.
+    let sistema = temporal(0o755, 0, 0);
+    memoria_temporal::crear_directorios(sistema.clone(), &[(b"configuracion", 0o755, 0, 0)])?;
+    m.montar(b"/sistema", sistema, "tmpfs", "tmpfs", "nosuid,nodev", false);
+    let ajustes = "/sistema/configuracion";
+    m.montar(ajustes.as_bytes(), disco(ajustes), "nuvarok", &formato(ajustes), "relatime", false);
     // `/run/user/<uid>` de quien abrió la sesión.
     let usuario = format!("{}", persona.uid);
     let propio = temporal(0o700, persona.uid, persona.gid);

@@ -7,7 +7,7 @@ use biblioteca as nv;
 use dibujo::Rect;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::{Fallo, R};
-use entorno::servidor::Contestacion;
+use entorno::servidor::{Contestacion, canal_adjunto};
 use entorno::ventanas::{Suceso, captura, cursor as puntero_de, estado, opcion};
 use nv::canal::ManijaRecibida;
 use nv::interfaz::TipoObjeto;

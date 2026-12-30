@@ -20,6 +20,8 @@ comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
+aspecto = { path = "../aspecto" }
+letras = { path = "../letras" }
 teclado = { path = "../teclado" }
 usb = { path = "../usb" }
 entrada = { path = "../entrada" }

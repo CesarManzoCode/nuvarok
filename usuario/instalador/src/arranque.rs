@@ -140,7 +140,7 @@ fn leer_paquete<A: AparatoBloques>(f: &mut Fat<A>, origen: Origen) -> Result<Paq
 }
 
 fn es_de_controladores(nombre: &str) -> bool {
-    nombre.get(..CONTROLADORES.len()).is_some_and(|n| n.eq_ignore_ascii_case(CONTROLADORES))
+    nombre.eq_ignore_ascii_case("LETRAS.PAQ") || nombre.get(..CONTROLADORES.len()).is_some_and(|n| n.eq_ignore_ascii_case(CONTROLADORES))
 }
 
 /// Si el volumen tiene una versión de Nuvarok.

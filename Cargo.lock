@@ -52,6 +52,7 @@ name = "aplicaciones"
 version = "0.1.0"
 dependencies = [
  "archivos",
+ "aspecto",
  "biblioteca",
  "bluetooth",
  "bluetooth-pila",
@@ -62,6 +63,7 @@ dependencies = [
  "disco",
  "entorno",
  "impresion",
+ "letras",
  "modem",
  "sonido",
  "usuarios",
@@ -109,6 +111,18 @@ name = "arranque"
 version = "0.1.0"
 dependencies = [
  "comun",
+]
+
+[[package]]
+name = "aspecto"
+version = "0.1.0"
+dependencies = [
+ "archivos-cliente",
+ "biblioteca",
+ "dibujo",
+ "entorno",
+ "letras",
+ "usuarios",
 ]
 
 [[package]]
@@ -3118,6 +3132,7 @@ dependencies = [
 name = "escritorio"
 version = "0.1.0"
 dependencies = [
+ "aspecto",
  "biblioteca",
  "bluetooth",
  "bluetooth-pila",
@@ -3125,6 +3140,7 @@ dependencies = [
  "dibujo",
  "entorno",
  "entrada",
+ "letras",
  "modem",
  "teclado",
  "usb",
@@ -3412,6 +3428,17 @@ dependencies = [
  "biblioteca",
  "controlador",
  "huella",
+]
+
+[[package]]
+name = "letras"
+version = "0.1.0"
+dependencies = [
+ "archivos-cliente",
+ "compresion",
+ "comun",
+ "dibujo",
+ "rasterizar",
 ]
 
 [[package]]
@@ -3719,6 +3746,7 @@ dependencies = [
  "disco",
  "entorno",
  "entrada",
+ "fat",
  "hora",
  "impresion",
  "modem",

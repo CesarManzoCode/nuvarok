@@ -7,6 +7,7 @@ mod ajustes;
 mod barra;
 mod cuadros;
 mod entrada;
+mod menus;
 mod programas;
 mod sistema;
 mod ventanas;
@@ -15,7 +16,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use biblioteca as nv;
+use aspecto::Recursos;
 use dibujo::Rect;
+use entorno::ajustes::Ajustes;
 use entorno::codec::{Escritor, Lector};
 use entorno::configuracion::Cambios;
 use entorno::integracion::Mensaje;
@@ -25,7 +28,7 @@ use entorno::ventanas::{Suceso, cambio, captura, orden};
 use entorno::Sesion;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{Instante, Paquete, modo_espera, senales};
-use nv::tiempo::Duracion;
+use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
 use usb::mascara;
@@ -164,6 +167,10 @@ struct Escritorio {
     teclado: Teclado,
     pantalla: Pantalla,
     compositor: Compositor,
+    /// Todo lo que rige, tal como lo da el servicio.
+    ajustes: Ajustes,
+    /// Las letras, imágenes, curvas y fotogramas con que se pinta.
+    recursos: Recursos,
     estilo: Estilo,
     atajos: Atajos,
     gestor: Gestor,
@@ -546,7 +553,10 @@ pub fn correr(
     bloqueo: Option<Canal>,
     integracion: Option<Canal>,
 ) -> Result<(), String> {
-    let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
+    let (ajustes, estilo, atajos, mut problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
+    let mut recursos = aspecto::abrir_recursos(&sesion).map_err(|e| format!("sin acceso a los archivos: {}", e.nombre()))?;
+    recursos.cargar(&ajustes);
+    problemas.extend(recursos.problemas());
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
     let mut usb = usb::Cliente::nuevo(usb);
     let mut reserva = None;
@@ -587,6 +597,8 @@ pub fn correr(
         compositor,
         atajos,
         gestor: Gestor::nuevo(medidas),
+        ajustes,
+        recursos,
         estilo,
         conexiones: Vec::new(),
         programas: Vec::new(),

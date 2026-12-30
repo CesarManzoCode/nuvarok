@@ -7,6 +7,7 @@ use dibujo::Rect;
 use entorno::servidor::Servidor;
 use entorno::terminal::{Tecla, tecla};
 use entorno::ventanas::{Suceso, captura};
+use biblioteca as nv;
 use nv::interfaz::senales;
 use nv::Error;
 use teclado::Accion as AccionDeTecla;

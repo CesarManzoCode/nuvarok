@@ -1,13 +1,16 @@
 //! Contrato del servicio `configuracion` (punto 18, D-033) y su cliente.
 //!
-//! Todo lo que el usuario decide vive en un solo archivo de texto, `RUTA`. El
-//! servicio lo lee, lo comprueba contra su esquema y avisa a quien aplica cada
-//! cosa; un cambio hecho con cualquier editor vale en cuanto se guarda.
+//! Todo lo que el usuario decide vive en archivos de texto: los de la máquina en
+//! `CARPETA` y los de cada persona en su `CARPETA_PERSONAL` (D-063). El
+//! servicio los lee, los comprueba contra su esquema y avisa a quien aplica
+//! cada cosa; un cambio hecho con cualquier editor vale en cuanto se guarda.
 //!
-//! Una clave es `seccion.nombre` (`escritorio.separacion`). Los valores viajan
-//! siempre como texto en su forma canónica: `si`/`no`, enteros decimales,
-//! `#RRGGBB` o `#RRGGBBAA`, una opción, texto sin comillas, y listas separadas
-//! por comas. Leer una clave que el archivo no trae da su valor de fábrica.
+//! Una clave es `seccion.nombre` (`escritorio.separacion`), y la de un objeto o
+//! un estado, `tipo.objeto:estado.nombre`. Los valores viajan siempre como texto
+//! en su forma canónica: `si`/`no`, enteros decimales, `#RRGGBB` o `#RRGGBBAA`,
+//! una opción, texto sin comillas, y listas separadas por comas. Una conexión
+//! identificada recibe lo que rige para su persona. Leer una clave que ningún
+//! archivo trae da su valor de fábrica.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -24,29 +27,54 @@ pub const NOMBRE_ARCHIVO: &str = "configuracion.elf";
 /// canales que recibe se llaman `sesion::ARCHIVOS` (la del dueño de la
 /// máquina), `sesion::USUARIOS` (la sesión del dueño) y `sesion::ANCLA`.
 pub const NOMBRE_CANAL: &str = "configuracion";
-/// El único lugar de la configuración.
-pub const RUTA: &str = "/sistema/configuracion.txt";
-/// La guía completa para la IA, que el servicio escribe a partir del esquema.
-pub const RUTA_GUIA: &str = "/sistema/configuracion-guia.txt";
+/// La configuración de la máquina: todos sus `.txt`.
+pub const CARPETA: &str = "/sistema/configuracion";
+/// La guía para la IA, un archivo por tema, que el servicio escribe a partir del
+/// esquema.
+pub const CARPETA_GUIA: &str = "/sistema/configuracion/guia";
+/// La de cada persona, dentro de su directorio.
+pub const CARPETA_PERSONAL: &str = ".config/nuvarok";
+/// El archivo único de antes, que el servicio reparte en `CARPETA`.
+pub const RUTA_VIEJA: &str = "/sistema/configuracion.txt";
+/// Como queda el archivo único ya repartido.
+pub const RUTA_ANTERIOR: &str = "/sistema/configuracion-anterior.txt";
+/// Lo que dice el problema de una clave protegida sin aprobar.
+pub const PENDIENTE: &str = "está PENDIENTE";
+
+pub fn carpeta_personal(persona: &str) -> String {
+    alloc::format!("/personas/{}/{}", persona, CARPETA_PERSONAL)
+}
+
+/// Si la ruta es un archivo de la configuración, de la máquina o de alguien.
+pub fn es_de_configuracion(ruta: &str) -> bool {
+    ruta.ends_with(".txt")
+        && (ruta.starts_with("/sistema/configuracion/")
+            || ruta.starts_with("/disco/sistema/configuracion/")
+            || ruta.contains("/.config/nuvarok/"))
+}
 
 pub mod orden {
     /// Texto clave → texto valor.
     pub const LEER: u32 = 1;
-    /// → textos `clave`, `valor`, alternados (todas las claves).
+    /// `u32` opcional: desde qué clave. → textos `clave`, `valor`, alternados, y
+    /// `u32`: desde dónde seguir (0 = no hay más).
     pub const TODO: u32 = 2;
     /// Textos clave y valor; adjunta opcional: canal de `ancla` de quien lo pide.
-    /// Edita el archivo conservando comentarios y orden, y aplica.
+    /// Edita el archivo donde está la clave (o el de su tema) conservando
+    /// comentarios y orden, y aplica.
     pub const FIJAR: u32 = 3;
-    /// Texto clave: la quita del archivo (vuelve a su valor de fábrica). Adjunta como `FIJAR`.
+    /// Texto clave: la quita de sus archivos (vuelve a lo de la capa de abajo).
+    /// Adjunta como `FIJAR`.
     pub const QUITAR: u32 = 4;
-    /// Vuelve a leer el archivo ya. Adjunta como `FIJAR`. → textos: los problemas.
+    /// Vuelve a leer los archivos ya. Adjunta como `FIJAR`. → textos: los problemas.
     pub const APLICAR: u32 = 5;
-    /// → textos: los problemas vigentes, cada uno con su línea.
+    /// → textos: los problemas vigentes, cada uno con su archivo y su línea.
     pub const PROBLEMAS: u32 = 6;
-    /// Texto: una clave, una sección o nada (todo) → texto de la guía.
+    /// Texto: una clave, una sección, un archivo o nada (todo); `u32` opcional:
+    /// desde qué byte. → texto de la guía y `u32`: desde dónde seguir (0 = no hay más).
     pub const GUIA: u32 = 7;
-    /// Adjunta un canal: por él llega un mensaje (`textos`: las claves que
-    /// cambiaron) por cada cambio.
+    /// Adjunta un canal: por él llegan mensajes (`textos`: las claves que
+    /// cambiaron) por cada cambio; uno grande llega en varios.
     pub const SUSCRIBIR: u32 = 8;
     /// Adjunta un testigo de `usuarios`: desde ahora esta conexión, y las que
     /// salgan de ella, hablan por esa persona. Solo una vez y solo por la
@@ -108,13 +136,21 @@ impl Configuracion {
     }
 
     pub fn todo(&self) -> R<Vec<(String, String)>> {
-        let v = self.0.orden(orden::TODO)?;
-        let mut t = v.lector().textos()?.into_iter();
         let mut pares = Vec::new();
-        while let (Some(c), Some(v)) = (t.next(), t.next()) {
-            pares.push((c, v));
+        let mut desde = 0;
+        loop {
+            let v = self.0.pedir(orden::TODO, Escritor::default().u32(desde), &[])?;
+            let mut l = v.lector();
+            let mut t = l.textos()?.into_iter();
+            while let (Some(c), Some(v)) = (t.next(), t.next()) {
+                pares.push((c, v));
+            }
+            let sigue = l.u32().unwrap_or(0);
+            if sigue <= desde {
+                return Ok(pares);
+            }
+            desde = sigue;
         }
-        Ok(pares)
     }
 
     /// Con `ancla` (y su super sudo levantado) se pueden cambiar también las
@@ -146,7 +182,18 @@ impl Configuracion {
     }
 
     pub fn guia(&self, tema: &str) -> R<String> {
-        Ok(self.0.pedir(orden::GUIA, Escritor::default().texto(tema), &[])?.lector().texto()?)
+        let mut guia = String::new();
+        let mut desde = 0;
+        loop {
+            let v = self.0.pedir(orden::GUIA, Escritor::default().texto(tema).u32(desde), &[])?;
+            let mut l = v.lector();
+            guia.push_str(&l.texto()?);
+            let sigue = l.u32().unwrap_or(0);
+            if sigue <= desde {
+                return Ok(guia);
+            }
+            desde = sigue;
+        }
     }
 
     pub fn suscribir(&self) -> R<Cambios> {

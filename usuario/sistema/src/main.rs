@@ -15,6 +15,7 @@ mod bloqueo;
 mod concesiones;
 mod estado;
 mod instalar;
+mod letras;
 mod levantar;
 mod monitores;
 mod plataforma_teclas;

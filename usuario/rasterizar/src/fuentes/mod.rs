@@ -5,6 +5,7 @@ pub mod cff;
 pub mod tablas;
 pub mod truetype;
 pub mod type1;
+pub mod variacion;
 
 use crate::camino::{Camino, Matriz};
 use tablas::{ANCHOS, GLIFOS};

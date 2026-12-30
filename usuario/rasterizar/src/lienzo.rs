@@ -329,6 +329,25 @@ impl Lienzo {
     }
 }
 
+/// Cuánto (0 a 255) cubren los polígonos cada píxel de la caja de `ancho` × `alto`
+/// cuya esquina es (x0, y0).
+pub fn cobertura(p: &Poligonos, regla: Regla, x0: usize, y0: usize, ancho: usize, alto: usize) -> Vec<u8> {
+    let Some(n) = ancho.checked_mul(alto).filter(|&n| n <= MAX_BYTES) else { return Vec::new() };
+    let mut salida = Vec::new();
+    if salida.try_reserve_exact(n).is_err() {
+        return salida;
+    }
+    salida.resize(n, 0);
+    let recorte = Recorte { x0, y0, x1: x0.saturating_add(ancho), y1: y0.saturating_add(alto), mascara: None };
+    cubrir(p, regla, &recorte, |y, x, fila| {
+        let desde = (y - y0) * ancho + (x - x0);
+        if let Some(d) = salida.get_mut(desde..desde + fila.len()) {
+            d.copy_from_slice(fila);
+        }
+    });
+    salida
+}
+
 struct Arista {
     /// En 1/256 de píxel, de arriba abajo.
     y0: i64,

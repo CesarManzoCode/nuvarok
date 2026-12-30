@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use dibujo::Rect;
+use entorno::ajustes::Ajustes;
 use entorno::ventanas::Suceso;
 use entorno::Sesion;
 use crate::atajos::Atajos;
@@ -16,7 +17,7 @@ use super::{Gesto, Escritorio, ahora};
 
 impl Escritorio {
     /// Lee la configuración; si no se puede, valores de fábrica y se dice.
-    pub(super) fn leer_configuracion(sesion: &Sesion) -> (Estilo, Atajos, Vec<String>, Option<bool>) {
+    pub(super) fn leer_configuracion(sesion: &Sesion) -> (Ajustes, Estilo, Atajos, Vec<String>, Option<bool>) {
         match sesion.configuracion.todo() {
             Ok(pares) => {
                 let estilo = Estilo::de(|clave| pares.iter().find(|p| p.0 == clave).map(|p| p.1.as_str()));
@@ -26,25 +27,25 @@ impl Escritorio {
                 let mut atajos = atajos;
                 atajos.1 = estilo.distribucion == "ingles";
                 let avisar = pares.iter().find(|p| p.0 == "ancla.aviso").map(|p| p.1 == "si");
-                (estilo, atajos, problemas, avisar)
+                (Ajustes::de(pares), estilo, atajos, problemas, avisar)
             }
             Err(f) => {
                 let problema = format!("la configuración no está disponible; valores de fábrica: {}", f);
-                (Estilo::fabrica(), Atajos::fabrica(), alloc::vec![problema], None)
+                (Ajustes::de(Vec::new()), Estilo::fabrica(), Atajos::fabrica(), alloc::vec![problema], None)
             }
         }
     }
 
     pub(super) fn aplicar_configuracion(&mut self) {
-        let (estilo, atajos, problemas, avisar) = Self::leer_configuracion(&self.sesion);
+        let (ajustes, estilo, atajos, mut problemas, avisar) = Self::leer_configuracion(&self.sesion);
         self.avisar_ancla = avisar;
+        self.recursos.cargar(&ajustes);
+        problemas.extend(self.recursos.problemas());
+        self.ajustes = ajustes;
         for p in problemas {
             self.aviso("Configuración", &p);
         }
         self.atajos = atajos;
-        if estilo == self.estilo {
-            return;
-        }
         let antes = core::mem::replace(&mut self.estilo, estilo);
         if antes.teclado != self.estilo.teclado {
             self.teclado.configurar(self.estilo.teclado.clone());

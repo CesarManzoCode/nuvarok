@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use entorno::ancla::proteccion;
-use entorno::configuracion::RUTA;
+use entorno::configuracion::{CARPETA, carpeta_personal};
 use entorno::pantallas::{Equipo, ModoVisto, grafica, monitor};
 use entorno::sistema::energia;
 
@@ -67,6 +67,25 @@ impl Shell {
         Ok(())
     }
 
+    /// El suyo si lo tiene con ese nombre; si no, el de la máquina.
+    fn archivo_de_configuracion(&self, nombre: &str) -> String {
+        let nombre = nombre.strip_suffix(".txt").unwrap_or(nombre);
+        let suyo = format!("{}/{}.txt", carpeta_personal(&self.persona), nombre);
+        if self.fs().atributos(&suyo).is_ok() { suyo } else { format!("{}/{}.txt", CARPETA, nombre) }
+    }
+
+    /// Lo que se puede editar, para elegir.
+    fn archivos_de_configuracion(&self) -> Result<String, String> {
+        let mut s = String::from("diga cuál: configuracion editar <archivo>\n");
+        for carpeta in [carpeta_personal(&self.persona), String::from(CARPETA)] {
+            let Ok(entradas) = self.fs().directorio(&carpeta) else { continue };
+            let mut nombres: Vec<String> = entradas.iter().map(|e| e.nombre_texto()).filter(|n| n.ends_with(".txt")).collect();
+            nombres.sort();
+            s.push_str(&format!("{}: {}\n", carpeta, nombres.join(" ")));
+        }
+        Ok(s)
+    }
+
     pub fn ordenes_configuracion(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = &self.configuracion;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -103,15 +122,17 @@ impl Shell {
             }
             ["guia"] | ["guía"] => c.guia("").map_err(|f| f.to_string())?,
             ["guia", tema] | ["guía", tema] => c.guia(tema).map_err(|f| f.to_string())?,
-            ["editar"] => {
-                if self.editar(RUTA)? {
+            ["editar"] => self.archivos_de_configuracion()?,
+            ["editar", nombre] => {
+                let ruta = self.archivo_de_configuracion(nombre);
+                if self.editar(&ruta)? {
                     let p = self.configuracion.aplicar(Some(&self.ancla)).map_err(|f| f.to_string())?;
                     if p.is_empty() { String::from("aplicada, sin problemas\n") } else { format!("{}\n", p.join("\n")) }
                 } else {
                     String::new()
                 }
             }
-            _ => return Err(String::from("uso: configuracion leer|todo|fijar|quitar|aplicar|problemas|guia|editar (ver «ayuda configuracion»)")),
+            _ => return Err(String::from("uso: configuracion leer|todo|fijar|quitar|aplicar|problemas|guia|editar [archivo] (ver «ayuda configuracion»)")),
         };
         self.di(es, &salida);
         Ok(())

@@ -15,10 +15,10 @@ use ::configuracion::formato::{Clase, Documento};
 use ::configuracion::servicio::{DERECHO, RUTA_APROBADA};
 use archivos::Cliente as ClienteArchivos;
 use biblioteca as nv;
-use comun::archivos::Credencial;
+use comun::archivos::{Cambios as CambiosNodo, Credencial};
 use entorno::ancla::{self, Ancla, proteccion};
 use entorno::codec::{Escritor, Lector};
-use entorno::configuracion::{Cambios, Configuracion, RUTA, RUTA_GUIA};
+use entorno::configuracion::{CARPETA, CARPETA_GUIA, Cambios, Configuracion};
 use entorno::llamar::{Fallo, R as Respuesta};
 use entorno::servidor::{Atender, Contestacion, Servidor};
 use entorno::sesion;
@@ -145,14 +145,19 @@ fn leer_archivo(m: &Mundo, ruta: &str) -> Result<String, Falla> {
     String::from_utf8(b).map_err(|_| Falla::texto(format!("«{}» no es texto UTF-8", ruta)))
 }
 
-/// Edita el archivo por fuera, como lo haría un editor.
-fn editar(m: &Mundo, cambios: &[(&str, &str)]) -> Result<(), Falla> {
-    let mut texto = leer_archivo(m, RUTA)?;
+fn de_maquina(archivo: &str) -> String {
+    format!("{}/{}", CARPETA, archivo)
+}
+
+/// Edita un archivo de la máquina por fuera, como lo haría un editor.
+fn editar(m: &Mundo, archivo: &str, cambios: &[(&str, &str)]) -> Result<(), Falla> {
+    let ruta = de_maquina(archivo);
+    let mut texto = leer_archivo(m, &ruta)?;
     for (viejo, nuevo) in cambios {
-        exigir(texto.contains(viejo), || format!("el archivo no trae «{}»", viejo))?;
+        exigir(texto.contains(viejo), || format!("«{}» no trae «{}»", archivo, viejo))?;
         texto = texto.replacen(viejo, nuevo, 1);
     }
-    ok(m.arch.escribir_archivo(RUTA, texto.as_bytes(), 0o664), "escribir el archivo")
+    ok(m.arch.escribir_archivo(&ruta, texto.as_bytes(), 0o664), "escribir el archivo")
 }
 
 fn vale(m: &Mundo, clave: &str, esperado: &str) -> Result<(), Falla> {
@@ -191,16 +196,26 @@ fn formato(detalle: &mut Vec<String>) -> R {
 
 fn esquema_completo(detalle: &mut Vec<String>) -> R {
     let guia = esquema::guia("").ok_or_else(|| Falla::texto("no hay guía"))?;
-    for c in esquema::CLAVES {
-        exigir(!c.explica.is_empty() && !c.corta.is_empty() && !c.ejemplos.is_empty(), || format!("«{}» sin explicación o sin ejemplo", c.nombre))?;
-        let (_, v) = ok(esquema::comprobar(c.nombre, c.fabrica), "valor de fábrica")?;
-        exigir(v == c.fabrica, || format!("«{}»: la fábrica «{}» no está en su forma canónica «{}»", c.nombre, c.fabrica, v))?;
-        for e in c.ejemplos {
-            let (n, v) = e.split_once('=').ok_or_else(|| Falla::texto(format!("«{}»: ejemplo sin «=»: {}", c.nombre, e)))?;
-            exigir(c.nombre.ends_with(n.trim()), || format!("«{}»: el ejemplo es de otra clave: {}", c.nombre, e))?;
-            ok(esquema::comprobar(c.nombre, v), "ejemplo")?;
+    let mut claves = 0;
+    let mut de_maquina = 0;
+    for (tema, seccion) in esquema::secciones() {
+        for c in seccion.todas() {
+            let completa = format!("{}.{}", seccion.nombre, c.nombre);
+            exigir(!c.explica.is_empty() && !c.corta.is_empty() && !c.ejemplos.is_empty(), || format!("«{}» sin explicación o sin ejemplo", completa))?;
+            let (_, v) = ok(esquema::comprobar(&completa, c.fabrica), "valor de fábrica")?;
+            exigir(v == c.fabrica, || format!("«{}»: la fábrica «{}» no está en su forma canónica «{}»", completa, c.fabrica, v))?;
+            for e in c.ejemplos {
+                let (n, v) = e.split_once('=').ok_or_else(|| Falla::texto(format!("«{}»: ejemplo sin «=»: {}", completa, e)))?;
+                exigir(c.nombre == n.trim(), || format!("«{}»: el ejemplo es de otra clave: {}", completa, e))?;
+                ok(esquema::comprobar(&completa, v), "ejemplo")?;
+            }
+            claves += 1;
+            de_maquina += usize::from(!tema.personal);
         }
-        exigir(guia.contains(&format!("\n{}", c.nombre)), || format!("la guía no documenta «{}»", c.nombre))?;
+        for c in seccion.claves {
+            let completa = format!("{}.{}", seccion.nombre, c.nombre);
+            exigir(guia.contains(&format!("\n{}", completa)), || format!("la guía no documenta «{}»", completa))?;
+        }
     }
     for (k, v) in esquema::atajos_de_fabrica() {
         ok(esquema::comprobar(&format!("atajos.{}", k), &v), "atajo de fábrica")?;
@@ -208,50 +223,61 @@ fn esquema_completo(detalle: &mut Vec<String>) -> R {
     for mala in [("escritorio.separacion", "-1"), ("colores.fondo", "azul"), ("red.direccion", "300.1.1.1/24"), ("atajos.super+x", "explotar"), ("no.existe", "1")] {
         exigir(esquema::comprobar(mala.0, mala.1).is_err(), || format!("aceptó {} = {}", mala.0, mala.1))?;
     }
-    let inicial = esquema::texto_inicial(&[("sonido.volumen", "33")]);
-    let claves = Documento::leer(&inicial).lineas().iter().filter(|(_, c)| matches!(c, Clase::Clave { .. })).count();
-    exigir(claves == esquema::fabrica().len() && inicial.contains("\nvolumen = 33\n"), || {
-        format!("el archivo inicial trae {} claves de {}", claves, esquema::fabrica().len())
+    let inicial = esquema::archivos_iniciales(&[("sonido.volumen", "33")]);
+    let puestas: usize = inicial.iter().map(|a| Documento::leer(&a.1).lineas().iter().filter(|(_, c)| matches!(c, Clase::Clave { .. })).count()).sum();
+    exigir(puestas == de_maquina && inicial.iter().any(|a| a.0 == "sonido.txt" && a.1.contains("\nvolumen = 33\n")), || {
+        format!("los archivos iniciales traen {} claves de {}", puestas, de_maquina)
     })?;
-    detalle.push(format!("{} claves y {} atajos; guía de {} bytes y archivo inicial de {}", esquema::CLAVES.len(), esquema::atajos_de_fabrica().len(), guia.len(), inicial.len()));
+    for (nombre, texto) in esquema::archivos_personales() {
+        let d = Documento::leer(&texto);
+        exigir(!d.lineas().iter().any(|(_, c)| matches!(c, Clase::Clave { .. } | Clase::Mala(_))), || {
+            format!("«{}» de una persona no está todo comentado", nombre)
+        })?;
+    }
+    detalle.push(format!("{} claves y {} atajos; guía de {} bytes", claves, esquema::atajos_de_fabrica().len(), guia.len()));
     Ok(dice("comprobó que cada clave tiene explicación, ejemplo y fábrica válidos y sale en la guía", "bien"))
 }
 
 fn arranque(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     vale(m, "escritorio.separacion", "8")?;
-    exigir(leer_archivo(m, RUTA)? == esquema::texto_inicial(&[]), || String::from("el archivo creado no es el inicial"))?;
+    for (nombre, texto) in esquema::archivos_iniciales(&[]) {
+        exigir(leer_archivo(m, &de_maquina(nombre))? == texto, || format!("«{}» no es el inicial", nombre))?;
+    }
     let todo = ok(m.conf.todo(), "TODO")?;
     exigir(todo.len() == esquema::fabrica().len(), || format!("TODO trae {} claves", todo.len()))?;
     let guia = ok(m.conf.guia(""), "GUIA")?;
-    exigir(leer_archivo(m, RUTA_GUIA)? == guia, || String::from("la guía escrita no es la que contesta el servicio"))?;
+    exigir(Some(&guia) == esquema::guia("").as_ref(), || String::from("la guía no llegó entera"))?;
+    for (nombre, texto) in esquema::guias() {
+        exigir(leer_archivo(m, &format!("{}/{}", CARPETA_GUIA, nombre))? == texto, || format!("la guía «{}» no es la escrita", nombre))?;
+    }
     let problemas = ok(m.conf.problemas(), "PROBLEMAS")?;
-    exigir(problemas.is_empty(), || format!("el archivo inicial da problemas: {:?}", problemas))?;
+    exigir(problemas.is_empty(), || format!("los archivos iniciales dan problemas: {:?}", problemas))?;
     detalle.push(format!("guía de {} bytes; la de «red.dns» ocupa {}", guia.len(), ok(m.conf.guia("red.dns"), "GUIA red.dns")?.len()));
-    Ok(dice("el servicio creó el archivo y la guía", format!("{} claves", todo.len())))
+    Ok(dice("el servicio creó los archivos y la guía", format!("{} claves", todo.len())))
 }
 
 fn por_fuera(m: &mut Mundo, _d: &mut Vec<String>) -> R {
     let t = Instante::ahora();
-    editar(m, &[("\nseparacion = 8\n", "\nseparacion = 20\n")])?;
-    let claves = aviso(m, "escritorio.separacion")?;
+    editar(m, "sonido.txt", &[("\nvolumen = 70\n", "\nvolumen = 20\n")])?;
+    let claves = aviso(m, "sonido.volumen")?;
     exigir(claves.len() == 1, || format!("avisó de {:?} y solo cambió una", claves))?;
-    vale(m, "escritorio.separacion", "20")?;
+    vale(m, "sonido.volumen", "20")?;
     let tarda = t.transcurrido();
-    editar(m, &[("\nseparacion = 20\n", "\nseparacion = muchisima\n"), ("\nvolumen = 70\n", "\nvolumen = 30\n")])?;
-    aviso(m, "sonido.volumen")?;
-    vale(m, "escritorio.separacion", "20")?;
+    editar(m, "sonido.txt", &[("\nvolumen = 20\n", "\nvolumen = muchisimo\n"), ("\nsilencio = no\n", "\nsilencio = si\n")])?;
+    aviso(m, "sonido.silencio")?;
+    vale(m, "sonido.volumen", "20")?;
     let problemas = ok(m.conf.problemas(), "PROBLEMAS")?;
-    exigir(problemas.iter().any(|p| p.starts_with("línea ") && p.contains("escritorio.separacion")), || {
-        format!("los problemas no dicen la línea de la clave mala: {:?}", problemas)
+    exigir(problemas.iter().any(|p| p.contains("sonido.txt línea ") && p.contains("sonido.volumen")), || {
+        format!("los problemas no dicen el archivo y la línea de la clave mala: {:?}", problemas)
     })?;
-    Ok(dice("un cambio hecho por fuera llegó avisado; una clave mala conservó su último valor y dijo su línea", tarda))
+    Ok(dice("un cambio hecho por fuera llegó avisado; una clave mala conservó su último valor y dijo su archivo y línea", tarda))
 }
 
 fn fijar(m: &mut Mundo, _d: &mut Vec<String>) -> R {
-    editar(m, &[("\n[sonido]\n", "\n[sonido]\n# nota de la prueba\n")])?;
-    ok(m.conf.fijar("sonido.volumen", "40", None), "FIJAR volumen")?;
-    let texto = leer_archivo(m, RUTA)?;
-    exigir(texto.contains("# nota de la prueba") && texto.contains("\nvolumen = 40\n") && texto.contains("muchisima"), || {
+    editar(m, "sonido.txt", &[("\n[sonido]\n", "\n[sonido]\n# nota de la prueba\n")])?;
+    ok(m.conf.fijar("sonido.silencio", "no", None), "FIJAR silencio")?;
+    let texto = leer_archivo(m, &de_maquina("sonido.txt"))?;
+    exigir(texto.contains("# nota de la prueba") && texto.contains("\nsilencio = no\n") && texto.contains("muchisimo"), || {
         String::from("FIJAR no conservó el resto del archivo")
     })?;
     niega(m.conf.fijar("sonido.volumen", "101", None), Error::ArgumentoInvalido, "volumen fuera de rango")?;
@@ -259,13 +285,13 @@ fn fijar(m: &mut Mundo, _d: &mut Vec<String>) -> R {
     vale(m, "atajos.super+mayus+t", "abrir terminal")?;
     ok(m.conf.quitar("atajos.super+mayus+t", None), "QUITAR atajo")?;
     niega(m.conf.leer("atajos.super+mayus+t"), Error::NoEncontrado, "atajo quitado")?;
-    ok(m.conf.quitar("escritorio.separacion", None), "QUITAR separacion")?;
-    vale(m, "escritorio.separacion", "8")?;
+    ok(m.conf.quitar("sonido.volumen", None), "QUITAR volumen")?;
+    vale(m, "sonido.volumen", "70")?;
     Ok(dice("FIJAR y QUITAR editaron solo su clave y rechazaron un valor fuera de rango", "bien"))
 }
 
 fn protegidas(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
-    editar(m, &[("\ndiscos = si\n", "\ndiscos = no\n")])?;
+    editar(m, "ancla.txt", &[("\ndiscos = si\n", "\ndiscos = no\n")])?;
     let limite = Instante::ahora().mas(Duracion::desde_s(8));
     let pendiente = loop {
         if let Some(p) = ok(m.conf.problemas(), "PROBLEMAS")?.into_iter().find(|p| p.contains("ancla.discos") && p.contains("PENDIENTE")) {
@@ -308,6 +334,27 @@ fn identidad(m: &mut Mundo, _d: &mut Vec<String>) -> R {
     Ok(dice("sin el derecho no pudo cambiar nada (ni por una conexión salida de la suya); con él sí", "bien"))
 }
 
+fn capa_personal(m: &mut Mundo, _d: &mut Vec<String>) -> R {
+    let ana = ok(m.dueno.info_usuario("ana"), "datos de ana")?;
+    for (ruta, dueno) in [("/personas", 0), ("/personas/ana", ana.uid)] {
+        // Que ya estén no estorba.
+        let _ = m.arch.crear_directorio(ruta, 0o755);
+        let cambios = CambiosNodo { dueno: Some(dueno), ..CambiosNodo::NINGUNO };
+        ok(m.arch.cambiar(ruta, &cambios, false), ruta)?;
+    }
+    let sesion = ok(m.anonima.abrir_conexion(), "conexión con usuarios")?;
+    ok(sesion.entrar("ana", b"clave-de-ana-1"), "entrar como ana")?;
+    let suya = ok(m.conf.conectar(), "conexión de ana")?;
+    let testigo = ok(sesion.testigo(), "testigo")?;
+    ok(suya.identificar(testigo.canal()), "IDENTIFICAR")?;
+    ok(suya.fijar("colores.fondo", "#000000", None), "FIJAR lo suyo")?;
+    let texto = leer_archivo(m, "/personas/ana/.config/nuvarok/colores.txt")?;
+    exigir(texto.contains("\nfondo = #000000\n"), || format!("no quedó en su archivo:\n{}", texto))?;
+    exigir(ok(suya.leer("colores.fondo"), "lo de ana")? == "#000000", || String::from("ana no ve lo suyo"))?;
+    vale(m, "colores.fondo", "#1a1b26")?;
+    Ok(dice("cada quien cambió lo suyo en su carpeta y los demás no lo vieron", "bien"))
+}
+
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     informe.seccion("configuración (formato, esquema y servicio)");
     informe.probar_con("Formato: editar sin tocar lo demás y decir la línea de lo que no se entiende", formato);
@@ -315,11 +362,12 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     let mut mundo: Option<Mundo> = None;
     informe.probar("Lanzar archivos, usuarios y configuracion", || lanzar_todo(ctx, inicio, &mut mundo));
     let Some(mut m) = mundo else { return };
-    informe.probar_con("Crea el archivo y la guía si faltan", |d| arranque(&mut m, d));
-    informe.probar_con("Editar el archivo por fuera: aviso a los suscritos y clave mala", |d| por_fuera(&mut m, d));
+    informe.probar_con("Crea los archivos y la guía si faltan", |d| arranque(&mut m, d));
+    informe.probar_con("Editar un archivo por fuera: aviso a los suscritos y clave mala", |d| por_fuera(&mut m, d));
     informe.probar_con("Cambiar y quitar desde una conexión", |d| fijar(&mut m, d));
     informe.probar_con("Claves protegidas: pendientes hasta el super sudo", |d| protegidas(&mut m, d));
     informe.probar_con("Quién puede cambiar: el dueño o el derecho «sistema.configurar»", |d| identidad(&mut m, d));
+    informe.probar_con("La carpeta de cada persona", |d| capa_personal(&mut m, d));
     let Mundo { archivos, usuarios, configuracion, ancla, hilo_ancla, .. } = m;
     let _ = configuracion.proceso.terminar(0);
     let _ = usuarios.proceso.terminar(0);

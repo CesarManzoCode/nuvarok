@@ -333,6 +333,9 @@ impl Estado {
         self.maquina = Some(m);
         if para != Para::Prueba {
             self.esperar_graficas(s);
+            if let Err(t) = crate::letras::poner(&self.base, &self.archivos) {
+                println!("sistema: sin las letras de la partición de arranque: {}", t);
+            }
         }
         self.observar_distribuciones(s);
         self.reintentos_capas = 0;
