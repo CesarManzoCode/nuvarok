@@ -17,13 +17,16 @@ use entorno::ventanas::{Escritorio, Suceso};
 use nv::tiempo::{Duracion, Instante};
 
 use crate::base::{App, Escena};
-use crate::controles::{Clic, DERECHO, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Botones, Clic, DERECHO, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, barra_estado, parte, repartir, todo,
+};
 
 const CLAVE_BRILLO: &str = "pantalla.brillo";
 /// Las claves que esta ventana escribe, en el orden de `Pantallas::valores`.
 const CLAVES: [&str; 5] = [CLAVE_MONITORES, CLAVE_PRINCIPAL, CLAVE_GRAFICA, CLAVE_DEDICADA, CLAVE_BRILLO];
 const LADOS: [Lugar; 5] = [Lugar::Automatico, Lugar::Derecha, Lugar::Izquierda, Lugar::Arriba, Lugar::Abajo];
-const BOTONES: [&str; 3] = ["Aplicar", "Descartar", "Actualizar"];
+const BOTONES: [(&str, &str); 3] = [("aplicar", "Aplicar"), ("descartar", "Descartar"), ("actualizar", "Actualizar")];
+const PARTES: [&str; 4] = ["botones", "monitores", "filas", "estado"];
 
 /// Lo que se puede cambiar: de un monitor y, desde `BRILLO`, de todo el equipo.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +89,8 @@ struct Pantallas {
     en_monitores: bool,
     error: String,
     dialogo: Option<Dialogo>,
+    botones: Botones,
+    partes: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -109,19 +114,30 @@ impl Valores {
 struct Zonas {
     monitores: Rect,
     filas: Rect,
-    botones: Vec<Rect>,
+    botones: Rect,
     error: Rect,
 }
 
-fn zonas(escena: &Escena, cuantos: usize) -> Zonas {
+fn zonas(escena: &Escena, p: &Pantallas) -> Zonas {
     let (em, r) = (escena.em(), escena.renglon());
-    let ancho = escena.ancho - em;
-    let (botones, alto) = botonera(escena, &BOTONES);
-    let monitores = Rect::nuevo(em / 2, alto, ancho, cuantos.clamp(1, 5) as i32 * r);
-    let error = Rect::nuevo(em / 2, escena.alto - r - em / 2, ancho, r);
-    let arriba = monitores.abajo() + em;
-    let filas = Rect::nuevo(em / 2, arriba, ancho, (error.y - arriba - em / 2).max(r));
-    Zonas { monitores, filas, botones, error }
+    let cuantos = p.equipo.monitores.len().clamp(1, 5) as i32;
+    let alto = |x: &str| match x {
+        "botones" => p.botones.alto(escena),
+        "monitores" => cuantos * escena.alto_fila() + em,
+        "estado" => r + em / 2,
+        _ => 0,
+    };
+    let l = repartir(&p.partes, todo(escena), alto);
+    let dentro = |x: &str, aire: i32| {
+        let x = parte(&l, x);
+        if x.vacio() { x } else { Rect::nuevo(em / 2, x.y, escena.ancho - em, (x.alto - aire).max(0)) }
+    };
+    Zonas {
+        botones: parte(&l, "botones"),
+        monitores: dentro("monitores", em),
+        filas: dentro("filas", em / 2),
+        error: dentro("estado", em / 2),
+    }
 }
 
 impl Pantallas {
@@ -135,6 +151,8 @@ impl Pantallas {
             en_monitores: true,
             error: String::new(),
             dialogo: None,
+            botones: Botones::default(),
+            partes: Vec::new(),
         };
         p.mirar(s);
         p.recordar(s);
@@ -271,15 +289,23 @@ impl Pantallas {
         }
     }
 
-    fn pulsar(&mut self, i: usize, s: &Sesion) {
-        match i {
-            0 => self.aplicar(s),
-            1 => self.recordar(s),
-            _ => self.mirar(s),
+    fn opciones(&mut self, app: &App) {
+        (self.botones, self.partes) = (Botones::nuevos(app, &BOTONES, &[]), app.partes(&PARTES));
+    }
+
+    fn pulsar(&mut self, accion: &str, s: &Sesion) {
+        match accion {
+            "aplicar" => self.aplicar(s),
+            "descartar" => self.recordar(s),
+            "actualizar" => self.mirar(s),
+            _ => {}
         }
     }
 
     fn suceso(&mut self, x: &Suceso, app: &App, s: &Sesion) {
+        if *x == Suceso::Tema {
+            return self.opciones(app);
+        }
         let escena = app.escena();
         if let Some(d) = &mut self.dialogo {
             if d.suceso(&escena, x, &app.esc).is_some() {
@@ -288,11 +314,14 @@ impl Pantallas {
             return;
         }
         let n = self.equipo.monitores.len();
-        let z = zonas(&escena, n);
-        let r = escena.renglon();
+        let z = zonas(&escena, self);
+        let r = escena.alto_fila();
         let (vm, vf) = (Lista::visibles(z.monitores, r), Lista::visibles(z.filas, r));
         match x {
             Suceso::Tecla(t) if t.presionada => {
+                if let Some(a) = app.atajo(t, &[]) {
+                    return self.pulsar(&a, s);
+                }
                 let en_lista = if self.en_monitores { self.monitores.tecla(t, n, vm) } else { self.filas.tecla(t, FILAS.len(), vf) };
                 if en_lista {
                     return;
@@ -315,12 +344,13 @@ impl Pantallas {
             }
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
-                if m.pulsado(IZQUIERDO) && let Some(i) = z.botones.iter().position(|b| m.en(*b)) {
-                    return self.pulsar(i, s);
+                if m.pulsado(IZQUIERDO) && let Some(a) = self.botones.en(&escena, z.botones, m) {
+                    return self.pulsar(a, s);
                 }
-                if self.monitores.raton(z.monitores, r, escena.e, n, m).is_some() {
+                let barra = ancho_desplazamiento(&escena);
+                if self.monitores.raton(z.monitores, r, barra, n, m).is_some() {
                     self.en_monitores = true;
-                } else if let Some(Clic { derecho, .. }) = self.filas.raton(z.filas, r, escena.e, FILAS.len(), m) {
+                } else if let Some(Clic { derecho, .. }) = self.filas.raton(z.filas, r, barra, FILAS.len(), m) {
                     self.en_monitores = false;
                     // El derecho va hacia atrás.
                     if let Some(f) = FILAS.get(self.filas.elegido) {
@@ -336,12 +366,10 @@ impl Pantallas {
         let mut escena = app.escena();
         let t = escena.tema;
         let n = self.equipo.monitores.len();
-        let z = zonas(&escena, n);
-        let (em, r) = (escena.em(), escena.renglon());
+        let z = zonas(&escena, self);
+        let (em, r) = (escena.em(), escena.alto_fila());
         let cambiado = self.valores.textos() != self.puestos;
-        for (i, (rect, texto)) in z.botones.iter().zip(BOTONES).enumerate() {
-            boton(&mut escena, *rect, texto, i == 0 && cambiado);
-        }
+        self.botones.dibujar(&mut escena, z.botones, |a| a == "aplicar" && cambiado);
         self.monitores.ajustar(n, Lista::visibles(z.monitores, r));
         self.filas.ajustar(FILAS.len(), Lista::visibles(z.filas, r));
         let equipo = &self.equipo;
@@ -352,7 +380,7 @@ impl Pantallas {
             let ahora = if m.modo.0 != 0 && marcha { modo_dicho(m.modo) } else { String::from("apagado") };
             let quien = g.map_or("", |g| g.nombre.as_str());
             let texto = format!("{} · {} · {}", m.nombre, ahora, quien);
-            escena.texto(Rect::nuevo(rect.x + em / 2, rect.y, rect.ancho - em, rect.alto), texto, t.texto);
+            escena.texto(Rect::nuevo(rect.x + em / 2, rect.y, rect.ancho - em, rect.alto), texto, escena.tema.texto);
         });
         if n == 0 {
             escena.texto(z.monitores, "No hay monitores que contar", t.tenue);
@@ -362,7 +390,7 @@ impl Pantallas {
                 let nombre = 22 * em;
                 escena.texto(Rect::nuevo(rect.x + em / 2, rect.y, nombre, rect.alto), FILAS[i].1, t.tenue);
                 let x = rect.x + em / 2 + nombre;
-                escena.texto(Rect::nuevo(x, rect.y, rect.derecha() - x, rect.alto), valores[i].clone(), t.texto);
+                escena.texto(Rect::nuevo(x, rect.y, rect.derecha() - x, rect.alto), valores[i].clone(), escena.tema.texto);
             });
         }
         let (texto, color) = if self.error.is_empty() {
@@ -370,7 +398,7 @@ impl Pantallas {
         } else {
             (self.error.clone(), t.error)
         };
-        escena.texto(z.error, texto, color);
+        barra_estado(&mut escena, z.error, texto, Some(color));
         if let Some(d) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
@@ -381,6 +409,7 @@ impl Pantallas {
 pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
     let mut app = App::nueva(esc, "Pantallas", 640, 460)?;
     let mut x = Pantallas::nueva(s);
+    x.opciones(&app);
     loop {
         x.dibujar(&mut app);
         // Lo que se conecte se ve con «Actualizar»: preguntar lee cada monitor.

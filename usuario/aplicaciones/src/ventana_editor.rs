@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use aplicaciones::resaltado::{self, Abierto, Clase, Lenguaje};
 use aplicaciones::{protegidas, rutas};
 use aplicaciones::texto::{Buffer, Pos};
 use archivos::Cliente;
@@ -13,6 +14,7 @@ use archivos::protocolo::abrir;
 use biblioteca as nv;
 use comun::archivos::ErrorArchivos;
 use dibujo::Rect;
+use entorno::ajustes::Ajustes;
 use entorno::ancla::proteccion;
 use entorno::configuracion;
 use entorno::sesion::{self, Sesion};
@@ -20,35 +22,209 @@ use entorno::terminal::{Tecla, tecla};
 use entorno::ventanas::{Escritorio, NOMBRE_APLICACIONES, Suceso};
 use nv::Canal;
 use nv::interfaz::PLAZO_INFINITO;
+use nv::tiempo::{Duracion, Instante};
 
 use crate::base::{App, Escena, Pieza};
 use crate::dedo::{self, Dedo, Mirada};
 use crate::imprimir::{self, Impresion};
 use crate::controles::{
-    Barra, Campo, DERECHO, DeMenu, Dialogo, IZQUIERDO, Menu, Raton, ancho_barra, boton, botonera, pide_menu,
+    Barra, Botones, Campo, DERECHO, DeMenu, Dialogo, IZQUIERDO, MEDIO, Menu, Raton, alto_boton, ancho_desplazamiento, barra_estado,
+    parte, pide_menu, repartir, todo,
 };
 
-const F3: u16 = tecla::F1 + 2;
 /// Más que esto no se abre: cabe entero en memoria.
 const MAX_ARCHIVO: u64 = 64 * 1024 * 1024;
+/// Hasta dónde se busca el paréntesis que hace par.
+const MAX_PAR: usize = 20_000;
 
-const GUARDAR: u32 = 0;
-const DESHACER: u32 = 1;
-const REHACER: u32 = 2;
-const COPIAR: u32 = 3;
-const CORTAR: u32 = 4;
-const PEGAR: u32 = 5;
-const BUSCAR: u32 = 6;
-const GUARDAR_COMO: u32 = 7;
-const TODO: u32 = 8;
-const IMPRIMIR: u32 = 10;
+const BOTONES: [(&str, &str); 8] = [
+    ("guardar", "Guardar"),
+    ("deshacer", "Deshacer"),
+    ("rehacer", "Rehacer"),
+    ("copiar", "Copiar"),
+    ("cortar", "Cortar"),
+    ("pegar", "Pegar"),
+    ("buscar", "Buscar"),
+    // Solo con la configuración abierta: es donde se cambian los ajustes.
+    ("distribuciones", "Distribuciones"),
+];
+const MENU: [(&str, &str); 10] = [
+    ("deshacer", "Deshacer"),
+    ("rehacer", "Rehacer"),
+    ("copiar", "Copiar"),
+    ("cortar", "Cortar"),
+    ("pegar", "Pegar"),
+    ("todo", "Elegir todo"),
+    ("buscar", "Buscar"),
+    ("guardar", "Guardar"),
+    ("guardar_como", "Guardar como"),
+    ("imprimir", "Imprimir"),
+];
+const ATAJOS: [(&str, &str); 15] = [
+    ("ctrl+s", "guardar"),
+    ("ctrl+mayus+s", "guardar_como"),
+    ("ctrl+z", "deshacer"),
+    ("ctrl+mayus+z", "rehacer"),
+    ("ctrl+y", "rehacer"),
+    ("ctrl+c", "copiar"),
+    ("ctrl+x", "cortar"),
+    ("ctrl+v", "pegar"),
+    ("ctrl+p", "imprimir"),
+    ("ctrl+f", "buscar"),
+    ("ctrl+a", "todo"),
+    ("ctrl+w", "cerrar"),
+    ("ctrl+q", "cerrar"),
+    ("f3", "siguiente"),
+    ("mayus+f3", "anterior"),
+];
+const PARTES: [&str; 4] = ["botones", "buscar", "texto", "estado"];
+const ESTADO: &str = "{marca}Ln {linea}, Col {columna} · {ruta} · {estado}";
 
-const BOTONES: [&str; 7] = ["Guardar", "Deshacer", "Rehacer", "Copiar", "Cortar", "Pegar", "Buscar"];
-/// Con la configuración abierta hay además este: es donde se cambian los
-/// ajustes.
-const BOTONES_DE_AJUSTES: [&str; 8] =
-    ["Guardar", "Deshacer", "Rehacer", "Copiar", "Cortar", "Pegar", "Buscar", "Distribuciones"];
-const DISTRIBUCIONES: u32 = 9;
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Numeros {
+    #[default]
+    Absolutos,
+    Relativos,
+    No,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Cursor {
+    #[default]
+    Bloque,
+    Raya,
+    Subrayado,
+}
+
+/// Lo que la configuración decide de esta ventana.
+#[derive(Default)]
+struct Opciones {
+    botones: Botones,
+    /// Con «Distribuciones», para los archivos de configuración.
+    de_ajustes: Botones,
+    partes: Vec<&'static str>,
+    numeros: Numeros,
+    renglon_actual: bool,
+    guias: bool,
+    espacios: bool,
+    tabulador: usize,
+    con_espacios: bool,
+    sangria_sola: bool,
+    ajuste: bool,
+    columna_guia: usize,
+    cursor: Cursor,
+    resaltado: bool,
+    parentesis: bool,
+    guardar_solo: u64,
+    /// `None` = los que traía el archivo.
+    crlf: Option<bool>,
+    estado: String,
+    /// El color de cada `Clase`.
+    colores: [u32; 9],
+    lenguajes: Vec<Lenguaje>,
+}
+
+/// Los escritos en `[lenguaje.NOMBRE]`, primero, y los de fábrica.
+fn lenguajes(a: &Ajustes) -> Vec<Lenguaje> {
+    let mut casa = resaltado::de_fabrica();
+    let mut v = Vec::new();
+    for nombre in a.objetos("lenguaje") {
+        let mut l = match casa.iter().position(|l| l.nombre == nombre) {
+            Some(i) => casa.remove(i),
+            None => Lenguaje { nombre: String::from(nombre), ..Lenguaje::default() },
+        };
+        let o = a.objeto("lenguaje", nombre, "");
+        let dicho = |k: &str| o.texto(k).filter(|v| !v.is_empty());
+        if let Some(x) = dicho("extensiones") {
+            l.extensiones = resaltado::lista(x);
+        }
+        if let Some(x) = dicho("nombres") {
+            l.nombres = resaltado::lista(x);
+        }
+        if let Some(x) = dicho("comentario") {
+            l.comentario = String::from(if x == "almohadilla" { "#" } else { x });
+        }
+        if let Some((abre, cierra)) = dicho("bloque").and_then(|x| x.split_once(' ')) {
+            l.bloque = (String::from(abre), String::from(cierra.trim()));
+        }
+        if let Some(x) = dicho("cadenas") {
+            l.cadenas = String::from(x);
+        }
+        if let Some(x) = dicho("palabras") {
+            l.palabras = resaltado::lista(x);
+        }
+        if let Some(x) = dicho("tipos") {
+            l.tipos = resaltado::lista(x);
+        }
+        v.push(l);
+    }
+    v.extend(casa);
+    v
+}
+
+impl Opciones {
+    fn de(app: &App) -> Opciones {
+        let t = app.tema;
+        let tema = app.opcion("tema_sintaxis").unwrap_or("");
+        let sintaxis = app.ajustes.objeto("sintaxis", tema, "");
+        // En el orden de `Clase`.
+        let colores = [
+            ("", t.texto),
+            ("palabra", 0xffbb_9af7),
+            ("tipo", 0xff2a_c3de),
+            ("cadena", 0xff9e_ce6a),
+            ("numero", 0xffff_9e64),
+            ("comentario", t.tenue),
+            ("funcion", t.acento),
+            ("titulo", t.acento),
+            ("simbolo", t.texto),
+        ]
+        .map(|(clave, color)| if clave.is_empty() { color } else { sintaxis.color(clave, color) });
+        let suyos = |de_ajustes: bool| {
+            let n = BOTONES.len() - usize::from(!de_ajustes);
+            Botones::nuevos(app, &BOTONES[..n], &ATAJOS)
+        };
+        Opciones {
+            botones: suyos(false),
+            de_ajustes: suyos(true),
+            partes: app.partes(&PARTES),
+            numeros: match app.opcion("numeros") {
+                Some("relativos") => Numeros::Relativos,
+                Some("no") => Numeros::No,
+                _ => Numeros::Absolutos,
+            },
+            renglon_actual: app.si("renglon_actual", false),
+            guias: app.si("guias", false),
+            espacios: app.si("espacios_visibles", false),
+            tabulador: app.entero("tabulador", 4).clamp(1, 16) as usize,
+            con_espacios: app.opcion("sangria") == Some("espacios"),
+            sangria_sola: app.si("sangria_sola", false),
+            ajuste: app.si("ajuste_renglon", false),
+            columna_guia: app.entero("columna_guia", 0).clamp(0, 400) as usize,
+            cursor: match app.opcion("cursor") {
+                Some("raya") => Cursor::Raya,
+                Some("subrayado") => Cursor::Subrayado,
+                _ => Cursor::Bloque,
+            },
+            resaltado: app.si("resaltado", false),
+            parentesis: app.si("parentesis", false),
+            guardar_solo: app.entero("guardar_solo", 0).clamp(0, 3600) as u64,
+            crlf: match app.opcion("finales") {
+                Some("lf") => Some(false),
+                Some("crlf") => Some(true),
+                _ => None,
+            },
+            estado: String::from(app.opcion("formato_estado").unwrap_or(ESTADO)),
+            colores,
+            lenguajes: lenguajes(&app.ajustes),
+        }
+    }
+}
+
+/// El color a medio camino entre dos.
+fn mezcla(a: u32, b: u32) -> u32 {
+    ((a >> 1) & 0x7f7f_7f7f) + ((b >> 1) & 0x7f7f_7f7f)
+}
 
 enum Para {
     Nada,
@@ -58,6 +234,7 @@ enum Para {
     /// Guardar en `/sistema` con la conexión del dueño.
     ConSuperSudo(bool),
     SuperSudo,
+    IrA,
 }
 
 struct Editor<'s> {
@@ -80,10 +257,17 @@ struct Editor<'s> {
     impresion: Option<Impresion>,
     estado: String,
     salir: bool,
+    opciones: Opciones,
+    /// Con ajuste de renglón, cuántas filas del primero quedan arriba.
+    sub: usize,
+    /// Lo que cada renglón recibe abierto, hasta donde se ha mirado.
+    abiertos: Vec<Abierto>,
+    /// El último cambio sin guardar, para guardar solo.
+    cambiado: Option<Instante>,
 }
 
 struct Zonas {
-    botones: Vec<Rect>,
+    botones: Rect,
     buscar: Rect,
     numeros: Rect,
     texto: Rect,
@@ -92,19 +276,176 @@ struct Zonas {
 }
 
 impl Editor<'_> {
+    fn botones(&self) -> &Botones {
+        if self.ruta.as_deref().is_some_and(configuracion::es_de_configuracion) { &self.opciones.de_ajustes } else { &self.opciones.botones }
+    }
+
     fn zonas(&self, escena: &Escena) -> Zonas {
-        let (botones, mut y) = botonera(escena, self.botones());
         let (em, r) = (escena.em(), escena.renglon());
-        let buscar = Rect::nuevo(9 * em, y, escena.ancho - 10 * em, 24 * escena.e);
-        if self.buscando.is_some() {
-            y = buscar.abajo() + em / 2;
-        }
-        let estado = Rect::nuevo(em / 2, escena.alto - r, escena.ancho - em, r);
+        let campo = alto_boton(escena);
+        let alto = |p: &str| match p {
+            "botones" => self.botones().alto(escena),
+            "buscar" => campo + em / 2,
+            "estado" => r,
+            _ => 0,
+        };
+        let partes: Vec<&'static str> =
+            self.opciones.partes.iter().copied().filter(|p| self.buscando.is_some() || *p != "buscar").collect();
+        let l = repartir(&partes, todo(escena), alto);
+        let p = parte(&l, "buscar");
+        let buscar = if p.vacio() { p } else { Rect::nuevo(9 * em, p.y, escena.ancho - 10 * em, campo) };
+        let p = parte(&l, "estado");
+        let estado = if p.vacio() { p } else { Rect::nuevo(em / 2, p.y, escena.ancho - em, p.alto) };
+        let cuerpo = parte(&l, "texto");
         let digitos = 1 + self.texto.lineas().checked_ilog10().unwrap_or(0) as i32;
-        let numeros = Rect::nuevo(0, y, (digitos + 2) * em, estado.y - y);
-        let barra = Rect::nuevo(escena.ancho - ancho_barra(escena.e), y, ancho_barra(escena.e), numeros.alto);
-        let texto = Rect::nuevo(numeros.derecha(), y, barra.x - numeros.derecha(), numeros.alto);
-        Zonas { botones, buscar, numeros, texto, barra, estado }
+        let ancho = if self.opciones.numeros == Numeros::No { em / 2 } else { (digitos + 2) * em };
+        let numeros = Rect::nuevo(0, cuerpo.y, ancho, cuerpo.alto);
+        let grosor = ancho_desplazamiento(escena);
+        let barra = Rect::nuevo(escena.ancho - grosor, cuerpo.y, grosor, cuerpo.alto);
+        let texto = Rect::nuevo(numeros.derecha(), cuerpo.y, barra.x - numeros.derecha(), cuerpo.alto);
+        Zonas { botones: parte(&l, "botones"), buscar, numeros, texto, barra, estado }
+    }
+
+    /// Cuántas filas y columnas caben en el texto.
+    fn caben(escena: &Escena, z: &Zonas) -> (usize, usize) {
+        ((z.texto.alto / escena.celda()).max(1) as usize, (z.texto.ancho / escena.em()).max(1) as usize)
+    }
+
+    /// Las filas que ocupa un renglón.
+    fn filas_de(&self, linea: usize, columnas: usize) -> usize {
+        if !self.opciones.ajuste {
+            return 1;
+        }
+        let ancho = self.texto.visual(linea, self.texto.largo(linea));
+        // El cursor al final de un renglón lleno necesita su fila.
+        ancho / columnas + 1
+    }
+
+    /// Cada fila a la vista: su renglón y la columna en que empieza.
+    fn filas(&self, visibles: usize, columnas: usize) -> Vec<(usize, usize)> {
+        let mut v = Vec::with_capacity(visibles);
+        let mut linea = self.primera;
+        let mut k = self.sub;
+        while v.len() < visibles && linea < self.texto.lineas() {
+            let total = self.filas_de(linea, columnas);
+            while k < total && v.len() < visibles {
+                v.push((linea, if self.opciones.ajuste { k * columnas } else { self.izquierda }));
+                k += 1;
+            }
+            (linea, k) = (linea + 1, 0);
+        }
+        v
+    }
+
+    /// Deja el cursor a la vista.
+    fn revelar(&mut self, visibles: usize, columnas: usize) {
+        let c = self.cursor;
+        let v = self.texto.visual(c.linea, c.columna);
+        if !self.opciones.ajuste {
+            self.sub = 0;
+            if c.linea < self.primera {
+                self.primera = c.linea;
+            } else if c.linea >= self.primera + visibles {
+                self.primera = c.linea + 1 - visibles;
+            }
+            if v < self.izquierda {
+                self.izquierda = v;
+            } else if v >= self.izquierda + columnas {
+                self.izquierda = v + 1 - columnas;
+            }
+            return;
+        }
+        self.izquierda = 0;
+        let fila = v / columnas;
+        if (c.linea, fila) < (self.primera, self.sub) {
+            (self.primera, self.sub) = (c.linea, fila);
+        } else if !self.filas(visibles, columnas).contains(&(c.linea, fila * columnas)) {
+            // Se retrocede desde el cursor lo que cabe.
+            let (mut linea, mut k) = (c.linea, fila);
+            for _ in 1..visibles {
+                if k > 0 {
+                    k -= 1;
+                } else if linea > 0 {
+                    linea -= 1;
+                    k = self.filas_de(linea, columnas) - 1;
+                }
+            }
+            (self.primera, self.sub) = (linea, k);
+        }
+    }
+
+    /// Una fila arriba (-1) o abajo (1) del cursor, por la columna `columnas`.
+    fn vecina(&self, c: Pos, paso: i64, columnas: usize) -> Pos {
+        let v = self.texto.visual(c.linea, c.columna);
+        let ultima = self.texto.lineas() - 1;
+        let (linea, visual) = if !self.opciones.ajuste {
+            (if paso < 0 { c.linea.saturating_sub(1) } else { (c.linea + 1).min(ultima) }, v)
+        } else if paso < 0 {
+            if v >= columnas {
+                (c.linea, v - columnas)
+            } else if c.linea == 0 {
+                (0, v)
+            } else {
+                (c.linea - 1, (self.filas_de(c.linea - 1, columnas) - 1) * columnas + v)
+            }
+        } else if v / columnas + 1 < self.filas_de(c.linea, columnas) {
+            (c.linea, v + columnas)
+        } else if c.linea == ultima {
+            (c.linea, v)
+        } else {
+            (c.linea + 1, v % columnas)
+        };
+        Pos { linea, columna: self.texto.columna(linea, visual) }
+    }
+
+    /// Lo que se olvida del resaltado al cambiar desde ese renglón.
+    fn olvidar_desde(&mut self, linea: usize) {
+        self.abiertos.truncate(linea + 1);
+        self.cambiado = Some(Instante::ahora());
+    }
+
+    /// Mira lo que queda abierto hasta `hasta`.
+    fn mirar_hasta(&mut self, l: &Lenguaje, hasta: usize) {
+        if self.abiertos.is_empty() {
+            self.abiertos.push(Abierto::Nada);
+        }
+        while self.abiertos.len() <= hasta.min(self.texto.lineas() - 1) {
+            let i = self.abiertos.len() - 1;
+            let sigue = resaltado::renglon(l, self.texto.linea(i), self.abiertos[i]).1;
+            self.abiertos.push(sigue);
+        }
+    }
+
+    /// El paréntesis junto al cursor y el que le hace par.
+    fn par(&self) -> Option<[Pos; 2]> {
+        const PARES: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+        let caracter = |p: Pos| self.texto.linea(p.linea).chars().nth(p.columna);
+        let antes = Pos { columna: self.cursor.columna.wrapping_sub(1), ..self.cursor };
+        let (de, c) = [Some(self.cursor), (self.cursor.columna > 0).then_some(antes)]
+            .into_iter()
+            .flatten()
+            .find_map(|p| caracter(p).filter(|c| PARES.iter().any(|x| x.0 == *c || x.1 == *c)).map(|c| (p, c)))?;
+        let (abre, cierra) = *PARES.iter().find(|x| x.0 == c || x.1 == c)?;
+        let adelante = c == abre;
+        let (mut p, mut hondo) = (de, 0i32);
+        for _ in 0..MAX_PAR {
+            let otro = if adelante { self.texto.derecha(p) } else { self.texto.izquierda(p) };
+            if otro == p {
+                break;
+            }
+            p = otro;
+            match caracter(p) {
+                Some(x) if x == c => hondo += 1,
+                Some(x) if x == if adelante { cierra } else { abre } => {
+                    if hondo == 0 {
+                        return Some([de, p]);
+                    }
+                    hondo -= 1;
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Abre el diálogo de impresión con lo que se está editando, guardado o no.
@@ -133,6 +474,7 @@ impl Editor<'_> {
     /// Cambia lo elegido (o mete en el cursor) `nuevo`.
     fn meter(&mut self, nuevo: &str, tecleado: bool) {
         let (a, b) = self.tramo().unwrap_or((self.cursor, self.cursor));
+        self.olvidar_desde(a.linea);
         self.cursor = self.texto.reemplazar(a, b, nuevo, self.cursor, tecleado && a == b);
         self.ancla = None;
         self.seguir = true;
@@ -159,6 +501,8 @@ impl Editor<'_> {
                     self.estado = String::from("Archivo nuevo");
                 }
                 self.texto = Buffer::nuevo(t.as_deref().unwrap_or(""));
+                self.texto.tabular(self.opciones.tabulador);
+                self.abiertos.clear();
                 self.ruta = Some(ruta);
             }
             // Sin ruta: guardar no puede pisar lo que no se leyó.
@@ -182,7 +526,7 @@ impl Editor<'_> {
 
     fn guardar(&mut self, cerrar: bool) {
         let Some(ruta) = self.ruta.clone() else { return self.pedir_ruta(cerrar) };
-        match Editor::escribir_en(&self.disco, &ruta, self.texto.texto().as_bytes()) {
+        match Editor::escribir_en(&self.disco, &ruta, self.texto.texto_con(self.opciones.crlf).as_bytes()) {
             Ok(()) => self.guardado(&ruta, cerrar),
             Err(e) if e.es(ErrorArchivos::SinPermiso) && rutas::dentro(&ruta, "/sistema") => {
                 let texto = format!("{}: {}\nCon el super sudo se puede guardar.", ruta, e);
@@ -206,7 +550,7 @@ impl Editor<'_> {
                 ancla.levantar(proteccion::SISTEMA, 1, clave).map_err(|f| format!("{}", f))?;
             }
             let escrito = ancla.archivos().map_err(|f| format!("{}", f)).and_then(|c| {
-                Editor::escribir_en(&Cliente::nuevo(c), &ruta, self.texto.texto().as_bytes())
+                Editor::escribir_en(&Cliente::nuevo(c), &ruta, self.texto.texto_con(self.opciones.crlf).as_bytes())
                     .map_err(|e| format!("{}: {}", ruta, e))
             });
             let bajado = ancla.bajar().map_err(|f| format!("el super sudo no se pudo bajar: {}", f));
@@ -220,6 +564,7 @@ impl Editor<'_> {
 
     fn guardado(&mut self, ruta: &str, cerrar: bool) {
         self.texto.marcar_guardado();
+        self.cambiado = None;
         self.estado = format!("Guardado: {}", ruta);
         if configuracion::es_de_configuracion(ruta) {
             self.revisar_configuracion();
@@ -331,15 +676,25 @@ impl Editor<'_> {
                 }
                 self.aplicar_y_bajar();
             }
+            Para::IrA => {
+                if let Ok(n) = valor.trim().parse::<usize>() {
+                    let linea = n.saturating_sub(1).min(self.texto.lineas() - 1);
+                    self.mover(Pos { linea, columna: 0 }, false);
+                }
+            }
             Para::Nada => {}
         }
     }
 
-    fn cerrar(&mut self) {
+    /// `preguntar`: sin él, con cambios se guarda y se cierra.
+    fn cerrar(&mut self, preguntar: bool) {
         self.menu = None;
         if !self.texto.modificado() {
             self.salir = true;
             return;
+        }
+        if !preguntar {
+            return self.guardar(true);
         }
         let texto = "Hay cambios sin guardar.";
         let d = Dialogo::nuevo("Cerrar", texto, None, &["Guardar", "Descartar", "Cancelar"]);
@@ -363,10 +718,6 @@ impl Editor<'_> {
         }
     }
 
-    fn botones(&self) -> &'static [&'static str] {
-        if self.ruta.as_deref().is_some_and(configuracion::es_de_configuracion) { &BOTONES_DE_AJUSTES } else { &BOTONES }
-    }
-
     fn abrir_distribuciones(&mut self, app: &App) {
         let hecho = app.esc.0.conectar_canal().and_then(|c| {
             self.s.sistema.lanzar(NOMBRE_APLICACIONES, &["distribuciones"], &[(sesion::ESCRITORIO, &c)])
@@ -376,53 +727,75 @@ impl Editor<'_> {
         }
     }
 
-    fn hacer(&mut self, que: u32, app: &App) {
+    fn hacer(&mut self, que: &str, app: &App, menu: (i32, i32)) {
         match que {
-            DISTRIBUCIONES => self.abrir_distribuciones(app),
-            GUARDAR => self.guardar(false),
-            IMPRIMIR => self.imprimir(),
-            GUARDAR_COMO => self.pedir_ruta(false),
-            DESHACER | REHACER => {
-                let p = if que == DESHACER { self.texto.deshacer() } else { self.texto.rehacer() };
+            "distribuciones" => self.abrir_distribuciones(app),
+            "guardar" => self.guardar(false),
+            "imprimir" => self.imprimir(),
+            "guardar_como" => self.pedir_ruta(false),
+            "deshacer" | "rehacer" => {
+                let p = if que == "deshacer" { self.texto.deshacer() } else { self.texto.rehacer() };
                 match p {
-                    Some(p) => self.mover(p, false),
+                    Some(p) => {
+                        self.olvidar_desde(0);
+                        self.mover(p, false);
+                    }
                     None => self.estado = String::from("No hay más que deshacer o rehacer"),
                 }
             }
-            COPIAR | CORTAR => {
+            "copiar" | "cortar" => {
                 if let Some((a, b)) = self.tramo() {
                     match app.esc.copiar(&self.texto.tramo(a, b)) {
-                        Ok(()) if que == CORTAR => self.meter("", false),
+                        Ok(()) if que == "cortar" => self.meter("", false),
                         Ok(()) => {}
                         Err(f) => self.fallo("No se pudo copiar", format!("{}", f)),
                     }
                 }
             }
-            PEGAR => match app.esc.pegar() {
+            "pegar" => match app.esc.pegar() {
                 Ok(s) => self.meter(&s, false),
                 Err(f) => self.fallo("No se pudo pegar", format!("{}", f)),
             },
-            BUSCAR => {
+            "buscar" => {
                 let inicial = match self.tramo() {
                     Some((a, b)) if a.linea == b.linea => self.texto.tramo(a, b),
                     _ => String::new(),
                 };
                 self.buscando = Some(Campo::nuevo(&inicial));
             }
-            TODO => {
+            "siguiente" | "anterior" => {
+                if self.buscando.is_none() {
+                    return self.hacer("buscar", app, menu);
+                }
+                self.buscar(que == "anterior");
+            }
+            "todo" => {
                 self.ancla = Some(Pos::default());
                 self.cursor = self.texto.fin();
+            }
+            "cerrar" => self.cerrar(app.confirmar()),
+            "menu" => self.menu_en(menu.0, menu.1),
+            "numeros" => {
+                self.opciones.numeros = match self.opciones.numeros {
+                    Numeros::Absolutos => Numeros::Relativos,
+                    Numeros::Relativos => Numeros::No,
+                    Numeros::No => Numeros::Absolutos,
+                };
+            }
+            "ajuste" => (self.opciones.ajuste, self.sub, self.seguir) = (!self.opciones.ajuste, 0, true),
+            "espacios" => self.opciones.espacios = !self.opciones.espacios,
+            "ir_a" => {
+                let d = Dialogo::nuevo("Ir al renglón", "Número:", Some(Campo::nuevo("")), &["Ir", "Cancelar"]);
+                self.dialogo = Some((d, Para::IrA));
             }
             _ => {}
         }
     }
 
     fn tecla(&mut self, t: &Tecla, app: &App, escena: &Escena) {
-        if t.codigo == F3 {
-            if self.buscando.is_none() {
-                return self.hacer(BUSCAR, app);
-            }
-            return self.buscar(t.mayus);
+        let atajo = app.atajo(t, &ATAJOS);
+        if matches!(atajo.as_deref(), Some("siguiente" | "anterior")) {
+            return self.hacer(atajo.as_deref().unwrap_or(""), app, (0, 0));
         }
         if let Some(campo) = &mut self.buscando {
             if t.codigo == tecla::ESCAPE {
@@ -436,21 +809,25 @@ impl Editor<'_> {
             }
             // Lo que el campo no usa (ctrl+S, ctrl+Z…) sigue valiendo.
         }
-        let pagina = (self.zonas(escena).texto.alto / (16 * escena.e)).max(1) as usize;
+        let z = self.zonas(escena);
+        let (pagina, columnas) = Editor::caben(escena, &z);
         let c = self.cursor;
-        let vertical = |yo: &Editor<'_>, linea: usize| {
-            let linea = linea.min(yo.texto.lineas() - 1);
-            Pos { linea, columna: yo.texto.columna(linea, yo.texto.visual(c.linea, c.columna)) }
-        };
+        let em = escena.em();
+        let fila = self.filas(pagina, columnas).iter().position(|f| f.0 == c.linea).unwrap_or(0) as i32;
+        let junto = (z.texto.x + 2 * em, z.texto.y + (fila + 1) * escena.celda());
+        if let Some(a) = atajo {
+            return self.hacer(&a, app, junto);
+        }
+        let saltar = |yo: &Editor<'_>, paso: i64| (0..pagina).fold(c, |p, _| yo.vecina(p, paso, columnas));
         let destino = match t.codigo {
             tecla::IZQUIERDA if t.ctrl => Some(self.texto.palabra_izquierda(c)),
             tecla::DERECHA if t.ctrl => Some(self.texto.palabra_derecha(c)),
             tecla::IZQUIERDA => Some(self.texto.izquierda(c)),
             tecla::DERECHA => Some(self.texto.derecha(c)),
-            tecla::ARRIBA => Some(vertical(self, c.linea.saturating_sub(1))),
-            tecla::ABAJO => Some(vertical(self, c.linea + 1)),
-            tecla::RE_PAG => Some(vertical(self, c.linea.saturating_sub(pagina))),
-            tecla::AV_PAG => Some(vertical(self, c.linea + pagina)),
+            tecla::ARRIBA => Some(self.vecina(c, -1, columnas)),
+            tecla::ABAJO => Some(self.vecina(c, 1, columnas)),
+            tecla::RE_PAG => Some(saltar(self, -1)),
+            tecla::AV_PAG => Some(saltar(self, 1)),
             tecla::INICIO if t.ctrl => Some(Pos::default()),
             tecla::FIN if t.ctrl => Some(self.texto.fin()),
             tecla::INICIO => Some(Pos { columna: 0, ..c }),
@@ -467,33 +844,23 @@ impl Editor<'_> {
             }
             self.meter("", false);
         } else if t.es_entrar() {
-            self.meter("\n", false);
+            let mut nuevo = String::from("\n");
+            if self.opciones.sangria_sola {
+                let desde = self.tramo().map_or(c, |x| x.0);
+                nuevo.extend(self.texto.linea(desde.linea).chars().take(desde.columna).take_while(|c| matches!(c, ' ' | '\t')));
+            }
+            self.meter(&nuevo, false);
         } else if t.codigo == tecla::TABULADOR && !t.ctrl && !t.alt {
-            self.meter("\t", false);
+            if self.opciones.con_espacios {
+                let desde = self.tramo().map_or(c, |x| x.0);
+                let n = self.opciones.tabulador;
+                let faltan = n - self.texto.visual(desde.linea, desde.columna) % n;
+                self.meter(&" ".repeat(faltan), false);
+            } else {
+                self.meter("\t", false);
+            }
         } else if pide_menu(t) {
-            let z = self.zonas(escena);
-            let y = z.texto.y + (c.linea.saturating_sub(self.primera) as i32 + 1) * 16 * escena.e;
-            self.menu_en(z.texto.x + 16, y);
-        } else if t.es_ctrl('s') {
-            self.hacer(if t.mayus { GUARDAR_COMO } else { GUARDAR }, app);
-        } else if t.es_ctrl('z') {
-            self.hacer(if t.mayus { REHACER } else { DESHACER }, app);
-        } else if t.es_ctrl('y') {
-            self.hacer(REHACER, app);
-        } else if t.es_ctrl('c') {
-            self.hacer(COPIAR, app);
-        } else if t.es_ctrl('x') {
-            self.hacer(CORTAR, app);
-        } else if t.es_ctrl('v') {
-            self.hacer(PEGAR, app);
-        } else if t.es_ctrl('p') {
-            self.hacer(IMPRIMIR, app);
-        } else if t.es_ctrl('f') {
-            self.hacer(BUSCAR, app);
-        } else if t.es_ctrl('a') {
-            self.hacer(TODO, app);
-        } else if t.es_ctrl('w') || t.es_ctrl('q') {
-            self.cerrar();
+            self.menu_en(junto.0, junto.1);
         } else if let (Some(ch), false, false) = (t.caracter, t.ctrl, t.alt)
             && !ch.is_control()
         {
@@ -503,39 +870,31 @@ impl Editor<'_> {
     }
 
     fn menu_en(&mut self, x: i32, y: i32) {
-        let opciones = vec![
-            ("Deshacer", DESHACER),
-            ("Rehacer", REHACER),
-            ("Copiar", COPIAR),
-            ("Cortar", CORTAR),
-            ("Pegar", PEGAR),
-            ("Elegir todo", TODO),
-            ("Buscar", BUSCAR),
-            ("Guardar", GUARDAR),
-            ("Guardar como", GUARDAR_COMO),
-            ("Imprimir", IMPRIMIR),
-        ];
+        let opciones = MENU.iter().enumerate().map(|(i, m)| (m.1, i as u32)).collect();
         self.menu = Some(Menu::nuevo(x, y, opciones));
     }
 
     fn raton(&mut self, m: Raton, app: &App, escena: &Escena) {
         let z = self.zonas(escena);
-        let (em, alto) = (escena.em(), 16 * escena.e);
+        let (em, alto) = (escena.em(), escena.celda());
         if m.pulsado(IZQUIERDO)
-            && let Some(i) = z.botones.iter().position(|r| m.en(*r))
+            && let Some(a) = self.botones().en(escena, z.botones, m)
         {
-            return self.hacer(if i == BOTONES.len() { DISTRIBUCIONES } else { i as u32 }, app);
+            return self.hacer(a, app, (0, 0));
         }
-        let visibles = (z.texto.alto / alto).max(1) as usize;
+        let (visibles, columnas) = Editor::caben(escena, &z);
         if let Some(p) = self.barra.raton(z.barra, m, visibles, self.texto.lineas()) {
-            self.primera = p;
+            (self.primera, self.sub) = (p, 0);
             return;
         }
         if let Some(campo) = &mut self.buscando {
-            campo.raton(z.buscar, escena.e, m);
+            campo.raton(z.buscar, em, m);
         }
-        let linea = (self.primera + ((m.y - z.texto.y).max(0) / alto) as usize).min(self.texto.lineas() - 1);
-        let visual = self.izquierda + ((m.x - z.texto.x + em / 2).max(0) / em) as usize;
+        let filas = self.filas(visibles, columnas);
+        let fila = ((m.y - z.texto.y).max(0) / alto) as usize;
+        let ultima = (self.texto.lineas() - 1, self.izquierda);
+        let (linea, desde) = filas.get(fila).copied().unwrap_or_else(|| filas.last().copied().unwrap_or(ultima));
+        let visual = desde + ((m.x - z.texto.x + em / 2).max(0) / em) as usize;
         let p = Pos { linea, columna: self.texto.columna(linea, visual) };
         if m.pulsado(IZQUIERDO) && (m.en(z.texto) || m.en(z.numeros)) {
             self.arrastrando = true;
@@ -543,17 +902,29 @@ impl Editor<'_> {
             self.ancla = Some(p);
         } else if self.arrastrando && m.botones & IZQUIERDO != 0 {
             (self.cursor, self.seguir) = (p, true);
-        } else if m.pulsado(DERECHO) && m.en(z.texto) {
+        } else if (m.pulsado(DERECHO) || m.pulsado(MEDIO)) && m.en(z.texto) {
+            let (clave, fabrica) = if m.pulsado(DERECHO) { ("clic_derecho", "menu") } else { ("clic_medio", "") };
+            let que = String::from(app.opcion(clave).unwrap_or(fabrica));
+            if que.is_empty() {
+                return;
+            }
             if self.tramo().is_none() {
                 self.mover(p, false);
             }
-            self.menu_en(m.x, m.y);
+            self.hacer(&que, app, (m.x, m.y));
         } else {
             self.arrastrando = false;
         }
     }
 
     fn suceso(&mut self, s: &Suceso, app: &App) {
+        if *s == Suceso::Tema {
+            self.opciones = Opciones::de(app);
+            self.texto.tabular(self.opciones.tabulador);
+            self.abiertos.clear();
+            (self.sub, self.izquierda, self.seguir) = (0, 0, true);
+            return;
+        }
         let escena = app.escena();
         if let Some(i) = &mut self.impresion {
             match i.suceso(&escena, s, &app.esc) {
@@ -578,7 +949,9 @@ impl Editor<'_> {
                 DeMenu::Cerrar => self.menu = None,
                 DeMenu::Elegido(que) => {
                     self.menu = None;
-                    self.hacer(que, app);
+                    if let Some(m) = MENU.get(que as usize) {
+                        self.hacer(m.0, app, (0, 0));
+                    }
                 }
             }
             return;
@@ -588,6 +961,7 @@ impl Editor<'_> {
             Suceso::Rueda { pasos, .. } => {
                 let tope = self.texto.lineas().saturating_sub(1) as i64;
                 self.primera = (self.primera as i64 - i64::from(*pasos)).clamp(0, tope) as usize;
+                self.sub = 0;
             }
             Suceso::Raton { .. } => {
                 if let Some(m) = Raton::de(s) {
@@ -598,40 +972,76 @@ impl Editor<'_> {
         }
     }
 
-    fn dibujar(&mut self, app: &mut App) {
-        let mut escena = app.escena();
+    fn barra_de_estado(&self) -> String {
+        let marca = if self.texto.modificado() { "• sin guardar · " } else { "" };
+        let ruta = self.ruta.as_deref().unwrap_or("sin nombre");
+        let lenguaje = resaltado::de(&self.opciones.lenguajes, ruta).map_or("texto", |l| l.nombre.as_str());
+        let mut s = String::new();
+        let mut resto = self.opciones.estado.as_str();
+        // Una pasada: lo que se mete no vuelve a mirarse.
+        while let Some(i) = resto.find('{') {
+            s.push_str(&resto[..i]);
+            let Some(j) = resto[i..].find('}') else {
+                resto = &resto[i..];
+                break;
+            };
+            match &resto[i + 1..i + j] {
+                "marca" => s.push_str(marca),
+                "linea" => s.push_str(&format!("{}", self.cursor.linea + 1)),
+                "columna" => s.push_str(&format!("{}", self.texto.visual(self.cursor.linea, self.cursor.columna) + 1)),
+                "total" => s.push_str(&format!("{}", self.texto.lineas())),
+                "lenguaje" => s.push_str(lenguaje),
+                "ruta" => s.push_str(ruta),
+                "estado" => s.push_str(&self.estado),
+                _ => s.push_str(&resto[i..=i + j]),
+            }
+            resto = &resto[i + j + 1..];
+        }
+        s.push_str(resto);
+        s
+    }
+
+    /// El texto, los números de renglón y sus marcas.
+    fn dibujar_texto(&mut self, escena: &mut Escena, z: &Zonas, foco: bool) {
+        if z.texto.vacio() {
+            return;
+        }
         let t = escena.tema;
-        let z = self.zonas(&escena);
-        let (em, e) = (escena.em(), escena.e);
-        let alto = 16 * e;
-        for (r, texto) in z.botones.iter().zip(self.botones()) {
-            boton(&mut escena, *r, texto, false);
-        }
-        if let Some(campo) = &mut self.buscando {
-            escena.texto(Rect::nuevo(em / 2, z.buscar.y, 8 * em, z.buscar.alto), "Buscar:", t.tenue);
-            campo.dibujar(&mut escena, z.buscar, true);
-        }
-        let visibles = (z.texto.alto / alto).max(1) as usize;
-        let columnas = (z.texto.ancho / em).max(1) as usize;
+        let (em, alto) = (escena.em(), escena.celda());
+        let (visibles, columnas) = Editor::caben(escena, z);
         if core::mem::take(&mut self.seguir) {
-            if self.cursor.linea < self.primera {
-                self.primera = self.cursor.linea;
-            } else if self.cursor.linea >= self.primera + visibles {
-                self.primera = self.cursor.linea + 1 - visibles;
-            }
-            let v = self.texto.visual(self.cursor.linea, self.cursor.columna);
-            if v < self.izquierda {
-                self.izquierda = v;
-            } else if v >= self.izquierda + columnas {
-                self.izquierda = v + 1 - columnas;
-            }
+            self.revelar(visibles, columnas);
+        }
+        let filas = self.filas(visibles, columnas);
+        let lenguajes = core::mem::take(&mut self.opciones.lenguajes);
+        let lenguaje = self.ruta.as_deref().filter(|_| self.opciones.resaltado).and_then(|r| resaltado::de(&lenguajes, r));
+        if let (Some(l), Some(ultima)) = (lenguaje, filas.last()) {
+            self.mirar_hasta(l, ultima.0);
         }
         let tramo = self.tramo();
-        for (n, i) in (self.primera..self.texto.lineas()).take(visibles).enumerate() {
+        let par = if self.opciones.parentesis { self.par() } else { None };
+        let actual = mezcla(t.fondo, t.realce);
+        let mut clases: Option<(usize, Vec<Clase>)> = None;
+        for (n, &(i, desde)) in filas.iter().enumerate() {
             let y = z.texto.y + n as i32 * alto;
-            let color = if i == self.cursor.linea { t.texto } else { t.tenue };
-            let numero = format!("{:>1$} ", i + 1, (z.numeros.ancho / em - 1).max(1) as usize);
-            escena.texto(Rect::nuevo(0, y, z.numeros.ancho, alto), numero, color);
+            let del_cursor = i == self.cursor.linea;
+            let primera_fila = !self.opciones.ajuste || desde == 0;
+            if self.opciones.numeros != Numeros::No && primera_fila {
+                let color = if del_cursor { t.texto } else { t.tenue };
+                let numero = if self.opciones.numeros == Numeros::Relativos && !del_cursor {
+                    i.abs_diff(self.cursor.linea)
+                } else {
+                    i + 1
+                };
+                let numero = format!("{:>1$} ", numero, (z.numeros.ancho / em - 1).max(1) as usize);
+                escena.texto(Rect::nuevo(0, y, z.numeros.ancho, alto), numero, color);
+            }
+            if let Some(l) = lenguaje
+                && clases.as_ref().is_none_or(|c| c.0 != i)
+            {
+                let abierto = self.abiertos.get(i).copied().unwrap_or_default();
+                clases = Some((i, resaltado::renglon(l, self.texto.linea(i), abierto).0));
+            }
             let marca = tramo.filter(|(a, b)| i >= a.linea && i <= b.linea).map(|(a, b)| {
                 let desde = if i == a.linea { self.texto.visual(i, a.columna) } else { 0 };
                 // El salto de renglón elegido se ve como una columna más.
@@ -642,38 +1052,77 @@ impl Editor<'_> {
                 };
                 (desde, hasta)
             });
-            let cursor = (app.foco && i == self.cursor.linea && self.buscando.is_none())
-                .then(|| self.texto.visual(i, self.cursor.columna));
-            let mut letras = self.texto.a_la_vista(i, self.izquierda, columnas);
-            let largo = letras.chars().count();
-            letras.extend(core::iter::repeat_n(' ', columnas - largo.min(columnas)));
-            let celdas = letras
-                .chars()
-                .enumerate()
-                .map(|(k, c)| {
-                    let v = self.izquierda + k;
-                    if cursor == Some(v) {
+            let cursor = (foco && del_cursor && self.buscando.is_none()).then(|| self.texto.visual(i, self.cursor.columna));
+            let parejas: Vec<usize> = par.iter().flatten().filter(|p| p.linea == i).map(|p| self.texto.visual(i, p.columna)).collect();
+            let vistas = self.texto.columnas(i, desde, columnas);
+            let fondo = if del_cursor && self.opciones.renglon_actual { actual } else { 0 };
+            let celdas = (0..columnas)
+                .map(|k| {
+                    let v = desde + k;
+                    let (mut c, mut color) = (' ', t.texto);
+                    if let Some(&(x, columna, primera)) = vistas.get(k) {
+                        if let Some(clase) = clases.as_ref().and_then(|c| c.1.get(columna)) {
+                            color = self.opciones.colores[*clase as usize];
+                        }
+                        c = if x == '\t' || x.is_control() { ' ' } else { x };
+                        if self.opciones.espacios && (x == ' ' || x == '\t' && primera) {
+                            (c, color) = (if x == ' ' { '·' } else { '»' }, t.tenue);
+                        }
+                    }
+                    if cursor == Some(v) && self.opciones.cursor == Cursor::Bloque {
                         (c, t.fondo, t.acento)
                     } else if marca.is_some_and(|(a, b)| v >= a && v < b) {
-                        (c, t.texto, t.realce)
+                        (c, color, t.realce)
+                    } else if parejas.contains(&v) {
+                        (c, color, mezcla(t.fondo, t.acento))
                     } else {
-                        (c, t.texto, 0)
+                        (c, color, fondo)
                     }
                 })
                 .collect();
             escena.poner(Rect::nuevo(z.texto.x, y, columnas as i32 * em, alto), Pieza::Celdas(celdas));
+            if self.opciones.guias && primera_fila {
+                let sangria = self.texto.linea(i).chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+                let ancho = self.texto.visual(i, sangria);
+                for v in (self.opciones.tabulador..ancho).step_by(self.opciones.tabulador) {
+                    if v >= desde && v < desde + columnas {
+                        escena.fondo(Rect::nuevo(z.texto.x + (v - desde) as i32 * em, y, escena.e, alto), t.realce);
+                    }
+                }
+            }
+            if let Some(v) = cursor.filter(|v| *v >= desde && *v < desde + columnas) {
+                let x = z.texto.x + (v - desde) as i32 * em;
+                let grueso = 2 * escena.e;
+                match self.opciones.cursor {
+                    Cursor::Bloque => {}
+                    Cursor::Raya => escena.fondo(Rect::nuevo(x, y, grueso, alto), t.acento),
+                    Cursor::Subrayado => escena.fondo(Rect::nuevo(x, y + alto - grueso, em, grueso), t.acento),
+                }
+            }
         }
-        self.barra.dibujar(&mut escena, z.barra, self.primera, visibles, self.texto.lineas());
-        let marca = if self.texto.modificado() { "• sin guardar · " } else { "" };
-        let estado = format!(
-            "{}Ln {}, Col {} · {} · {}",
-            marca,
-            self.cursor.linea + 1,
-            self.texto.visual(self.cursor.linea, self.cursor.columna) + 1,
-            self.ruta.as_deref().unwrap_or("sin nombre"),
-            self.estado
-        );
-        escena.texto(z.estado, estado, t.tenue);
+        let guia = self.opciones.columna_guia;
+        let izquierda = if self.opciones.ajuste { 0 } else { self.izquierda };
+        if guia > izquierda && guia - izquierda < columnas {
+            escena.fondo(Rect::nuevo(z.texto.x + (guia - izquierda) as i32 * em, z.texto.y, escena.e, z.texto.alto), t.realce);
+        }
+        self.opciones.lenguajes = lenguajes;
+        self.barra.dibujar(escena, z.barra, self.primera, visibles, self.texto.lineas());
+    }
+
+    fn dibujar(&mut self, app: &mut App) {
+        let mut escena = app.escena();
+        let t = escena.tema;
+        let z = self.zonas(&escena);
+        self.botones().dibujar(&mut escena, z.botones, |_| false);
+        let em = escena.em();
+        if let Some(campo) = &mut self.buscando
+            && !z.buscar.vacio()
+        {
+            escena.texto(Rect::nuevo(em / 2, z.buscar.y, 8 * em, z.buscar.alto), "Buscar:", t.tenue);
+            campo.dibujar(&mut escena, z.buscar, true);
+        }
+        self.dibujar_texto(&mut escena, &z, app.foco);
+        barra_estado(&mut escena, z.estado, self.barra_de_estado(), None);
         if let Some(m) = &self.menu {
             m.dibujar(&mut escena);
         }
@@ -684,6 +1133,16 @@ impl Editor<'_> {
             i.dibujar(&mut escena);
         }
         app.mostrar(escena);
+    }
+
+    /// Cuándo toca guardar solo, si toca.
+    fn guardado_pendiente(&self) -> Option<Instante> {
+        let n = self.opciones.guardar_solo;
+        // Lo del sistema pide super sudo: se guarda a pedido.
+        let se_puede = self.ruta.as_deref().is_some_and(|r| !rutas::dentro(r, "/sistema"))
+            && self.texto.modificado()
+            && self.dialogo.is_none();
+        self.cambiado.filter(|_| n != 0 && se_puede).map(|i| i.mas(Duracion::desde_s(n)))
     }
 }
 
@@ -709,7 +1168,12 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         impresion: None,
         estado: String::new(),
         salir: false,
+        opciones: Opciones::de(&app),
+        sub: 0,
+        abiertos: Vec::new(),
+        cambiado: None,
     };
+    x.texto.tabular(x.opciones.tabulador);
     if let Some(r) = s.argumentos.get(1) {
         x.cargar(rutas::normalizar("/", r));
     }
@@ -717,9 +1181,14 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         let nombre = x.ruta.as_deref().map_or("sin nombre", rutas::nombre);
         app.titular(format!("{}{} — Editor", if x.texto.modificado() { "• " } else { "" }, nombre));
         x.dibujar(&mut app);
-        let plazo = x.dedo.as_ref().map_or(PLAZO_INFINITO, Dedo::plazo);
+        let pendiente = x.guardado_pendiente();
+        let plazo = x.dedo.as_ref().map_or_else(|| pendiente.map_or(PLAZO_INFINITO, Instante::plazo), Dedo::plazo);
         let sucesos = app.esperar(plazo).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;
         x.mirar_dedo();
+        if x.guardado_pendiente().is_some_and(Instante::vencido) {
+            x.cambiado = None;
+            x.guardar(false);
+        }
         if x.salir {
             app.cerrar();
             return Ok(());
@@ -728,7 +1197,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             if *suceso == Suceso::Cerrar {
                 // Con otro diálogo a la vista, primero se contesta ese.
                 if x.dialogo.is_none() {
-                    x.cerrar();
+                    x.cerrar(app.confirmar());
                 }
             } else {
                 x.suceso(suceso, &app);

@@ -22,7 +22,10 @@ use nv::{Error, Puerto};
 use video::cliente::Cliente as Video;
 
 use crate::base::{App, Escena, Imagen};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Campo, Dialogo, IZQUIERDO, Lista, Raton, alto_boton, ancho_desplazamiento, barra_estado, boton, botonera, botonera_en, parte,
+    repartir, todo,
+};
 use crate::dedo::{self, Dedo, Mirada};
 use crate::tv::Reproductor;
 use crate::tv_sonido::{self, Sonido};
@@ -60,6 +63,27 @@ enum Boton {
     Parar,
     Permisos,
     Decidir(Option<Decision>),
+}
+
+const PARTES: [&str; 3] = ["botones", "estado", "contenido"];
+const ATAJOS: [(&str, &str); 1] = [("espacio", "foto")];
+const CADA: u64 = 2000;
+
+/// Lo que la configuración decide de esta ventana.
+#[derive(Default)]
+struct Opciones {
+    /// Qué botones van y en qué orden; sin escribir, todos.
+    botones: Option<Vec<String>>,
+    partes: Vec<&'static str>,
+}
+
+impl Opciones {
+    fn de(app: &App) -> Opciones {
+        Opciones {
+            botones: app.opcion("botones").map(|v| v.split(',').map(|b| String::from(b.trim())).collect()),
+            partes: app.partes(&PARTES),
+        }
+    }
 }
 
 /// Lo que hay que repetir si el dueño permite.
@@ -118,6 +142,7 @@ struct Ventana<'a> {
     lista: Lista,
     /// Cambió lo que hay que vigilar.
     fuentes: bool,
+    opciones: Opciones,
 }
 
 fn mal(r: Rechazo) -> String {
@@ -603,65 +628,99 @@ impl<'a> Ventana<'a> {
         Ok(())
     }
 
-    fn botones(&self) -> Vec<(String, Boton)> {
-        let mut b: Vec<(String, Boton)> = [("Cámara", Vista::Camara), ("Televisión", Vista::Tv), ("Permisos", Vista::Permisos)]
-            .into_iter()
-            .map(|(t, v)| (String::from(t), Boton::Vista(v)))
-            .collect();
+    /// Todos los de la vista: `(nombre, texto, qué)`.
+    fn todos(&self) -> Vec<(&'static str, String, Boton)> {
+        let mut b: Vec<(&'static str, String, Boton)> =
+            [("camara", "Cámara", Vista::Camara), ("tv", "Televisión", Vista::Tv), ("permisos", "Permisos", Vista::Permisos)]
+                .into_iter()
+                .map(|(n, t, v)| (n, String::from(t), Boton::Vista(v)))
+                .collect();
         match self.vista {
             Vista::Camara => {
                 let nombre = self.camaras.get(self.camara).map_or("sin cámaras", |c| c.1.nombre.as_str());
-                b.push((format!("{} ▸", nombre), Boton::Camara));
+                b.push(("dispositivo", format!("{} ▸", nombre), Boton::Camara));
                 if let Some((w, h)) = self.modos.get(self.modo) {
-                    b.push((format!("{}×{} ▸", w, h), Boton::Modo));
+                    b.push(("modo", format!("{}×{} ▸", w, h), Boton::Modo));
                 }
-                b.push((String::from(if self.flujo.is_some() { "Parar" } else { "Ver" }), Boton::Ver));
-                b.push((String::from("Foto"), Boton::Foto));
+                b.push(("ver", String::from(if self.flujo.is_some() { "Parar" } else { "Ver" }), Boton::Ver));
+                b.push(("foto", String::from("Foto"), Boton::Foto));
             }
             Vista::Tv => {
                 let nombre = self.frontales.get(self.frontal).map_or("sin sintonizador", |f| f.1.nombre.as_str());
-                b.push((format!("{} ▸", nombre), Boton::Sintonizador));
+                b.push(("sintonizador", format!("{} ▸", nombre), Boton::Sintonizador));
                 let (sistema, texto) = SISTEMAS[self.sistema % SISTEMAS.len()];
-                b.push((format!("{} ▸", texto), Boton::Sistema));
+                b.push(("sistema", format!("{} ▸", texto), Boton::Sistema));
                 if matches!(sistema, Sistema::DvbS | Sistema::DvbS2) {
-                    b.push((String::from(if self.vertical { "vertical" } else { "horizontal" }), Boton::Polarizacion));
+                    b.push(("polarizacion", String::from(if self.vertical { "vertical" } else { "horizontal" }), Boton::Polarizacion));
                 }
-                b.push((String::from("Sintonizar"), Boton::Sintonizar));
-                b.push((String::from("Programas"), Boton::Programas));
+                b.push(("sintonizar", String::from("Sintonizar"), Boton::Sintonizar));
+                b.push(("programas", String::from("Programas"), Boton::Programas));
                 if self.ts.is_some() {
-                    b.push((String::from("Parar"), Boton::Parar));
+                    b.push(("parar", String::from("Parar"), Boton::Parar));
                 }
             }
             Vista::Permisos => {
-                b.push((String::from("Ver permisos"), Boton::Permisos));
-                for (t, d) in [
-                    ("Permitir", Some(Decision::Permitir)),
-                    ("Negar", Some(Decision::Negar)),
-                    ("Preguntar", Some(Decision::Preguntar)),
-                    ("Olvidar", None),
+                b.push(("ver_permisos", String::from("Ver permisos"), Boton::Permisos));
+                for (n, t, d) in [
+                    ("permitir", "Permitir", Some(Decision::Permitir)),
+                    ("negar", "Negar", Some(Decision::Negar)),
+                    ("preguntar", "Preguntar", Some(Decision::Preguntar)),
+                    ("olvidar", "Olvidar", None),
                 ] {
-                    b.push((String::from(t), Boton::Decidir(d)));
+                    b.push((n, String::from(t), Boton::Decidir(d)));
                 }
             }
         }
         b
     }
 
+    /// Los que se ven, en su orden.
+    fn botones(&self) -> Vec<(&'static str, String, Boton)> {
+        let todos = self.todos();
+        match &self.opciones.botones {
+            None => todos,
+            Some(v) => v.iter().filter_map(|n| todos.iter().find(|b| b.0 == n).cloned()).collect(),
+        }
+    }
+
+    /// Lo que pida un atajo o un clic, esté o no su botón.
+    fn pedida(&mut self, nombre: &str) {
+        if nombre == "ver_programa" {
+            if self.vista == Vista::Tv {
+                self.ver_programa(self.lista.elegido);
+            }
+        } else if let Some(b) = self.todos().into_iter().find(|b| b.0 == nombre) {
+            self.pulsar(b.2);
+        }
+    }
+
     /// Los botones, el campo de la frecuencia, la lista y lo que queda.
     fn partes(&self, escena: &Escena) -> (Vec<(Rect, String, Boton)>, Rect, Rect, Rect, Rect) {
         let botones = self.botones();
-        let textos: Vec<&str> = botones.iter().map(|b| b.0.as_str()).collect();
-        let (rectangulos, mut y) = botonera(escena, &textos);
-        let botones = rectangulos.into_iter().zip(botones).map(|(r, (t, b))| (r, t, b)).collect();
+        let textos: Vec<String> = botones.iter().map(|b| escena.estilos.rotulo(&b.1).into_owned()).collect();
         let (em, renglon) = (escena.em(), escena.renglon());
-        let estado = Rect::nuevo(em, y, escena.ancho - 2 * em, renglon);
-        y += renglon + em / 2;
+        let l = repartir(&self.opciones.partes, todo(escena), |p| match p {
+            "botones" => botonera(escena, &textos).1,
+            "estado" => renglon + em / 2,
+            _ => 0,
+        });
+        let franja = parte(&l, "botones");
+        let botones = if franja.vacio() {
+            Vec::new()
+        } else {
+            botonera_en(escena, &textos, franja.y).0.into_iter().zip(botones).map(|(r, (_, t, b))| (r, t, b)).collect()
+        };
+        let p = parte(&l, "estado");
+        let estado = if p.vacio() { p } else { Rect::nuevo(em, p.y, escena.ancho - 2 * em, renglon) };
+        let contenido = parte(&l, "contenido");
+        let mut y = contenido.y;
         let mut campo = Rect::default();
-        if self.vista == Vista::Tv {
-            campo = Rect::nuevo(em, y, 14 * em, 24 * escena.e);
-            y += 24 * escena.e + em / 2;
+        if self.vista == Vista::Tv && !contenido.vacio() {
+            let alto = alto_boton(escena);
+            campo = Rect::nuevo(em, y, 14 * em, alto);
+            y += alto + em / 2;
         }
-        let resto = Rect::nuevo(em / 2, y, escena.ancho - em, (escena.alto - y - em / 2).max(0));
+        let resto = Rect::nuevo(em / 2, y, escena.ancho - em, (contenido.abajo() - y - em / 2).max(0));
         let (lista, imagen) = match self.vista {
             Vista::Camara => (Rect::default(), resto),
             Vista::Tv => {
@@ -691,7 +750,7 @@ impl<'a> Ventana<'a> {
         for (r, texto, b) in &botones {
             boton(&mut escena, *r, texto, matches!(b, Boton::Vista(v) if *v == self.vista));
         }
-        escena.texto(estado, self.estado.clone(), t.acento);
+        barra_estado(&mut escena, estado, self.estado.clone(), Some(t.acento));
         if self.vista == Vista::Tv {
             self.frecuencia.dibujar(&mut escena, campo, self.escribiendo);
             let ayuda = Rect::nuevo(campo.derecha() + escena.em(), campo.y, 12 * escena.em(), campo.alto);
@@ -699,7 +758,7 @@ impl<'a> Ventana<'a> {
         }
         let total = self.filas();
         if self.vista != Vista::Camara {
-            self.lista.ajustar(total, Lista::visibles(area, escena.renglon()));
+            self.lista.ajustar(total, Lista::visibles(area, escena.alto_fila()));
             let (vista, programas, permisos) = (self.vista, &self.programas, &self.permisos);
             self.lista.dibujar(&mut escena, area, total, |e, i, r| {
                 let texto = match vista {
@@ -723,7 +782,7 @@ impl<'a> Ventana<'a> {
                 };
                 e.texto(r.encoger(e.em() / 2), texto.unwrap_or_default(), color);
             });
-            if total == 0 {
+            if total == 0 && !area.vacio() {
                 let vacio = if self.vista == Vista::Tv {
                     "Sin programas"
                 } else {
@@ -734,6 +793,7 @@ impl<'a> Ventana<'a> {
         }
         if let Some(i) = &self.imagen
             && self.vista != Vista::Permisos
+            && !pantalla.vacio()
         {
             escena.poner(i.caber(pantalla), crate::base::Pieza::Imagen(i.clone()));
         }
@@ -822,20 +882,25 @@ impl<'a> Ventana<'a> {
             }
             return;
         }
+        if let Some(a) = app.atajo(t, &ATAJOS) {
+            return self.pedida(&a);
+        }
         let escena = app.escena();
         let area = self.partes(&escena).3;
-        let (total, visibles) = (self.filas(), Lista::visibles(area, escena.renglon()));
+        let (total, visibles) = (self.filas(), Lista::visibles(area, escena.alto_fila()));
         if self.lista.tecla(t, total, visibles) {
             return;
         }
         if t.es_entrar() && self.vista == Vista::Tv {
             self.ver_programa(self.lista.elegido);
-        } else if t.caracter == Some(' ') && self.vista == Vista::Camara {
-            self.pedir_foto();
         }
     }
 
     fn suceso(&mut self, s: &Suceso, app: &App) {
+        if *s == Suceso::Tema {
+            self.opciones = Opciones::de(app);
+            return;
+        }
         let escena = app.escena();
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, s, &app.esc) {
@@ -855,20 +920,19 @@ impl<'a> Ventana<'a> {
                     }
                 }
                 if m.en(campo) || self.escribiendo {
-                    self.frecuencia.raton(campo, escena.e, m);
+                    self.frecuencia.raton(campo, escena.em(), m);
                 }
                 if self.vista != Vista::Camara {
                     let total = self.filas();
-                    if let Some(clic) = self.lista.raton(area, escena.renglon(), escena.e, total, m)
-                        && clic.doble
-                        && self.vista == Vista::Tv
-                    {
-                        self.ver_programa(self.lista.elegido);
+                    let barra = ancho_desplazamiento(&escena);
+                    if let Some(c) = self.lista.raton(area, escena.alto_fila(), barra, total, m) {
+                        let doble = if self.vista == Vista::Tv { "ver_programa" } else { "" };
+                        self.pedida(&app.clic(&c, ["", doble, "", ""]));
                     }
                 }
             }
             Suceso::Rueda { pasos, .. } => {
-                let visibles = Lista::visibles(area, escena.renglon());
+                let visibles = Lista::visibles(area, escena.alto_fila());
                 self.lista.rueda(*pasos, self.filas(), visibles);
             }
             _ => {}
@@ -878,6 +942,7 @@ impl<'a> Ventana<'a> {
     /// Un puerto con todo lo que hay que vigilar ahora.
     fn puerto(&self, app: &App) -> Result<Puerto, String> {
         let puerto = Puerto::crear().map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
+        app.observar(&puerto, 4).map_err(|e| format!("no se pudo esperar: {}", e.nombre()))?;
         let fuentes = [
             Some(&app.v.sucesos),
             self.flujo.as_ref().map(|f| &f.sucesos.canal),
@@ -926,20 +991,24 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         dedo: None,
         lista: Lista::default(),
         fuentes: false,
+        opciones: Opciones::de(&app),
     };
+    if let Some(f) = app.opcion("frecuencia") {
+        x.frecuencia = Campo::nuevo(f);
+    }
     x.medir();
     if x.camaras.is_empty() {
         x.estado = String::from("No se ve ninguna cámara todavía");
-    } else {
+    } else if app.si("ver_al_abrir", true) {
         x.ver();
     }
     let mut puerto = x.puerto(&app)?;
     x.fuentes = false;
-    let mut proxima = Instante::ahora().mas(Duracion::desde_s(2));
+    let mut proxima = Instante::ahora().mas(app.cada(CADA));
     loop {
         if proxima.vencido() {
             x.medir();
-            proxima = Instante::ahora().mas(Duracion::desde_s(2));
+            proxima = Instante::ahora().mas(app.cada(CADA));
         }
         x.dibujar(&mut app);
         if x.fuentes {

@@ -18,20 +18,34 @@ use dibujo::Rect;
 use entorno::sesion::{self, Sesion};
 use entorno::ventanas::{Escritorio, Suceso};
 use nv::interfaz::{PLAZO_INFINITO, modo_espera, senales};
-use nv::tiempo::{Duracion, plazo_en};
+use nv::tiempo::plazo_en;
 use nv::{Canal, Error, Puerto};
 
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Botones, Campo, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, barra_estado, parte, repartir, todo,
+};
 
-const BOTONES: [&str; 12] = [
-    "Encender o apagar", "Visible", "Buscar", "Emparejar", "Conectar", "Desconectar", "Olvidar", "Enviar archivo", "Recibir", "Parar",
-    "Usar su red", "Darle red",
+const BOTONES: [(&str, &str); 12] = [
+    ("encender", "Encender o apagar"),
+    ("visible", "Visible"),
+    ("buscar", "Buscar"),
+    ("emparejar", "Emparejar"),
+    ("conectar", "Conectar"),
+    ("desconectar", "Desconectar"),
+    ("olvidar", "Olvidar"),
+    ("enviar", "Enviar archivo"),
+    ("recibir", "Recibir"),
+    ("parar", "Parar"),
+    ("usar_red", "Usar su red"),
+    ("dar_red", "Darle red"),
 ];
+const PARTES: [&str; 5] = ["botones", "estado", "lista", "mensaje", "error"];
 const VENTANA: u64 = 1;
 const AVISOS: u64 = 2;
+const CAMBIOS: u64 = 3;
 /// Cada cuánto se mira un trabajo en curso.
-const CADA: Duracion = Duracion::desde_ms(400);
+const CADA: u64 = 400;
 const RENGLONES: i32 = 2;
 
 enum Para {
@@ -51,26 +65,43 @@ struct Vista<'a> {
     /// El aparato con un trabajo de archivos en curso y si es recibir.
     trabajo: Option<(Direccion, bool)>,
     dialogo: Option<(Dialogo, Para)>,
+    botones: Botones,
+    partes: Vec<&'static str>,
 }
 
 struct Zonas {
-    botones: Vec<Rect>,
+    botones: Rect,
     estado: Rect,
     lista: Rect,
     mensaje: Rect,
     error: Rect,
 }
 
-fn zonas(escena: &Escena) -> Zonas {
+fn zonas(escena: &Escena, v: &Vista<'_>) -> Zonas {
     let (em, r) = (escena.em(), escena.renglon());
-    let (botones, y) = botonera(escena, &BOTONES);
-    let ancho = escena.ancho - em;
-    let estado = Rect::nuevo(em / 2, y, ancho, r);
-    let error = Rect::nuevo(em / 2, escena.alto - r - em / 2, ancho, r);
-    let mensaje = Rect::nuevo(em / 2, error.y - r, ancho, r);
-    let arriba = estado.abajo() + em / 2;
-    let lista = Rect::nuevo(em / 2, arriba, ancho, mensaje.y - arriba - em / 2);
-    Zonas { botones, estado, lista, mensaje, error }
+    let alto = |p: &str| match p {
+        "botones" => v.botones.alto(escena),
+        "estado" => r + em / 2,
+        "mensaje" => r,
+        "error" => r + em / 2,
+        _ => 0,
+    };
+    let l = repartir(&v.partes, todo(escena), alto);
+    let dentro = |p: &str, aire: i32| {
+        let p = parte(&l, p);
+        if p.vacio() { p } else { Rect::nuevo(em / 2, p.y, escena.ancho - em, (p.alto - aire).max(0)) }
+    };
+    Zonas {
+        botones: parte(&l, "botones"),
+        estado: dentro("estado", em / 2),
+        lista: dentro("lista", em / 2),
+        mensaje: dentro("mensaje", 0),
+        error: dentro("error", em / 2),
+    }
+}
+
+fn alto_aparato(escena: &Escena) -> i32 {
+    RENGLONES * escena.renglon().max(1)
 }
 
 impl Vista<'_> {
@@ -147,31 +178,38 @@ impl Vista<'_> {
         }
     }
 
-    fn apretado(&mut self, i: usize) {
+    fn opciones(&mut self, app: &App) {
+        (self.botones, self.partes) = (Botones::nuevos(app, &BOTONES, &[]), app.partes(&PARTES));
+    }
+
+    fn apretado(&mut self, accion: &str) {
+        if !BOTONES.iter().any(|b| b.0 == accion) {
+            return;
+        }
         self.error.clear();
-        match i {
-            0 => self.fijar("bluetooth.encendido", !self.estado.encendido),
-            1 => self.fijar("bluetooth.visible", !self.estado.visible),
-            2 => {
+        match accion {
+            "encender" => self.fijar("bluetooth.encendido", !self.estado.encendido),
+            "visible" => self.fijar("bluetooth.visible", !self.estado.visible),
+            "buscar" => {
                 let r = self.bt.buscar(!self.estado.buscando);
                 self.dicho(r);
             }
-            3..=6 => {
+            "emparejar" | "conectar" | "desconectar" | "olvidar" => {
                 let Some(d) = self.elegido() else { return };
-                let r = match i {
-                    3 => self.bt.emparejar(d),
-                    4 => self.bt.conectar(d),
-                    5 => self.bt.desconectar(d),
+                let r = match accion {
+                    "emparejar" => self.bt.emparejar(d),
+                    "conectar" => self.bt.conectar(d),
+                    "desconectar" => self.bt.desconectar(d),
                     _ => self.bt.olvidar(d),
                 };
-                if i == 3 && r.is_ok() {
+                if accion == "emparejar" && r.is_ok() {
                     self.mensaje = String::from("emparejando…");
                 }
                 self.dicho(r);
             }
-            7 | 8 => {
+            "enviar" | "recibir" => {
                 let Some(d) = self.elegido() else { return };
-                let (titulo, texto, inicial, para) = if i == 7 {
+                let (titulo, texto, inicial, para) = if accion == "enviar" {
                     ("Enviar archivo", "Ruta del archivo a enviar:", "", Para::Enviar(d))
                 } else {
                     ("Recibir archivos", "Carpeta donde guardar lo que mande:", "/", Para::Recibir(d))
@@ -179,13 +217,13 @@ impl Vista<'_> {
                 let dialogo = Dialogo::nuevo(titulo, texto, Some(Campo::nuevo(inicial)), &["Seguir", "Cancelar"]);
                 self.dialogo = Some((dialogo, para));
             }
-            10 | 11 => {
+            "usar_red" | "dar_red" => {
                 let Some(d) = self.elegido() else { return };
                 // «Usar su red» otra vez la deja.
                 let ya = self.bt.perfil("red", d, b"estado").is_ok_and(|r| r.starts_with(b"conectada"));
-                let pedido: &[u8] = match i {
-                    10 if ya => b"desconectar",
-                    10 => b"conectar",
+                let pedido: &[u8] = match accion {
+                    "usar_red" if ya => b"desconectar",
+                    "usar_red" => b"conectar",
                     _ => b"compartir",
                 };
                 match self.bt.perfil("red", d, pedido) {
@@ -269,29 +307,39 @@ impl Vista<'_> {
     }
 
     fn suceso(&mut self, x: &Suceso, app: &App) {
+        if *x == Suceso::Tema {
+            return self.opciones(app);
+        }
         let escena = app.escena();
-        let z = zonas(&escena);
+        let z = zonas(&escena, self);
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, x, &app.esc) {
                 self.contestar(b);
             }
             return;
         }
-        let alto = RENGLONES * escena.renglon();
+        let alto = alto_aparato(&escena);
         let visibles = Lista::visibles(z.lista, alto);
         match x {
             Suceso::Tecla(t) if t.presionada => {
-                self.lista.tecla(t, self.aparatos.len(), visibles);
+                if let Some(a) = app.atajo(t, &[]) {
+                    self.apretado(&a);
+                } else {
+                    self.lista.tecla(t, self.aparatos.len(), visibles);
+                }
             }
             Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.aparatos.len(), visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
                 if m.pulsado(IZQUIERDO)
-                    && let Some(i) = z.botones.iter().position(|r| m.en(*r))
+                    && let Some(a) = self.botones.en(&escena, z.botones, m)
                 {
-                    return self.apretado(i);
+                    return self.apretado(a);
                 }
-                self.lista.raton(z.lista, alto, escena.e, self.aparatos.len(), m);
+                let barra = ancho_desplazamiento(&escena);
+                if let Some(c) = self.lista.raton(z.lista, alto, barra, self.aparatos.len(), m) {
+                    self.apretado(&app.clic(&c, [""; 4]));
+                }
             }
             _ => {}
         }
@@ -300,18 +348,15 @@ impl Vista<'_> {
     fn dibujar(&mut self, app: &mut App) {
         let mut escena = app.escena();
         let t = escena.tema;
-        let z = zonas(&escena);
+        let z = zonas(&escena, self);
         let (em, r) = (escena.em(), escena.renglon());
-        for (i, (rect, texto)) in z.botones.iter().zip(BOTONES).enumerate() {
-            let marcado = match i {
-                0 => self.estado.encendido,
-                1 => self.estado.visible,
-                2 => self.estado.buscando,
-                9 => self.trabajo.is_some(),
-                _ => false,
-            };
-            boton(&mut escena, *rect, texto, marcado);
-        }
+        self.botones.dibujar(&mut escena, z.botones, |a| match a {
+            "encender" => self.estado.encendido,
+            "visible" => self.estado.visible,
+            "buscar" => self.estado.buscando,
+            "parar" => self.trabajo.is_some(),
+            _ => false,
+        });
         let cabecera = if self.estado.listo {
             let buscando = if self.estado.buscando { " · buscando…" } else { "" };
             format!("«{}» {}{buscando}", self.estado.nombre, self.estado.direccion)
@@ -320,16 +365,17 @@ impl Vista<'_> {
         } else {
             self.estado.problema.clone()
         };
-        escena.texto(z.estado, cabecera, t.tenue);
-        let alto = RENGLONES * r;
+        barra_estado(&mut escena, z.estado, cabecera, None);
+        let alto = alto_aparato(&escena);
         let visibles = Lista::visibles(z.lista, alto);
         self.lista.ajustar(self.aparatos.len(), visibles);
         for (n, i) in (self.lista.primero..self.aparatos.len()).take(visibles).enumerate() {
+            if z.lista.vacio() {
+                break;
+            }
             let Some(a) = self.aparatos.get(i) else { break };
             let fila = Rect::nuevo(z.lista.x, z.lista.y + n as i32 * alto, z.lista.ancho, alto);
-            if i == self.lista.elegido {
-                escena.redondo(fila, t.realce);
-            }
+            Lista::renglon(&mut escena, fila, i == self.lista.elegido);
             let texto = Rect::nuevo(fila.x + em, fila.y, fila.ancho - 2 * em, r);
             escena.texto(texto, presentacion::nombre(a), t.texto);
             let abajo = format!("{}  {}", a.direccion, presentacion::situacion(a));
@@ -359,15 +405,19 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         error: String::new(),
         trabajo: None,
         dialogo: None,
+        botones: Botones::default(),
+        partes: Vec::new(),
     };
+    x.opciones(&app);
     x.cargar();
     let falla = |e: Error| format!("no se pudo esperar: {}", e.nombre());
     let puerto = Puerto::crear().map_err(falla)?;
     puerto.observar(app.v.sucesos.manija(), VENTANA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
     puerto.observar(avisos.0.manija(), AVISOS, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+    app.observar(&puerto, CAMBIOS).map_err(falla)?;
     loop {
         x.dibujar(&mut app);
-        let plazo = if x.trabajo.is_some() { plazo_en(CADA) } else { PLAZO_INFINITO };
+        let plazo = if x.trabajo.is_some() { plazo_en(app.cada(CADA)) } else { PLAZO_INFINITO };
         match puerto.esperar_uno(plazo) {
             Ok(_) | Err(Error::PlazoVencido) => {}
             Err(e) => return Err(falla(e)),

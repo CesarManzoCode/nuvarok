@@ -15,10 +15,12 @@ use dibujo::Rect;
 use entorno::sesion::Sesion;
 use entorno::ventanas::{Escritorio, Suceso};
 use impresion::Cliente;
-use nv::tiempo::{Duracion, Instante};
+use nv::tiempo::Instante;
 
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Botones, Campo, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, barra_estado, parte, repartir, todo,
+};
 use crate::imprimir::{self, Impresion, MAX_DOCUMENTO};
 
 /// La página escaneada más grande que se guarda.
@@ -74,34 +76,56 @@ struct Ventana<'s> {
     escaneo: Option<u32>,
     dialogo: Option<(Dialogo, Para)>,
     impresion: Option<Impresion>,
+    /// Los de cada vista, según su orden.
+    botones: Vec<(Vista, Botones)>,
+    partes: Vec<&'static str>,
 }
 
-fn botones(vista: Vista) -> Vec<(&'static str, Que)> {
-    let mut v = alloc::vec![
-        ("Impresoras", Que::Ver(Vista::Impresoras)),
-        ("Escáneres", Que::Ver(Vista::Escaneres)),
-        ("Trabajos", Que::Ver(Vista::Trabajos)),
-    ];
-    match vista {
-        Vista::Impresoras => v.extend([
-            ("Buscar en la red", Que::Buscar),
-            ("Agregar", Que::Agregar),
-            ("Imprimir archivo", Que::Archivo),
-            ("Estado", Que::Estado),
-            ("Predeterminada", Que::Predeterminada),
-            ("Ajustar", Que::Ajustar),
-            ("Quitar", Que::Quitar),
-        ]),
-        Vista::Escaneres => v.extend([
-            ("Buscar en la red", Que::Buscar),
-            ("Agregar", Que::Agregar),
-            ("Escanear", Que::Escanear),
-            ("Estado", Que::Estado),
-            ("Quitar", Que::Quitar),
-        ]),
-        Vista::Trabajos => v.push(("Cancelar trabajo", Que::CancelarTrabajo)),
+const BOTONES: [(&str, &str); 12] = [
+    ("impresoras", "Impresoras"),
+    ("escaneres", "Escáneres"),
+    ("trabajos", "Trabajos"),
+    ("buscar", "Buscar en la red"),
+    ("agregar", "Agregar"),
+    ("imprimir", "Imprimir archivo"),
+    ("estado", "Estado"),
+    ("predeterminada", "Predeterminada"),
+    ("ajustar", "Ajustar"),
+    ("escanear", "Escanear"),
+    ("quitar", "Quitar"),
+    ("cancelar", "Cancelar trabajo"),
+];
+const PARTES: [&str; 3] = ["botones", "lista", "estado"];
+const CADA: u64 = 2000;
+
+fn que(accion: &str) -> Option<Que> {
+    Some(match accion {
+        "impresoras" => Que::Ver(Vista::Impresoras),
+        "escaneres" => Que::Ver(Vista::Escaneres),
+        "trabajos" => Que::Ver(Vista::Trabajos),
+        "buscar" => Que::Buscar,
+        "agregar" => Que::Agregar,
+        "imprimir" => Que::Archivo,
+        "estado" => Que::Estado,
+        "predeterminada" => Que::Predeterminada,
+        "ajustar" => Que::Ajustar,
+        "escanear" => Que::Escanear,
+        "quitar" => Que::Quitar,
+        "cancelar" => Que::CancelarTrabajo,
+        _ => return None,
+    })
+}
+
+/// Si ese botón va en esa vista.
+fn toca(vista: Vista, accion: &str) -> bool {
+    match accion {
+        "impresoras" | "escaneres" | "trabajos" => true,
+        "buscar" | "agregar" | "estado" | "quitar" => vista != Vista::Trabajos,
+        "imprimir" | "predeterminada" | "ajustar" => vista == Vista::Impresoras,
+        "escanear" => vista == Vista::Escaneres,
+        "cancelar" => vista == Vista::Trabajos,
+        _ => false,
     }
-    v
 }
 
 /// El valor de `clave=` en una línea, hasta donde empieza `hasta`.
@@ -150,6 +174,21 @@ fn extension(tipo: &str) -> &'static str {
 }
 
 impl Ventana<'_> {
+    fn opciones(&mut self, app: &App) {
+        self.botones = [Vista::Impresoras, Vista::Escaneres, Vista::Trabajos]
+            .into_iter()
+            .map(|v| {
+                let suyos: Vec<_> = BOTONES.iter().copied().filter(|b| toca(v, b.0)).collect();
+                (v, Botones::nuevos(app, &suyos, &[]))
+            })
+            .collect();
+        self.partes = app.partes(&PARTES);
+    }
+
+    fn botones(&self) -> Option<&Botones> {
+        self.botones.iter().find(|b| b.0 == self.vista).map(|b| &b.1)
+    }
+
     fn orden(&mut self, linea: &str) -> Option<String> {
         match self.cliente.orden(linea) {
             Ok(t) => Some(t),
@@ -193,7 +232,8 @@ impl Ventana<'_> {
         self.dialogo = Some((d, para));
     }
 
-    fn pulsar(&mut self, que: Que, app: &mut App) {
+    fn pulsar(&mut self, accion: &str, app: &mut App) {
+        let Some(que) = que(accion).filter(|_| toca(self.vista, accion)) else { return };
         match que {
             Que::Ver(v) => {
                 self.vista = v;
@@ -252,6 +292,9 @@ impl Ventana<'_> {
             }
             Que::Quitar => {
                 let Some(n) = self.elegida() else { return };
+                if !app.confirmar() {
+                    return self.contestar(0, String::new(), Para::Quitar(n));
+                }
                 let d = Dialogo::nuevo("Quitar", format!("¿Quitar «{}»?", n), None, &["Quitar", "Cancelar"]);
                 self.dialogo = Some((d, Para::Quitar(n)));
             }
@@ -415,16 +458,25 @@ impl Ventana<'_> {
         }
     }
 
-    fn zonas(&self, escena: &Escena) -> (Vec<Rect>, Rect, Rect) {
-        let textos: Vec<&str> = botones(self.vista).iter().map(|b| b.0).collect();
+    fn zonas(&self, escena: &Escena) -> (Rect, Rect, Rect) {
         let (em, r) = (escena.em(), escena.renglon());
-        let (rects, alto) = botonera(escena, &textos);
-        let estado = Rect::nuevo(em / 2, escena.alto - r - em / 2, escena.ancho - em, r);
-        let lista = Rect::nuevo(em / 2, alto, escena.ancho - em, (estado.y - alto - em / 2).max(r));
-        (rects, lista, estado)
+        let alto = |p: &str| match p {
+            "botones" => self.botones().map_or(0, |b| b.alto(escena)),
+            "estado" => r + em / 2,
+            _ => 0,
+        };
+        let l = repartir(&self.partes, todo(escena), alto);
+        let dentro = |p: &str| {
+            let p = parte(&l, p);
+            if p.vacio() { p } else { Rect::nuevo(em / 2, p.y, escena.ancho - em, (p.alto - em / 2).max(0)) }
+        };
+        (parte(&l, "botones"), dentro("lista"), dentro("estado"))
     }
 
     fn suceso(&mut self, x: &Suceso, app: &mut App) {
+        if *x == Suceso::Tema {
+            return self.opciones(app);
+        }
         let escena = app.escena();
         if let Some(i) = &mut self.impresion {
             match i.suceso(&escena, x, &app.esc) {
@@ -445,26 +497,30 @@ impl Ventana<'_> {
             }
             return;
         }
-        let (rects, lista, _) = self.zonas(&escena);
-        let r = escena.renglon();
+        let (botones, lista, _) = self.zonas(&escena);
+        let r = escena.alto_fila();
         let visibles = Lista::visibles(lista, r);
         let total = self.filas.len();
         match x {
             Suceso::Tecla(t) if t.presionada => {
-                self.lista.tecla(t, total, visibles);
+                if let Some(a) = app.atajo(t, &[]) {
+                    self.pulsar(&a, app);
+                } else {
+                    self.lista.tecla(t, total, visibles);
+                }
             }
             Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, total, visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
                 if m.pulsado(IZQUIERDO)
-                    && let Some(i) = rects.iter().position(|b| m.en(*b))
+                    && let Some(a) = self.botones().and_then(|b| b.en(&escena, botones, m))
                 {
-                    if let Some(&(_, que)) = botones(self.vista).get(i) {
-                        self.pulsar(que, app);
-                    }
-                    return;
+                    return self.pulsar(a, app);
                 }
-                self.lista.raton(lista, r, escena.e, total, m);
+                let barra = ancho_desplazamiento(&escena);
+                if let Some(c) = self.lista.raton(lista, r, barra, total, m) {
+                    self.pulsar(&app.clic(&c, [""; 4]), app);
+                }
             }
             _ => {}
         }
@@ -473,19 +529,20 @@ impl Ventana<'_> {
     fn dibujar(&mut self, app: &mut App) {
         let mut escena = app.escena();
         let t = escena.tema;
-        let (rects, lista, estado) = self.zonas(&escena);
-        for (rect, (texto, que)) in rects.iter().zip(botones(self.vista)) {
-            boton(&mut escena, *rect, texto, que == Que::Ver(self.vista));
+        let (botones, lista, estado) = self.zonas(&escena);
+        let vista = self.vista;
+        if let Some(b) = self.botones() {
+            b.dibujar(&mut escena, botones, |a| que(a) == Some(Que::Ver(vista)));
         }
         let (em, r) = (escena.em(), escena.renglon());
-        self.lista.ajustar(self.filas.len(), Lista::visibles(lista, r));
+        self.lista.ajustar(self.filas.len(), Lista::visibles(lista, escena.alto_fila()));
         let filas = &self.filas;
         self.lista.dibujar(&mut escena, lista, filas.len(), |escena, i, rect| {
             if let Some(f) = filas.get(i) {
-                escena.texto(Rect::nuevo(rect.x + em / 2, rect.y, rect.ancho - em, rect.alto), f.texto.as_str(), t.texto);
+                escena.texto(Rect::nuevo(rect.x + em / 2, rect.y, rect.ancho - em, rect.alto), f.texto.as_str(), escena.tema.texto);
             }
         });
-        if filas.is_empty() {
+        if filas.is_empty() && !lista.vacio() {
             let vacio = match self.vista {
                 Vista::Impresoras => "No hay impresoras: enchufe una, búsquela en la red o agregue su dirección",
                 Vista::Escaneres => "No hay escáneres: enchufe uno, búsquelo en la red o agregue su dirección",
@@ -493,7 +550,7 @@ impl Ventana<'_> {
             };
             escena.texto(Rect::nuevo(lista.x + em / 2, lista.y, lista.ancho - em, r), vacio, t.tenue);
         }
-        escena.texto(estado, self.estado.to_string(), t.tenue);
+        barra_estado(&mut escena, estado, self.estado.to_string(), None);
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
@@ -518,13 +575,16 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         escaneo: None,
         dialogo: None,
         impresion: None,
+        botones: Vec::new(),
+        partes: Vec::new(),
     };
+    x.opciones(&app);
     let mut proxima = Instante::ahora();
     loop {
         if proxima.vencido() {
             x.medir();
             x.mirar_escaneo();
-            proxima = Instante::ahora().mas(Duracion::desde_s(2));
+            proxima = Instante::ahora().mas(app.cada(CADA));
         }
         x.dibujar(&mut app);
         let sucesos = app.esperar(proxima.plazo()).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;

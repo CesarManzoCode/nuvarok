@@ -192,11 +192,14 @@ pub struct Tema {
     pub alias: &'static [(&'static str, &'static str)],
     /// Acciones que este tema agrega: `(forma, explicación)`.
     pub acciones: &'static [(&'static str, &'static str)],
+    /// Texto, todo comentado, que sigue en el archivo personal: para el tema
+    /// cuyas claves son de secciones de otro.
+    pub ejemplo: &'static str,
 }
 
 impl Tema {
     pub const fn nuevo(archivo: &'static str, para: &'static str, personal: bool, secciones: &'static [Seccion]) -> Tema {
-        Tema { archivo, para, personal, secciones, alias: &[], acciones: &[] }
+        Tema { archivo, para, personal, secciones, alias: &[], acciones: &[], ejemplo: "" }
     }
 
     pub const fn con_alias(mut self, alias: &'static [(&'static str, &'static str)]) -> Tema {
@@ -207,6 +210,15 @@ impl Tema {
     pub const fn con_acciones(mut self, acciones: &'static [(&'static str, &'static str)]) -> Tema {
         self.acciones = acciones;
         self
+    }
+
+    pub const fn con_ejemplo(mut self, ejemplo: &'static str) -> Tema {
+        self.ejemplo = ejemplo;
+        self
+    }
+
+    pub fn vacio(&self) -> bool {
+        self.secciones.is_empty() && self.ejemplo.is_empty()
     }
 
     /// El archivo sin `.txt`.

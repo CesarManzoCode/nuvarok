@@ -17,11 +17,15 @@ use nv::{Error, Puerto};
 
 use crate::dedo::{self, Dedo, Mirada};
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Botones, Campo, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, barra_estado, medidor, parte, repartir, todo,
+};
 
-const BOTONES: [&str; 3] = ["Instalar", "Quitar", "Actualizar"];
+const BOTONES: [(&str, &str); 3] = [("instalar", "Instalar"), ("quitar", "Quitar"), ("actualizar", "Actualizar")];
+const PARTES: [&str; 5] = ["botones", "lista", "avance", "medidor", "estado"];
 const VENTANA: u64 = 1;
 const PROGRESO: u64 = 2;
+const CAMBIOS: u64 = 3;
 
 enum Para {
     Quitar(String),
@@ -40,29 +44,47 @@ struct Vista {
     dialogo: Option<(Dialogo, Para)>,
     /// La lectura que acompaña al diálogo del super sudo.
     dedo: Option<Dedo>,
+    botones: Botones,
+    partes: Vec<&'static str>,
 }
 
 struct Zonas {
-    botones: Vec<Rect>,
+    botones: Rect,
     lista: Rect,
     barra: Rect,
     avance: Rect,
     error: Rect,
 }
 
-fn zonas(escena: &Escena) -> Zonas {
+fn zonas(escena: &Escena, v: &Vista) -> Zonas {
     let (em, r) = (escena.em(), escena.renglon());
-    let (botones, y) = botonera(escena, &BOTONES);
-    let ancho = escena.ancho - em;
-    let error = Rect::nuevo(em / 2, escena.alto - r - em / 2, ancho, r);
-    let barra = Rect::nuevo(em / 2, error.y - r / 2 - em / 2, ancho, r / 2);
-    let avance = Rect::nuevo(em / 2, barra.y - r, ancho, r);
-    let lista = Rect::nuevo(em / 2, y, ancho, avance.y - y - em / 2);
-    Zonas { botones, lista, barra, avance, error }
+    let alto = |p: &str| match p {
+        "botones" => v.botones.alto(escena),
+        "avance" => r,
+        "medidor" => r / 2 + em / 2,
+        "estado" => r + em / 2,
+        _ => 0,
+    };
+    let l = repartir(&v.partes, todo(escena), alto);
+    let dentro = |p: &str, aire: i32| {
+        let p = parte(&l, p);
+        if p.vacio() { p } else { Rect::nuevo(em / 2, p.y, escena.ancho - em, (p.alto - aire).max(0)) }
+    };
+    Zonas {
+        botones: parte(&l, "botones"),
+        lista: dentro("lista", em / 2),
+        barra: dentro("medidor", em / 2),
+        avance: dentro("avance", 0),
+        error: dentro("estado", em / 2),
+    }
 }
 
 /// Alto de cada distribución, en renglones de la lista.
 const RENGLONES: i32 = 2;
+
+fn alto_distribucion(escena: &Escena) -> i32 {
+    RENGLONES * escena.renglon().max(1)
+}
 
 impl Vista {
     fn cargar(&mut self, s: &Sesion) {
@@ -153,8 +175,12 @@ impl Vista {
         }
     }
 
-    fn apretado(&mut self, s: &Sesion, i: usize) {
-        if i == 2 {
+    fn opciones(&mut self, app: &App) {
+        (self.botones, self.partes) = (Botones::nuevos(app, &BOTONES, &[]), app.partes(&PARTES));
+    }
+
+    fn hacer(&mut self, s: &Sesion, accion: &str, confirmar: bool) {
+        if accion == "actualizar" {
             self.error.clear();
             return self.cargar(s);
         }
@@ -162,10 +188,13 @@ impl Vista {
         let (id, nombre, situacion) = (d.id.clone(), d.nombre.clone(), d.situacion);
         if self.curso.is_some() || situacion == Situacion::EnCurso {
             self.error = String::from("ya hay un trabajo en curso");
-        } else if i == 0 {
+        } else if accion == "instalar" {
             self.pedir(s, id, false);
+        } else if accion != "quitar" {
         } else if situacion == Situacion::SinInstalar {
             self.error = format!("«{}» no está instalada", nombre);
+        } else if !confirmar {
+            self.pedir(s, id, true);
         } else {
             let texto = format!("Quitar «{}» con todo lo instalado en ella.", nombre);
             let mut d = Dialogo::nuevo("Quitar distribución", texto, None, &["Quitar", "Cancelar"]);
@@ -208,29 +237,39 @@ impl Vista {
     }
 
     fn suceso(&mut self, x: &Suceso, app: &App, s: &Sesion) {
+        if *x == Suceso::Tema {
+            return self.opciones(app);
+        }
         let escena = app.escena();
-        let z = zonas(&escena);
+        let z = zonas(&escena, self);
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, x, &app.esc) {
                 self.contestar(s, b);
             }
             return;
         }
-        let alto = RENGLONES * escena.renglon();
+        let alto = alto_distribucion(&escena);
         let visibles = Lista::visibles(z.lista, alto);
         match x {
             Suceso::Tecla(t) if t.presionada => {
-                self.lista.tecla(t, self.catalogo.len(), visibles);
+                if let Some(a) = app.atajo(t, &[]) {
+                    self.hacer(s, &a, app.confirmar());
+                } else {
+                    self.lista.tecla(t, self.catalogo.len(), visibles);
+                }
             }
             Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.catalogo.len(), visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
                 if m.pulsado(IZQUIERDO)
-                    && let Some(i) = z.botones.iter().position(|r| m.en(*r))
+                    && let Some(a) = self.botones.en(&escena, z.botones, m)
                 {
-                    return self.apretado(s, i);
+                    return self.hacer(s, a, app.confirmar());
                 }
-                self.lista.raton(z.lista, alto, escena.e, self.catalogo.len(), m);
+                let barra = ancho_desplazamiento(&escena);
+                if let Some(c) = self.lista.raton(z.lista, alto, barra, self.catalogo.len(), m) {
+                    self.hacer(s, &app.clic(&c, [""; 4]), app.confirmar());
+                }
             }
             _ => {}
         }
@@ -239,20 +278,16 @@ impl Vista {
     fn dibujar(&mut self, app: &mut App) {
         let mut escena = app.escena();
         let t = escena.tema;
-        let z = zonas(&escena);
+        let z = zonas(&escena, self);
         let (em, r) = (escena.em(), escena.renglon());
-        for (rect, texto) in z.botones.iter().zip(BOTONES) {
-            boton(&mut escena, *rect, texto, false);
-        }
-        let alto = RENGLONES * r;
+        self.botones.dibujar(&mut escena, z.botones, |_| false);
+        let alto = alto_distribucion(&escena);
         let visibles = Lista::visibles(z.lista, alto);
         self.lista.ajustar(self.catalogo.len(), visibles);
         for (n, i) in (self.lista.primero..self.catalogo.len()).take(visibles).enumerate() {
             let Some(d) = self.catalogo.get(i) else { break };
             let fila = Rect::nuevo(z.lista.x, z.lista.y + n as i32 * alto, z.lista.ancho, alto);
-            if i == self.lista.elegido {
-                escena.redondo(fila, t.realce);
-            }
+            Lista::renglon(&mut escena, fila, i == self.lista.elegido);
             let como = match d.situacion {
                 Situacion::SinInstalar => "",
                 Situacion::Lista => " · instalada",
@@ -266,11 +301,9 @@ impl Vista {
         escena.texto(z.avance, self.avance.as_str(), t.texto);
         let (hecho, total) = self.parte;
         if total > 0 {
-            escena.redondo(z.barra, t.realce);
-            let ancho = (u128::from(hecho.min(total)) * z.barra.ancho.max(0) as u128 / u128::from(total)) as i32;
-            escena.redondo(Rect::nuevo(z.barra.x, z.barra.y, ancho, z.barra.alto), t.acento);
+            medidor(&mut escena, z.barra, (u128::from(hecho.min(total)) * 1000 / u128::from(total)) as i64);
         }
-        escena.texto(z.error, self.error.as_str(), t.error);
+        barra_estado(&mut escena, z.error, self.error.as_str(), Some(t.error));
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
@@ -294,10 +327,12 @@ fn empezar(s: &Sesion, id: &str, quitar: bool) -> Result<EnCurso, entorno::Fallo
 pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
     let mut app = App::nueva(esc, "Distribuciones de Linux", 620, 440)?;
     let mut x = Vista::default();
+    x.opciones(&app);
     x.cargar(s);
     let falla = |e: Error| format!("no se pudo esperar: {}", e.nombre());
     let puerto = Puerto::crear().map_err(falla)?;
     puerto.observar(app.v.sucesos.manija(), VENTANA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+    app.observar(&puerto, CAMBIOS).map_err(falla)?;
     let mut observando = false;
     loop {
         if let Some(c) = &x.curso

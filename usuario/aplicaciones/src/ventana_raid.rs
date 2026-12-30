@@ -12,17 +12,26 @@ use entorno::sesion::Sesion;
 use entorno::terminal::tecla;
 use entorno::ventanas::{Escritorio, Suceso};
 use nv::Error;
-use nv::tiempo::{Duracion, Instante};
+use nv::tiempo::Instante;
 
 use biblioteca as nv;
 
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{Botones, Campo, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, parte, repartir, todo};
 
-const BOTONES: [&str; 7] = ["Armar", "Armar para leer", "Soltar", "Dar un disco", "Sacar miembro", "Comprobar", "Mirar otra vez"];
+const BOTONES: [(&str, &str); 7] = [
+    ("armar", "Armar"),
+    ("armar_leer", "Armar para leer"),
+    ("soltar", "Soltar"),
+    ("dar_disco", "Dar un disco"),
+    ("sacar", "Sacar miembro"),
+    ("comprobar", "Comprobar"),
+    ("actualizar", "Mirar otra vez"),
+];
+const PARTES: [&str; 3] = ["botones", "lista", "detalle"];
 /// Cada cuánto se vuelve a mirar mientras un volumen trabaja. Mirar lee de los
 /// discos que no están armados: sin nada en curso solo se hace a pedido.
-const CADA: Duracion = Duracion::desde_s(5);
+const CADA: u64 = 5000;
 
 #[derive(Clone)]
 enum Hacer {
@@ -54,6 +63,9 @@ struct Ventana<'a> {
     aviso: String,
     error: String,
     dialogo: Option<(Dialogo, Pide)>,
+    botones: Botones,
+    partes: Vec<&'static str>,
+    confirmar: bool,
 }
 
 fn tamano(bytes: u64) -> String {
@@ -108,23 +120,36 @@ impl Ventana<'_> {
         t
     }
 
-    /// Los botones y dónde va la lista.
-    fn sitios(&self, escena: &Escena) -> (Vec<Rect>, Rect) {
-        let (rects, abajo) = botonera(escena, &BOTONES);
+    fn opciones(&mut self, app: &App) {
+        (self.botones, self.partes) = (Botones::nuevos(app, &BOTONES, &[]), app.partes(&PARTES));
+        self.confirmar = app.confirmar();
+        self.foco = self.foco.min(self.botones.largo().saturating_sub(1));
+    }
+
+    /// Dónde van los botones, la lista y el detalle.
+    fn sitios(&self, escena: &Escena) -> (Rect, Rect, Rect) {
         let em = escena.em();
         let filas = self.filas.len().clamp(1, 6) as i32;
-        (rects, Rect::nuevo(em, abajo + em, escena.ancho - 2 * em, filas * escena.renglon()))
+        let alto = |p: &str| match p {
+            "botones" => self.botones.alto(escena),
+            "lista" => filas * escena.alto_fila() + em,
+            _ => 0,
+        };
+        let l = repartir(&self.partes, todo(escena), alto);
+        let dentro = |p: &str| {
+            let p = parte(&l, p);
+            if p.vacio() { p } else { Rect::nuevo(em, p.y + em, escena.ancho - 2 * em, (p.alto - em).max(0)) }
+        };
+        (parte(&l, "botones"), dentro("lista"), dentro("detalle"))
     }
 
     fn dibujar(&mut self, app: &mut App) {
         let mut escena = app.escena();
         let t = escena.tema;
-        let (rects, area) = self.sitios(&escena);
-        for (i, (r, texto)) in rects.iter().zip(BOTONES).enumerate() {
-            boton(&mut escena, *r, texto, i == self.foco);
-        }
-        let alto = escena.renglon();
-        self.lista.ajustar(self.filas.len(), Lista::visibles(area, alto));
+        let (botones, area, abajo) = self.sitios(&escena);
+        let enfocado = self.botones.accion(self.foco);
+        self.botones.dibujar(&mut escena, botones, |a| a == enfocado);
+        self.lista.ajustar(self.filas.len(), Lista::visibles(area, escena.alto_fila()));
         let renglones: Vec<String> = self
             .filas
             .iter()
@@ -133,15 +158,18 @@ impl Ventana<'_> {
             .collect();
         self.lista.dibujar(&mut escena, area, renglones.len(), |e, i, r| {
             if let Some(x) = renglones.get(i) {
-                e.texto(r, x.clone(), t.texto);
+                e.texto(r, x.clone(), e.tema.texto);
             }
         });
-        let mut y = area.abajo() + escena.em();
-        let detalle = self.detalle();
-        let pie = [(self.aviso.as_str(), t.acento), (self.error.as_str(), t.error)];
-        for (linea, color) in detalle.iter().map(|l| (l.as_str(), t.texto)).chain(pie.into_iter().flat_map(|(x, c)| x.lines().map(move |l| (l, c)))) {
-            escena.texto(Rect::nuevo(area.x, y, area.ancho, alto), linea, color);
-            y += alto;
+        if !abajo.vacio() {
+            let alto = escena.renglon();
+            let mut y = abajo.y;
+            let detalle = self.detalle();
+            let pie = [(self.aviso.as_str(), t.acento), (self.error.as_str(), t.error)];
+            for (linea, color) in detalle.iter().map(|l| (l.as_str(), t.texto)).chain(pie.into_iter().flat_map(|(x, c)| x.lines().map(move |l| (l, c)))) {
+                escena.texto(Rect::nuevo(abajo.x, y, abajo.ancho, alto), linea, color);
+                y += alto;
+            }
         }
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
@@ -198,6 +226,9 @@ impl Ventana<'_> {
     fn preguntar(&mut self, titulo: &str, texto: String, si: &'static str, pide: Pide) {
         let campo = matches!(pide, Pide::Disco(_) | Pide::Miembro(_)).then(|| Campo::nuevo(""));
         let sin_campo = campo.is_none();
+        if sin_campo && !self.confirmar && let Pide::Confirmar(que) = pide {
+            return self.hacer(que);
+        }
         let mut d = Dialogo::nuevo(titulo, texto, campo, &[si, "Cancelar"]);
         if sin_campo {
             // Lo que se pierde no se acepta sin querer.
@@ -206,19 +237,22 @@ impl Ventana<'_> {
         self.dialogo = Some((d, pide));
     }
 
-    fn pulsar(&mut self, i: usize) {
+    fn pulsar(&mut self, accion: &str) {
+        if !BOTONES.iter().any(|b| b.0 == accion) {
+            return;
+        }
         self.aviso.clear();
-        if i == 6 {
+        if accion == "actualizar" {
             return self.mirar();
         }
         let Some((g, v)) = self.actual() else { return };
         let (v, disco) = (v.clone(), g.discos.first().map(|d| d.0));
-        if i < 2 {
+        if accion == "armar" || accion == "armar_leer" {
             let Some(disco) = disco.filter(|_| !v.armado) else {
                 self.aviso = String::from("Ya está armado.");
                 return;
             };
-            let opciones = if i == 1 { opcion_raid::SOLO_LECTURA } else { 0 };
+            let opciones = if accion == "armar_leer" { opcion_raid::SOLO_LECTURA } else { 0 };
             let que = |mas: u32| Hacer::Armar { disco, volumen: v.nombre.clone(), opciones: opciones | mas };
             // `lugares` dice lo que falta: sin un disco se avisa antes.
             if v.lugares.iter().any(|l| l.starts_with("lugar ")) {
@@ -231,9 +265,9 @@ impl Ventana<'_> {
             self.aviso = String::from("Primero hay que armarlo.");
             return;
         }
-        match i {
-            2 => self.hacer(Hacer::Soltar { nodo: v.nodo }),
-            3 => match self.s.ancla.discos() {
+        match accion {
+            "soltar" => self.hacer(Hacer::Soltar { nodo: v.nodo }),
+            "dar_disco" => match self.s.ancla.discos() {
                 Ok(discos) => {
                     let suyos = self.actual().map(|(g, _)| g.discos.iter().map(|d| d.0).collect::<Vec<_>>()).unwrap_or_default();
                     let ajeno = |d: &&Disco| d.interno && !d.arranque && !d.armado && !suyos.contains(&d.id);
@@ -247,7 +281,7 @@ impl Ventana<'_> {
                 }
                 Err(f) => self.dialogo = Some((Dialogo::error("No se pudieron ver los discos", f.texto), Pide::Nada)),
             },
-            4 => {
+            "sacar" => {
                 let texto = format!("Número del miembro que se da por fallido.\n{}", v.lugares.join("\n"));
                 self.preguntar("Sacar un miembro", texto, "Sacar", Pide::Miembro(v));
             }
@@ -274,6 +308,9 @@ impl Ventana<'_> {
     }
 
     fn suceso(&mut self, app: &mut App, s: &Suceso) {
+        if *s == Suceso::Tema {
+            return self.opciones(app);
+        }
         let escena = app.escena();
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, s, &app.esc)
@@ -284,26 +321,35 @@ impl Ventana<'_> {
             }
             return;
         }
-        let (botones, area) = self.sitios(&escena);
-        let visibles = Lista::visibles(area, escena.renglon());
+        let (botones, area, _) = self.sitios(&escena);
+        let visibles = Lista::visibles(area, escena.alto_fila());
+        let n = self.botones.largo().max(1);
         match s {
             Suceso::Tecla(t) if t.presionada => {
-                if self.lista.tecla(t, self.filas.len(), visibles) {
+                if let Some(a) = app.atajo(t, &[]) {
+                    self.pulsar(&a);
+                } else if self.lista.tecla(t, self.filas.len(), visibles) {
                 } else if t.es_entrar() {
-                    self.pulsar(self.foco);
+                    self.pulsar(self.botones.accion(self.foco));
                 } else if t.codigo == tecla::IZQUIERDA || (t.codigo == tecla::TABULADOR && t.mayus) {
-                    self.foco = (self.foco + BOTONES.len() - 1) % BOTONES.len();
+                    self.foco = (self.foco + n - 1) % n;
                 } else if t.codigo == tecla::DERECHA || t.codigo == tecla::TABULADOR {
-                    self.foco = (self.foco + 1) % BOTONES.len();
+                    self.foco = (self.foco + 1) % n;
                 }
             }
+            Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.filas.len(), visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(s) else { return };
-                if let Some(i) = botones.iter().position(|r| m.pulsado(IZQUIERDO) && m.en(*r)) {
-                    self.foco = i;
-                    self.pulsar(i);
+                if m.pulsado(IZQUIERDO)
+                    && let Some(a) = self.botones.en(&escena, botones, m)
+                {
+                    self.foco = (0..n).find(|&i| self.botones.accion(i) == a).unwrap_or(0);
+                    self.pulsar(a);
                 } else {
-                    let _ = self.lista.raton(area, escena.renglon(), escena.e, self.filas.len(), m);
+                    let barra = ancho_desplazamiento(&escena);
+                    if let Some(c) = self.lista.raton(area, escena.alto_fila(), barra, self.filas.len(), m) {
+                        self.pulsar(&app.clic(&c, [""; 4]));
+                    }
                 }
             }
             _ => {}
@@ -322,15 +368,19 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         aviso: String::new(),
         error: String::new(),
         dialogo: None,
+        botones: Botones::default(),
+        partes: Vec::new(),
+        confirmar: true,
     };
+    x.opciones(&app);
     x.mirar();
-    let mut proxima = Instante::ahora().mas(CADA);
+    let mut proxima = Instante::ahora().mas(app.cada(CADA));
     loop {
         if proxima.vencido() {
             if x.trabaja() && x.dialogo.is_none() {
                 x.mirar();
             }
-            proxima = Instante::ahora().mas(CADA);
+            proxima = Instante::ahora().mas(app.cada(CADA));
         }
         x.dibujar(&mut app);
         let sucesos = app.esperar(proxima.plazo()).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;

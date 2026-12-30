@@ -66,7 +66,7 @@ pub fn archivos_personales() -> Vec<(&'static str, String)> {
     let rigen = fabrica();
     let valor = |k: &str| rigen.get(k).map_or("", String::as_str);
     let mut v = Vec::new();
-    for t in temas().filter(|t| t.personal && !t.secciones.is_empty()) {
+    for t in temas().filter(|t| t.personal && !t.vacio()) {
         let mut s = cabeza(t);
         s.push_str("# Lo suyo: para cambiar una clave, quite el «#» que tiene pegado y ponga su valor.\n");
         for sec in t.secciones {
@@ -101,6 +101,7 @@ pub fn archivos_personales() -> Vec<(&'static str, String)> {
                 let _ = writeln!(s, "#{}", linea(nombre, valor(&format!("{}{}", sec.nombre, entrada))));
             }
         }
+        s.push_str(t.ejemplo);
         v.push((t.archivo, s));
     }
     v
@@ -116,7 +117,7 @@ pub fn leeme(personal: bool) -> String {
          «guia/» explica cada clave."
     };
     let mut s = format!("CONFIGURACIÓN DE NUVAROK (no es Linux)\n\n{}\n\nARCHIVOS (vale cualquier .txt; se leen todos, menos este)\n", donde);
-    for t in temas().filter(|t| !t.secciones.is_empty()) {
+    for t in temas().filter(|t| !t.vacio()) {
         if personal || !t.personal {
             let _ = writeln!(s, "  {}{}: {}", if personal && !t.personal { "sistema/" } else { "" }, t.archivo, t.para);
         }
@@ -283,6 +284,7 @@ fn guia_de_tema(s: &mut String, t: &'static Tema) {
     for sec in t.secciones {
         guia_de_seccion(s, sec);
     }
+    s.push_str(t.ejemplo);
 }
 
 fn general() -> String {
@@ -300,10 +302,14 @@ fn general() -> String {
 /// La guía por archivos: `general.txt` y uno por tema.
 pub fn guias() -> Vec<(&'static str, String)> {
     let mut v = alloc::vec![("general.txt", general())];
-    for t in temas().filter(|t| !t.secciones.is_empty()) {
+    for t in temas().filter(|t| !t.vacio()) {
         let mut s = String::new();
         guia_de_tema(&mut s, t);
-        v.push((t.archivo, s));
+        // Un archivo de la máquina y otro personal pueden llamarse igual.
+        match v.iter_mut().find(|x: &&mut (&str, String)| x.0 == t.archivo) {
+            Some(x) => x.1.push_str(&s),
+            None => v.push((t.archivo, s)),
+        }
     }
     v
 }
@@ -313,15 +319,17 @@ pub fn guia(tema: &str) -> Option<String> {
     let mut s = String::new();
     if tema.is_empty() {
         s = general();
-        for t in temas().filter(|t| !t.secciones.is_empty()) {
+        for t in temas().filter(|t| !t.vacio()) {
             guia_de_tema(&mut s, t);
         }
     } else if tema == "general" {
         s = general();
     } else if let Some((_, sec)) = seccion(tema) {
         guia_de_seccion(&mut s, sec);
-    } else if let Some(t) = temas().find(|t| t.archivo == tema || t.corto() == tema) {
-        guia_de_tema(&mut s, t);
+    } else if temas().any(|t| t.archivo == tema || t.corto() == tema) {
+        for t in temas().filter(|t| t.archivo == tema || t.corto() == tema) {
+            guia_de_tema(&mut s, t);
+        }
     } else if tema.starts_with("atajos.") {
         guia_de_atajos(&mut s);
     } else {

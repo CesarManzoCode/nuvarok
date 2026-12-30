@@ -10,9 +10,9 @@ use archivos::Cliente as Archivos;
 use biblioteca as nv;
 use dibujo::Rect;
 use entorno::sesion::{self, Sesion};
-use entorno::terminal::{Tecla, tecla};
+use entorno::terminal::tecla;
 use entorno::ventanas::{Escritorio, Suceso};
-use nv::tiempo::{Duracion, Instante};
+use nv::tiempo::Instante;
 use wifi::Cliente;
 use wifi::mando;
 use wifi::protocolo::{
@@ -20,11 +20,52 @@ use wifi::protocolo::{
 };
 
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Campo, Columna, Dialogo, IZQUIERDO, Lista, Raton, alto_boton, alto_forma, ancho_desplazamiento, barra_estado, boton, botonera,
+    botonera_en, casilla, encabezados, modal, parte, repartir, repartir_columnas, todo,
+};
 
 const CLASES: [&str; 4] = ["abierta", "WEP", "contraseña", "802.1X"];
 const BANDAS: [&str; 4] = ["la que elija", "2.4 GHz", "5 GHz", "6 GHz"];
 const SI_FIJA: [&str; 2] = ["automática (DHCP)", "fija"];
+const PARTES: [&str; 6] = ["botones", "estado", "fallo", "cabecera", "lista", "acciones"];
+const COLUMNAS: [Columna; 4] = [("senal", "Señal", 11), ("banda", "Banda", 10), ("seguridad", "Seguridad", 17), ("red", "Red", 0)];
+const ATAJOS: [(&str, &str); 3] = [("enter", "conectar"), ("suprimir", "olvidar"), ("b", "buscar")];
+const CADA: u64 = 1000;
+
+/// Lo que la configuración decide de esta ventana.
+#[derive(Default)]
+struct Opciones {
+    /// Qué botones van y en qué orden; sin escribir, todos.
+    botones: Option<Vec<String>>,
+    partes: Vec<&'static str>,
+    columnas: Vec<Columna>,
+    /// La columna por la que se ordena y si va al revés.
+    orden: (String, bool),
+}
+
+impl Opciones {
+    fn de(app: &App) -> Opciones {
+        let (orden, atras) = app.orden("");
+        Opciones {
+            botones: app.opcion("botones").map(|v| v.split(',').map(|b| b.trim().to_string()).collect()),
+            partes: app.partes(&PARTES),
+            columnas: app.columnas(&COLUMNAS),
+            orden: (orden.to_string(), atras),
+        }
+    }
+
+    /// Los de `lista` que se ven, en su orden.
+    fn escoger(&self, lista: Vec<Boton>) -> Vec<Boton> {
+        match &self.botones {
+            None => lista,
+            Some(v) => v.iter().filter_map(|id| lista.iter().find(|b| b.0 == id).copied()).collect(),
+        }
+    }
+}
+
+/// `(nombre, texto, acción)`.
+type Boton = (&'static str, &'static str, Accion);
 
 enum Control {
     Texto(Campo),
@@ -136,7 +177,7 @@ impl Formulario {
 
     fn zonas(&self, escena: &Escena) -> Zonas {
         let em = escena.em();
-        let alto = 26 * escena.e;
+        let (alto, boton) = (alto_forma(escena), alto_boton(escena));
         let ancho = (70 * em).min(escena.ancho - em);
         let total = self.visibles().len();
         let caben = ((escena.alto - 4 * alto - 2 * em) / alto).max(1) as usize;
@@ -148,13 +189,13 @@ impl Formulario {
         let etiquetas = (0..n)
             .map(|k| {
                 let y = caja.y + alto + k as i32 * alto;
-                (Rect::nuevo(x, y, izquierda, alto), Rect::nuevo(x + izquierda, y + escena.e, ancho - izquierda - 2 * em, alto - 2 * escena.e))
+                (Rect::nuevo(x, y, izquierda, alto), Rect::nuevo(x + izquierda, y + escena.px(1), ancho - izquierda - 2 * em, boton))
             })
             .collect();
         let y = caja.abajo() - alto - em / 2;
         let error = Rect::nuevo(x, y - alto, ancho - 2 * em, alto);
-        let cancelar = Rect::nuevo(caja.derecha() - 13 * em, y, 12 * em, 24 * escena.e);
-        let aceptar = Rect::nuevo(cancelar.x - 13 * em, y, 12 * em, 24 * escena.e);
+        let cancelar = Rect::nuevo(caja.derecha() - 13 * em, y, 12 * em, boton);
+        let aceptar = Rect::nuevo(cancelar.x - 13 * em, y, 12 * em, boton);
         Zonas { etiquetas, botones: [aceptar, cancelar], caja, error }
     }
 
@@ -168,9 +209,7 @@ impl Formulario {
             self.primero = self.primero.clamp((self.foco + 1).saturating_sub(n), self.foco);
         }
         self.primero = self.primero.min(visibles.len().saturating_sub(n));
-        escena.fondo(Rect::nuevo(0, 0, escena.ancho, escena.alto), 0x8000_0000);
-        escena.redondo(z.caja, t.fondo);
-        escena.marco(z.caja, t.acento);
+        modal(escena, z.caja);
         let em = escena.em();
         escena.texto(Rect::nuevo(z.caja.x + em, z.caja.y + em / 2, z.caja.ancho - 2 * em, escena.renglon()), self.titulo, t.acento);
         let mostrar = self.marcado("mostrar");
@@ -188,7 +227,7 @@ impl Formulario {
                     c.dibujar(escena, *r, enfocado);
                 }
                 Control::Opcion(de, n) => boton(escena, *r, de[*n], enfocado),
-                Control::Marca(v) => boton(escena, *r, if *v { "sí" } else { "no" }, enfocado),
+                Control::Marca(v) => casilla(escena, Rect::nuevo(r.x, r.y, 6 * em, r.alto), *v, enfocado),
             }
         }
         escena.texto(z.error, self.error.as_str(), t.error);
@@ -257,7 +296,7 @@ impl Formulario {
                         self.cambiar(i, false);
                     }
                     if let Control::Texto(c) | Control::Secreto(c) = &mut self.filas[i].control {
-                        c.raton(*r, escena.e, m);
+                        c.raton(*r, escena.em(), m);
                     }
                 }
             }
@@ -310,15 +349,16 @@ struct Ventana<'a> {
     error: String,
     formulario: Option<Formulario>,
     dialogo: Option<Dialogo>,
+    opciones: Opciones,
 }
 
 struct Partes {
-    arriba: Vec<(Rect, &'static str, Accion)>,
+    arriba: Vec<(Rect, Boton)>,
     cabecera: Rect,
     estado: Rect,
     fallo: Rect,
     lista: Rect,
-    abajo: Vec<(Rect, &'static str, Accion)>,
+    abajo: Vec<(Rect, Boton)>,
 }
 
 impl Ventana<'_> {
@@ -358,10 +398,26 @@ impl Ventana<'_> {
             Ok(g) => self.guardadas = g,
             Err(f) => self.error = f.texto,
         }
+        self.ordenar();
         if self.vista == Vista::Redes
             && let Some(i) = senalada.and_then(|(n, c)| self.redes.iter().position(|r| r.ssid == n && r.clase == c))
         {
             self.lista.elegido = i;
+        }
+    }
+
+    /// Las redes en el orden pedido; sin pedir ninguno, el del servicio.
+    fn ordenar(&mut self) {
+        let (por, atras) = (self.opciones.orden.0.as_str(), self.opciones.orden.1);
+        match por {
+            "red" => self.redes.sort_by(|a, b| a.ssid.cmp(&b.ssid)),
+            "senal" => self.redes.sort_by_key(|r| core::cmp::Reverse(r.calidad)),
+            "banda" => self.redes.sort_by_key(|r| r.mhz),
+            "seguridad" => self.redes.sort_by(|a, b| a.seguridad.cmp(&b.seguridad)),
+            _ => return,
+        }
+        if atras {
+            self.redes.reverse();
         }
     }
 
@@ -376,45 +432,81 @@ impl Ventana<'_> {
     fn partes(&self, escena: &Escena) -> Partes {
         let (em, r) = (escena.em(), escena.renglon());
         let encendida = self.actual().is_some_and(|t| t.encendida);
-        let mut arriba: Vec<(&'static str, Accion)> = vec![
-            (if encendida { "Apagar" } else { "Encender" }, Accion::Encender),
-            ("Buscar", Accion::Buscar),
-            ("Desconectar", Accion::Desconectar),
-            ("Red oculta", Accion::Oculta),
-            (if self.vista == Vista::Guardadas { "Redes a la vista" } else { "Guardadas" }, Accion::Ver(if self.vista == Vista::Guardadas { Vista::Redes } else { Vista::Guardadas })),
-            (if self.estado.punto.is_some() { "Parar punto" } else { "Punto de acceso" }, if self.estado.punto.is_some() { Accion::PararPunto } else { Accion::Punto }),
-            ("Detalles", Accion::Detalles),
-            ("País", Accion::Pais),
-            ("Energía", Accion::Energia),
+        let mut arriba: Vec<Boton> = vec![
+            ("encender", if encendida { "Apagar" } else { "Encender" }, Accion::Encender),
+            ("buscar", "Buscar", Accion::Buscar),
+            ("desconectar", "Desconectar", Accion::Desconectar),
+            ("oculta", "Red oculta", Accion::Oculta),
+            if self.vista == Vista::Guardadas {
+                ("guardadas", "Redes a la vista", Accion::Ver(Vista::Redes))
+            } else {
+                ("guardadas", "Guardadas", Accion::Ver(Vista::Guardadas))
+            },
+            if self.estado.punto.is_some() {
+                ("punto", "Parar punto", Accion::PararPunto)
+            } else {
+                ("punto", "Punto de acceso", Accion::Punto)
+            },
+            ("detalles", "Detalles", Accion::Detalles),
+            ("pais", "País", Accion::Pais),
+            ("energia", "Energía", Accion::Energia),
         ];
         if self.estado.punto.is_some() {
-            arriba.push((if self.vista == Vista::Punto { "Redes" } else { "Quién está unido" }, Accion::Ver(if self.vista == Vista::Punto { Vista::Redes } else { Vista::Punto })));
+            arriba.push(if self.vista == Vista::Punto {
+                ("unidos", "Redes", Accion::Ver(Vista::Redes))
+            } else {
+                ("unidos", "Quién está unido", Accion::Ver(Vista::Punto))
+            });
         }
         if self.tarjetas.len() > 1 {
-            arriba.push(("Otra tarjeta", Accion::OtraTarjeta));
+            arriba.push(("otra_tarjeta", "Otra tarjeta", Accion::OtraTarjeta));
         }
-        let abajo: &[(&'static str, Accion)] = match self.vista {
-            Vista::Redes => &[("Conectar", Accion::Conectar), ("Conectar con opciones", Accion::Opciones), ("Olvidar", Accion::Olvidar)],
-            Vista::Guardadas => &[("Conectar", Accion::Conectar), ("Ajustes", Accion::Editar), ("Olvidar", Accion::Olvidar)],
-            Vista::Punto => &[("Expulsar", Accion::Expulsar)],
+        let abajo: Vec<Boton> = match self.vista {
+            Vista::Redes => vec![
+                ("conectar", "Conectar", Accion::Conectar),
+                ("opciones", "Conectar con opciones", Accion::Opciones),
+                ("olvidar", "Olvidar", Accion::Olvidar),
+            ],
+            Vista::Guardadas => vec![
+                ("conectar", "Conectar", Accion::Conectar),
+                ("ajustes", "Ajustes", Accion::Editar),
+                ("olvidar", "Olvidar", Accion::Olvidar),
+            ],
+            Vista::Punto => vec![("expulsar", "Expulsar", Accion::Expulsar)],
         };
-        let poner = |acciones: &[(&'static str, Accion)]| {
-            let textos: Vec<&str> = acciones.iter().map(|a| a.0).collect();
-            let (rects, alto) = botonera(escena, &textos);
-            let lista: Vec<(Rect, &'static str, Accion)> = rects.into_iter().zip(acciones).map(|(r, a)| (r, a.0, a.1)).collect();
-            (lista, alto)
+        let (arriba, abajo) = (self.opciones.escoger(arriba), self.opciones.escoger(abajo));
+        let textos = |l: &[Boton]| l.iter().map(|b| b.1).collect::<Vec<_>>();
+        let (arriba_t, abajo_t) = (textos(&arriba), textos(&abajo));
+        let alto = |p: &str| match p {
+            "botones" => botonera(escena, &arriba_t).1 + em / 2,
+            "estado" => r,
+            "fallo" => 2 * r,
+            "cabecera" => r,
+            "acciones" => botonera(escena, &abajo_t).1 + em,
+            _ => 0,
         };
-        let (arriba, alto_arriba) = poner(&arriba);
-        let (mut abajo, alto_abajo) = poner(abajo);
-        for b in &mut abajo {
-            b.0 = Rect::nuevo(b.0.x, b.0.y + escena.alto - alto_abajo - em, b.0.ancho, b.0.alto);
+        let l = repartir(&self.opciones.partes, todo(escena), alto);
+        let dentro = |p: &str| {
+            let p = parte(&l, p);
+            if p.vacio() { p } else { Rect::nuevo(em / 2, p.y, escena.ancho - em, p.alto) }
+        };
+        let poner = |lista: Vec<Boton>, textos: &[&str], p: &str| {
+            let p = parte(&l, p);
+            if p.vacio() {
+                return Vec::new();
+            }
+            botonera_en(escena, textos, p.y).0.into_iter().zip(lista).collect()
+        };
+        let mut lista = dentro("lista");
+        lista.alto = (lista.alto - em).max(0);
+        Partes {
+            arriba: poner(arriba, &arriba_t, "botones"),
+            cabecera: dentro("cabecera"),
+            estado: dentro("estado"),
+            fallo: dentro("fallo"),
+            lista,
+            abajo: poner(abajo, &abajo_t, "acciones"),
         }
-        let ancho = escena.ancho - em;
-        let estado = Rect::nuevo(em / 2, alto_arriba + em, ancho, r);
-        let fallo = Rect::nuevo(em / 2, estado.abajo(), ancho, 2 * r);
-        let cabecera = Rect::nuevo(em / 2, fallo.abajo(), ancho, r);
-        let lista = Rect::nuevo(em / 2, cabecera.abajo(), ancho, escena.alto - alto_abajo - em - cabecera.abajo() - em);
-        Partes { arriba, cabecera, estado, fallo, lista, abajo }
     }
 
     fn resumen(&self) -> String {
@@ -450,10 +542,10 @@ impl Ventana<'_> {
         let t = escena.tema;
         let p = self.partes(&escena);
         let em = escena.em();
-        for (r, texto, _) in p.arriba.iter().chain(&p.abajo) {
-            boton(&mut escena, *r, texto, false);
+        for (r, b) in p.arriba.iter().chain(&p.abajo) {
+            boton(&mut escena, *r, b.1, false);
         }
-        escena.texto(p.estado, self.resumen(), t.acento);
+        barra_estado(&mut escena, p.estado, self.resumen(), Some(t.acento));
         let fallo = if !self.error.is_empty() {
             self.error.clone()
         } else {
@@ -462,17 +554,17 @@ impl Ventana<'_> {
                 _ => mando::explicar(&self.estado.fallo),
             }
         };
-        for (n, renglon) in fallo.lines().take(2).enumerate() {
+        for (n, renglon) in fallo.lines().take(if p.fallo.vacio() { 0 } else { 2 }).enumerate() {
             let y = p.fallo.y + n as i32 * escena.renglon();
             escena.texto(Rect::nuevo(p.fallo.x, y, p.fallo.ancho, escena.renglon()), renglon, t.error);
         }
-        let titulo = match self.vista {
-            Vista::Redes => "Señal      Banda     Seguridad        Red",
-            Vista::Guardadas => "Red guardada",
-            Vista::Punto => "Unidos al punto de acceso",
-        };
-        escena.texto(p.cabecera, titulo, t.tenue);
-        self.lista.ajustar(self.cuantos(), Lista::visibles(p.lista, escena.renglon()));
+        let columnas = &self.opciones.columnas;
+        match self.vista {
+            Vista::Redes => encabezados(&mut escena, p.cabecera, columnas),
+            Vista::Guardadas => encabezados(&mut escena, p.cabecera, &[("", "Red guardada", 0)]),
+            Vista::Punto => encabezados(&mut escena, p.cabecera, &[("", "Unidos al punto de acceso", 0)]),
+        }
+        self.lista.ajustar(self.cuantos(), Lista::visibles(p.lista, escena.alto_fila()));
         let (vista, redes, guardadas, estaciones) = (self.vista, &self.redes, &self.guardadas, &self.estaciones);
         let total = match vista {
             Vista::Redes => redes.len(),
@@ -483,18 +575,24 @@ impl Ventana<'_> {
             Vista::Redes => {
                 let Some(x) = redes.get(i) else { return };
                 let llenas = mando::barras(x.calidad);
-                for k in 0..4u32 {
-                    let alto = r.alto * (k as i32 + 2) / 7;
-                    let barra = Rect::nuevo(r.x + em / 2 + k as i32 * em, r.abajo() - alto - escena.e, em - 2 * escena.e, alto);
-                    escena.fondo(barra, if k < llenas { t.acento } else { t.tenue });
-                }
                 let marca = if x.conectada { "● " } else if x.guardada != 0 { "+ " } else { "" };
                 let nombre = if x.ssid.is_empty() { String::from("(oculta)") } else { mando::nombre(&x.ssid) };
-                let en = |n: i32, ancho: i32| Rect::nuevo(r.x + n * em, r.y, ancho * em, r.alto);
-                escena.texto(en(5, 6), format!("{}%", x.calidad), t.texto);
-                escena.texto(en(11, 9), mando::banda(x.mhz), t.texto);
-                escena.texto(en(21, 16), x.seguridad.as_str(), t.texto);
-                escena.texto(Rect::nuevo(r.x + 38 * em, r.y, r.ancho - 38 * em, r.alto), format!("{}{}", marca, nombre), if x.conectada { t.acento } else { t.texto });
+                let texto = escena.tema.texto;
+                for (id, c) in repartir_columnas(r, em, columnas) {
+                    match id {
+                        "senal" => {
+                            for k in 0..4u32 {
+                                let alto = c.alto * (k as i32 + 2) / 7;
+                                let barra = Rect::nuevo(c.x + k as i32 * em, c.abajo() - alto - escena.e, em - 2 * escena.e, alto);
+                                escena.fondo(barra, if k < llenas { t.acento } else { t.tenue });
+                            }
+                            escena.texto(Rect::nuevo(c.x + 4 * em + em / 2, c.y, c.ancho - 4 * em - em / 2, c.alto), format!("{}%", x.calidad), texto);
+                        }
+                        "banda" => escena.texto(c, mando::banda(x.mhz), texto),
+                        "seguridad" => escena.texto(c, x.seguridad.as_str(), texto),
+                        _ => escena.texto(c, format!("{}{}", marca, nombre), if x.conectada { t.acento } else { texto }),
+                    }
+                }
             }
             Vista::Guardadas => {
                 let Some(g) = guardadas.get(i) else { return };
@@ -503,14 +601,14 @@ impl Ventana<'_> {
                 if !g.fallo.is_empty() {
                     texto.push_str(" · falló la última vez");
                 }
-                escena.texto(r, texto, t.texto);
+                escena.texto(r, texto, escena.tema.texto);
             }
             Vista::Punto => {
                 let Some(x) = estaciones.get(i) else { return };
-                escena.texto(r, format!("{} · {} dBm · {} s · {} KiB", mando::texto_mac(&x.mac), x.senal, x.desde_s, (x.bytes_rx.saturating_add(x.bytes_tx)) / 1024), t.texto);
+                escena.texto(r, format!("{} · {} dBm · {} s · {} KiB", mando::texto_mac(&x.mac), x.senal, x.desde_s, (x.bytes_rx.saturating_add(x.bytes_tx)) / 1024), escena.tema.texto);
             }
         });
-        if total == 0 {
+        if total == 0 && !p.lista.vacio() {
             let nada = match vista {
                 Vista::Redes if self.tarjetas.is_empty() => mando::SIN_TARJETA,
                 Vista::Redes => "No se ve ninguna red.",
@@ -832,7 +930,37 @@ impl Ventana<'_> {
         self.medir();
     }
 
+    fn pedida(&mut self, nombre: &str) {
+        // Un atajo o un clic piden cualquiera de la vista, esté o no su botón.
+        let accion_de = |v: Vista, punto: bool| match nombre {
+            "conectar" if v != Vista::Punto => Some(Accion::Conectar),
+            "olvidar" if v != Vista::Punto => Some(Accion::Olvidar),
+            "opciones" if v == Vista::Redes => Some(Accion::Opciones),
+            "ajustes" if v == Vista::Guardadas => Some(Accion::Editar),
+            "expulsar" if v == Vista::Punto => Some(Accion::Expulsar),
+            "encender" => Some(Accion::Encender),
+            "buscar" => Some(Accion::Buscar),
+            "desconectar" => Some(Accion::Desconectar),
+            "oculta" => Some(Accion::Oculta),
+            "guardadas" => Some(Accion::Ver(if v == Vista::Guardadas { Vista::Redes } else { Vista::Guardadas })),
+            "punto" => Some(if punto { Accion::PararPunto } else { Accion::Punto }),
+            "unidos" if punto => Some(Accion::Ver(if v == Vista::Punto { Vista::Redes } else { Vista::Punto })),
+            "detalles" => Some(Accion::Detalles),
+            "pais" => Some(Accion::Pais),
+            "energia" => Some(Accion::Energia),
+            "otra_tarjeta" => Some(Accion::OtraTarjeta),
+            _ => None,
+        };
+        if let Some(a) = accion_de(self.vista, self.estado.punto.is_some()) {
+            self.hacer(a);
+        }
+    }
+
     fn suceso(&mut self, x: &Suceso, app: &App) {
+        if *x == Suceso::Tema {
+            self.opciones = Opciones::de(app);
+            return self.ordenar();
+        }
         let escena = app.escena();
         if let Some(d) = &mut self.dialogo {
             if d.suceso(&escena, x, &app.esc).is_some() {
@@ -856,34 +984,30 @@ impl Ventana<'_> {
             return;
         }
         let p = self.partes(&escena);
-        let renglon = escena.renglon();
+        let renglon = escena.alto_fila();
         let visibles = Lista::visibles(p.lista, renglon);
         match x {
-            Suceso::Tecla(t) if t.presionada => self.tecla(t, visibles),
+            Suceso::Tecla(t) if t.presionada => {
+                if let Some(a) = app.atajo(t, &ATAJOS) {
+                    self.pedida(&a);
+                } else {
+                    self.lista.tecla(t, self.cuantos(), visibles);
+                }
+            }
             Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.cuantos(), visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
                 if m.pulsado(IZQUIERDO)
                     && let Some(b) = p.arriba.iter().chain(&p.abajo).find(|b| m.en(b.0))
                 {
-                    return self.hacer(b.2);
+                    return self.hacer((b.1).2);
                 }
-                if self.lista.raton(p.lista, renglon, escena.e, self.cuantos(), m).is_some_and(|c| c.doble) && self.vista != Vista::Punto {
-                    self.hacer(Accion::Conectar);
+                let barra = ancho_desplazamiento(&escena);
+                if let Some(c) = self.lista.raton(p.lista, renglon, barra, self.cuantos(), m) {
+                    self.pedida(&app.clic(&c, ["", "conectar", "", ""]));
                 }
             }
             _ => {}
-        }
-    }
-
-    fn tecla(&mut self, t: &Tecla, visibles: usize) {
-        if self.lista.tecla(t, self.cuantos(), visibles) {
-        } else if t.es_entrar() && self.vista != Vista::Punto {
-            self.hacer(Accion::Conectar);
-        } else if t.codigo == tecla::SUPRIMIR && self.vista != Vista::Punto {
-            self.hacer(Accion::Olvidar);
-        } else if t.caracter == Some('b') {
-            self.hacer(Accion::Buscar);
         }
     }
 }
@@ -913,17 +1037,18 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         error: String::new(),
         formulario: None,
         dialogo: None,
+        opciones: Opciones::de(&app),
     };
     x.medir();
     // Se empieza buscando; si la tarjeta no puede, lo dirá el estado.
     if let Some(t) = x.actual().filter(|t| t.lista && t.encendida) {
         let _ = x.w.buscar(t.id);
     }
-    let mut proxima = Instante::ahora().mas(Duracion::desde_s(1));
+    let mut proxima = Instante::ahora().mas(app.cada(CADA));
     loop {
         if proxima.vencido() {
             x.medir();
-            proxima = Instante::ahora().mas(Duracion::desde_s(1));
+            proxima = Instante::ahora().mas(app.cada(CADA));
         }
         x.dibujar(&mut app);
         let sucesos = app.esperar(proxima.plazo()).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;

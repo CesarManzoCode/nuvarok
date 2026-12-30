@@ -15,9 +15,31 @@ use nv::tiempo::{Duracion, Instante};
 use usuarios::{Cliente, PasoHuella};
 
 use crate::base::{App, Escena};
-use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{
+    Botones, Campo, Dialogo, IZQUIERDO, Lista, Raton, ancho_desplazamiento, barra_estado, parte, repartir, todo,
+};
 
-const BOTONES: [&str; 5] = ["Registrar", "Borrar", "Entrar con huella sí/no", "Super sudo sí/no", "Actualizar"];
+const BOTONES: [(&str, &str); 5] = [
+    ("registrar", "Registrar"),
+    ("borrar", "Borrar"),
+    ("entrar", "Entrar con huella sí/no"),
+    ("super_sudo", "Super sudo sí/no"),
+    ("actualizar", "Actualizar"),
+];
+const PARTES: [&str; 3] = ["botones", "lista", "estado"];
+
+/// Lo que la configuración decide de esta ventana.
+#[derive(Default)]
+struct Opciones {
+    botones: Botones,
+    partes: Vec<&'static str>,
+}
+
+impl Opciones {
+    fn de(app: &App) -> Opciones {
+        Opciones { botones: Botones::nuevos(app, &BOTONES, &[]), partes: app.partes(&PARTES) }
+    }
+}
 
 /// Para qué es el diálogo abierto.
 enum Pide {
@@ -45,6 +67,7 @@ struct Ventana<'s> {
     dialogo: Option<(Dialogo, Pide)>,
     /// Cuándo preguntar otra vez cómo va la lectura.
     proxima: Option<Instante>,
+    opciones: Opciones,
 }
 
 fn pide_secreto(titulo: &str, texto: &str) -> Dialogo {
@@ -53,13 +76,21 @@ fn pide_secreto(titulo: &str, texto: &str) -> Dialogo {
     Dialogo::nuevo(titulo, texto, Some(campo), &["Aceptar", "Cancelar"])
 }
 
-fn zonas(escena: &Escena) -> (Vec<Rect>, Rect, Rect) {
+/// Los sitios de los botones, la lista y el pie.
+fn zonas(escena: &Escena, o: &Opciones) -> (Rect, Rect, Rect) {
     let (em, r) = (escena.em(), escena.renglon());
-    let (botones, y) = botonera(escena, &BOTONES);
-    let ancho = escena.ancho - em;
-    let pie = Rect::nuevo(em / 2, escena.alto - 2 * r - em / 2, ancho, 2 * r);
-    let lista = Rect::nuevo(em / 2, y, ancho, pie.y - y - em / 2);
-    (botones, lista, pie)
+    let alto = |p: &str| match p {
+        "botones" => o.botones.alto(escena),
+        "estado" => 2 * r + em,
+        _ => 0,
+    };
+    let l = repartir(&o.partes, todo(escena), alto);
+    let dentro = |p: Rect| Rect::nuevo(em / 2, p.y, escena.ancho - em, (p.alto - em / 2).max(0));
+    let pie = parte(&l, "estado");
+    let pie = if pie.vacio() { pie } else { dentro(pie) };
+    let lista = parte(&l, "lista");
+    let lista = if lista.vacio() { lista } else { dentro(lista) };
+    (parte(&l, "botones"), lista, pie)
 }
 
 impl Ventana<'_> {
@@ -136,35 +167,43 @@ impl Ventana<'_> {
         }
     }
 
-    fn pulsar(&mut self, i: usize) {
+    fn hacer(&mut self, accion: &str, confirmar: bool) {
+        if accion == "nada" || accion.is_empty() {
+            return;
+        }
         self.aviso.clear();
         self.error.clear();
-        match i {
-            0 => {
+        match accion {
+            "registrar" => {
                 let d = Dialogo::nuevo("Registrar huella", "Nombre de la huella (por ejemplo, el dedo).", Some(Campo::nuevo("")), &["Seguir", "Cancelar"]);
                 self.dialogo = Some((d, Pide::Nombre));
             }
-            1 => {
+            "borrar" => {
                 let Some((id, nombre, _)) = self.huellas.get(self.lista.elegido) else { return };
+                if !confirmar {
+                    let id = *id;
+                    return self.contestar(Pide::Borrar(id), String::new(), 0);
+                }
                 let mut d = Dialogo::nuevo("Borrar huella", format!("Borrar «{}».", nombre), None, &["Borrar", "Cancelar"]);
                 d.enfocar(1);
                 self.dialogo = Some((d, Pide::Borrar(*id)));
             }
-            2 => {
+            "entrar" => {
                 let si = !self.activa;
                 if self.dueno {
                     return self.activar(si, &[]);
                 }
                 self.dialogo = Some((pide_secreto("Entrar con huella", "Su contraseña."), Pide::ClaveEntrar(si)));
             }
-            3 => {
+            "super_sudo" => {
                 if self.huellas.iter().any(|h| h.2) {
                     return self.super_sudo(false, &[]);
                 }
                 let texto = "Para que sus huellas sirvan en el super sudo, escriba su clave.";
                 self.dialogo = Some((pide_secreto("Super sudo", texto), Pide::ClaveSuper));
             }
-            _ => self.cargar(),
+            "actualizar" => self.cargar(),
+            _ => {}
         }
     }
 
@@ -199,6 +238,10 @@ impl Ventana<'_> {
     }
 
     fn suceso(&mut self, app: &App, x: &Suceso) {
+        if *x == Suceso::Tema {
+            self.opciones = Opciones::de(app);
+            return;
+        }
         let escena = app.escena();
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, x, &app.esc)
@@ -209,22 +252,29 @@ impl Ventana<'_> {
             }
             return;
         }
-        let (botones, area, _) = zonas(&escena);
-        let alto = escena.renglon();
+        let (botones, area, _) = zonas(&escena, &self.opciones);
+        let alto = escena.alto_fila();
         let visibles = Lista::visibles(area, alto);
         match x {
             Suceso::Tecla(t) if t.presionada => {
-                self.lista.tecla(t, self.huellas.len(), visibles);
+                if let Some(a) = app.atajo(t, &[]) {
+                    self.hacer(&a, app.confirmar());
+                } else {
+                    self.lista.tecla(t, self.huellas.len(), visibles);
+                }
             }
             Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.huellas.len(), visibles),
             Suceso::Raton { .. } => {
                 let Some(m) = Raton::de(x) else { return };
                 if m.pulsado(IZQUIERDO)
-                    && let Some(i) = botones.iter().position(|r| m.en(*r))
+                    && let Some(a) = self.opciones.botones.en(&escena, botones, m)
                 {
-                    return self.pulsar(i);
+                    return self.hacer(a, app.confirmar());
                 }
-                self.lista.raton(area, alto, escena.e, self.huellas.len(), m);
+                let barra = ancho_desplazamiento(&escena);
+                if let Some(c) = self.lista.raton(area, alto, barra, self.huellas.len(), m) {
+                    self.hacer(&app.clic(&c, [""; 4]), app.confirmar());
+                }
             }
             _ => {}
         }
@@ -233,17 +283,15 @@ impl Ventana<'_> {
     fn dibujar(&mut self, app: &mut App) {
         let mut escena = app.escena();
         let t = escena.tema;
-        let (botones, area, pie) = zonas(&escena);
-        for (r, texto) in botones.iter().zip(BOTONES) {
-            boton(&mut escena, *r, texto, false);
-        }
-        let alto = escena.renglon();
+        let (botones, area, pie) = zonas(&escena, &self.opciones);
+        self.opciones.botones.dibujar(&mut escena, botones, |_| false);
+        let alto = escena.alto_fila();
         self.lista.ajustar(self.huellas.len(), Lista::visibles(area, alto));
         let huellas = &self.huellas;
         self.lista.dibujar(&mut escena, area, huellas.len(), |escena, i, r| {
             if let Some((id, nombre, sudo)) = huellas.get(i) {
                 let marca = if *sudo { "  (super sudo)" } else { "" };
-                escena.texto(r, format!("{}  {}{}", id, nombre, marca), t.texto);
+                escena.texto(r, format!("{}  {}{}", id, nombre, marca), escena.tema.texto);
             }
         });
         let estado = match (self.huellas.is_empty(), self.activa) {
@@ -251,9 +299,10 @@ impl Ventana<'_> {
             (false, true) => "Se puede entrar con huella.",
             (false, false) => "No se entra con huella.",
         };
-        escena.texto(Rect::nuevo(pie.x, pie.y, pie.ancho, alto), estado, t.tenue);
+        let r = escena.renglon();
+        barra_estado(&mut escena, Rect::nuevo(pie.x, pie.y, pie.ancho, r.min(pie.alto)), estado, None);
         let (ultimo, color) = if self.error.is_empty() { (self.aviso.as_str(), t.acento) } else { (self.error.as_str(), t.error) };
-        escena.texto(Rect::nuevo(pie.x, pie.y + alto, pie.ancho, alto), ultimo, color);
+        escena.texto(Rect::nuevo(pie.x, pie.y + r, pie.ancho, r.min(pie.alto)), ultimo, color);
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
@@ -277,6 +326,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         error: String::new(),
         dialogo: None,
         proxima: None,
+        opciones: Opciones::de(&app),
     };
     x.cargar();
     loop {

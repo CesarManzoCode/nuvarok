@@ -12,7 +12,7 @@ use entorno::ventanas::{Escritorio, Suceso};
 use impresion::Cliente;
 
 use crate::base::Escena;
-use crate::controles::{Campo, IZQUIERDO, Raton, boton};
+use crate::controles::{Campo, IZQUIERDO, Raton, alto_boton, alto_forma, boton, modal};
 
 /// El documento más grande que se lee para imprimirlo.
 pub const MAX_DOCUMENTO: u64 = 128 << 20;
@@ -98,7 +98,8 @@ struct Zonas {
 }
 
 fn zonas(escena: &Escena) -> Zonas {
-    let (em, alto) = (escena.em(), 26 * escena.e);
+    let (em, alto) = (escena.em(), alto_forma(escena));
+    let boton = alto_boton(escena);
     let ancho = (56 * em).min(escena.ancho - em).max(24 * em);
     let caja_alto = 9 * alto;
     let caja = Rect::nuevo((escena.ancho - ancho) / 2, ((escena.alto - caja_alto) / 2).max(0), ancho, caja_alto);
@@ -106,11 +107,11 @@ fn zonas(escena: &Escena) -> Zonas {
     let etiqueta = 12 * em;
     let mut filas = [Rect::default(); 5];
     for (k, r) in filas.iter_mut().enumerate() {
-        *r = Rect::nuevo(x + etiqueta, caja.y + alto + k as i32 * alto + escena.e, ancho - etiqueta - 2 * em, alto - 2 * escena.e);
+        *r = Rect::nuevo(x + etiqueta, caja.y + alto + k as i32 * alto + escena.px(1), ancho - etiqueta - 2 * em, boton);
     }
     let y = caja.abajo() - alto - em / 2;
-    let cancelar = Rect::nuevo(caja.derecha() - 13 * em, y, 12 * em, 24 * escena.e);
-    let imprimir = Rect::nuevo(cancelar.x - 13 * em, y, 12 * em, 24 * escena.e);
+    let cancelar = Rect::nuevo(caja.derecha() - 13 * em, y, 12 * em, boton);
+    let imprimir = Rect::nuevo(cancelar.x - 13 * em, y, 12 * em, boton);
     let error = Rect::nuevo(x, y - alto, ancho - 2 * em, alto);
     Zonas { caja, filas, botones: [imprimir, cancelar], error }
 }
@@ -232,7 +233,7 @@ impl Impresion {
                 let Some(m) = Raton::de(s) else { return Fin::Sigue };
                 let z = zonas(escena);
                 if let Some(r) = z.filas.get(1) {
-                    self.copias.raton(*r, escena.e, m);
+                    self.copias.raton(*r, escena.em(), m);
                 }
                 if !m.pulsado(IZQUIERDO) {
                     return Fin::Sigue;
@@ -255,9 +256,7 @@ impl Impresion {
         let z = zonas(escena);
         let t = escena.tema;
         let em = escena.em();
-        escena.fondo(Rect::nuevo(0, 0, escena.ancho, escena.alto), 0x8000_0000);
-        escena.redondo(z.caja, t.fondo);
-        escena.marco(z.caja, t.acento);
+        modal(escena, z.caja);
         let cabecera = Rect::nuevo(z.caja.x + em, z.caja.y + em / 2, z.caja.ancho - 2 * em, escena.renglon());
         escena.texto(cabecera, format!("Imprimir {}", self.titulo), t.acento);
         for (k, (r, etiqueta)) in z.filas.iter().zip(ETIQUETAS).enumerate() {

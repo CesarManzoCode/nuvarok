@@ -31,6 +31,8 @@ pub struct Buffer {
     deshechos: Vec<Cambio>,
     contador: u64,
     guardada: u64,
+    /// Columnas que avanza un tabulador.
+    tabulador: usize,
 }
 
 fn byte(s: &str, columna: usize) -> usize {
@@ -53,11 +55,20 @@ impl Buffer {
     pub fn nuevo(texto: &str) -> Buffer {
         let crlf = texto.contains("\r\n");
         let lineas = texto.split('\n').map(|l| if crlf { l.strip_suffix('\r').unwrap_or(l) } else { l }.to_string()).collect();
-        Buffer { lineas, crlf, hechos: Vec::new(), deshechos: Vec::new(), contador: 0, guardada: 0 }
+        Buffer { lineas, crlf, hechos: Vec::new(), deshechos: Vec::new(), contador: 0, guardada: 0, tabulador: TABULADOR }
     }
 
     pub fn texto(&self) -> String {
-        self.lineas.join(if self.crlf { "\r\n" } else { "\n" })
+        self.texto_con(None)
+    }
+
+    /// Con los finales que se pidan; `None` = los que traía.
+    pub fn texto_con(&self, crlf: Option<bool>) -> String {
+        self.lineas.join(if crlf.unwrap_or(self.crlf) { "\r\n" } else { "\n" })
+    }
+
+    pub fn tabular(&mut self, columnas: usize) {
+        self.tabulador = columnas.clamp(1, 16);
     }
 
     pub fn lineas(&self) -> usize {
@@ -248,20 +259,40 @@ impl Buffer {
 
     /// La columna a la vista (con tabuladores) del carácter `columna`.
     pub fn visual(&self, linea: usize, columna: usize) -> usize {
-        self.linea(linea).chars().take(columna).fold(0, |v, c| v + ancho(c, v))
+        self.linea(linea).chars().take(columna).fold(0, |v, c| v + ancho(c, v, self.tabulador))
     }
 
     /// El carácter que cae en la columna a la vista `visual`.
     pub fn columna(&self, linea: usize, visual: usize) -> usize {
         let mut v = 0;
         for (i, c) in self.linea(linea).chars().enumerate() {
-            let a = ancho(c, v);
+            let a = ancho(c, v, self.tabulador);
             if visual < v + a {
                 return i;
             }
             v += a;
         }
         self.largo(linea)
+    }
+
+    /// Como `a_la_vista`, con el carácter de cada columna: cuál es, su número en
+    /// el renglón y si es la primera que ocupa.
+    pub fn columnas(&self, linea: usize, desde: usize, cantidad: usize) -> Vec<(char, usize, bool)> {
+        let mut s = Vec::new();
+        let mut v = 0;
+        for (n, c) in self.linea(linea).chars().enumerate() {
+            if v >= desde + cantidad {
+                break;
+            }
+            let a = ancho(c, v, self.tabulador);
+            for i in v..v + a {
+                if i >= desde && i < desde + cantidad {
+                    s.push((c, n, i == v));
+                }
+            }
+            v += a;
+        }
+        s
     }
 
     /// `cantidad` columnas a la vista desde `desde`, con los tabuladores abiertos.
@@ -272,7 +303,7 @@ impl Buffer {
             if v >= desde + cantidad {
                 break;
             }
-            let a = ancho(c, v);
+            let a = ancho(c, v, self.tabulador);
             for i in v..v + a {
                 if i >= desde && i < desde + cantidad {
                     s.push(if c == '\t' || c.is_control() { ' ' } else { c });
@@ -284,6 +315,6 @@ impl Buffer {
     }
 }
 
-fn ancho(c: char, v: usize) -> usize {
-    if c == '\t' { TABULADOR - v % TABULADOR } else { 1 }
+fn ancho(c: char, v: usize, tabulador: usize) -> usize {
+    if c == '\t' { tabulador - v % tabulador } else { 1 }
 }
