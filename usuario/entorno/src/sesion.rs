@@ -45,6 +45,8 @@ pub const RED: &str = "red";
 /// Los demás piden `sonido` al `sistema` (`CANAL`), que la da solo para tocar:
 /// sin grabar ni cambiar volúmenes.
 pub const SONIDO: &str = "sonido";
+/// Con volúmenes y micrófono: solo se le da a `escritorio.elf`.
+pub const SONIDO_MANDO: &str = "sonido-mando";
 /// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
 pub const WIFI: &str = "wifi";
 /// Se pide al `sistema` (`CANAL`): conexión con `buses`, para los periféricos,

@@ -3,10 +3,9 @@
 //! nodo toma su aspecto de `[tipo.objeto:estado]`.
 
 use alloc::rc::Rc;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use dibujo::degradados::Tinta;
 use dibujo::efectos::Imagen;
 use dibujo::entero::arcotangente;
 use dibujo::formas::{CIRCULO, Forma};
@@ -42,11 +41,27 @@ pub enum Que {
     Grafica { valores: Vec<i32>, clase: ClaseGrafica },
 }
 
+impl PartialEq for Que {
+    fn eq(&self, otro: &Que) -> bool {
+        use Que::*;
+        match (self, otro) {
+            (Nada, Nada) => true,
+            (Texto(a), Texto(b)) | (Imagen(a), Imagen(b)) => a == b,
+            (Pixeles(a, w, h), Pixeles(b, x, y)) => Rc::ptr_eq(a, b) && (w, h) == (x, y),
+            (Progreso { milesimas: a, vertical: v }, Progreso { milesimas: b, vertical: w })
+            | (Deslizador { milesimas: a, vertical: v }, Deslizador { milesimas: b, vertical: w }) => (a, v) == (b, w),
+            (Circular { milesimas: a }, Circular { milesimas: b }) => a == b,
+            (Grafica { valores: a, clase: c }, Grafica { valores: b, clase: d }) => a == b && c == d,
+            _ => false,
+        }
+    }
+}
+
 /// Un nodo. `clave` distinta de 0 es la que dan `golpe` y `rect_de`.
 ///
 /// Estados con sentido propio, además de los de la configuración: `girar_90`,
 /// `girar_180` y `girar_270` giran el texto.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Nodo {
     pub clave: u64,
     pub tipo: &'static str,
@@ -403,10 +418,9 @@ impl Vista {
     /// El nodo más hondo en `(x, y)` y todas sus madres.
     fn bajo(&self, x: i32, y: i32) -> Vec<usize> {
         let mut lista = Vec::new();
-        let hondo = self
-            .nodos
-            .iter()
-            .rposition(|p| p.rect.contiene(x, y) && p.recorte.is_none_or(|r| r.contiene(x, y)));
+        let esta = |p: &Puesto| p.rect.contiene(x, y) && p.recorte.is_none_or(|r| r.contiene(x, y));
+        // Los de relleno, sin clave, no tapan a los que se pulsan.
+        let hondo = self.nodos.iter().rposition(|p| p.clave != 0 && esta(p)).or_else(|| self.nodos.iter().rposition(esta));
         if let Some(mut i) = hondo {
             lista.push(i);
             while i != 0 {

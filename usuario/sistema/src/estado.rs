@@ -765,6 +765,9 @@ impl Estado {
             entorno::sesion::SONIDO => {
                 self.base.sonido.as_ref().and_then(|x| x.conectar_para_tocar().ok()).map(|c| c.en_canal())
             }
+            entorno::sesion::SONIDO_MANDO if self.programas.iter().any(|p| p.clave == programa && p.rol == Rol::Escritorio) => {
+                self.base.sonido.as_ref().and_then(|x| x.conectar().ok()).map(|c| c.en_canal())
+            }
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
             entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
                 modem::mando::desde_buses(b, None)
