@@ -3,8 +3,8 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
-decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062]
+depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
+decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
@@ -43,7 +43,7 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - **Varias pantallas** (`extras.rs`, `plano.rs`, `tono.rs`; 2026-12-26, escrito, sin compilar ni
   probar): todo monitor conectado se enciende en su modo preferido, a la derecha del anterior,
   salvo lo que diga `pantalla.monitores` (modo, lugar, escala, giro, bits, HDR, frecuencia
-  variable, apagado). Cada uno muestra un espacio y lleva su ritmo; la barra, los avisos y el
+  variable, apagado). Cada uno muestra un espacio y lleva su ritmo; de fábrica la barra, los avisos y el
   origen del plano son de la principal. Las ventanas pasan arrastrándolas, con `mover` y `foco`
   hacia ese lado, o con `otra_pantalla` y `llevar_a_otra_pantalla`.
 - Al desconectar una, su espacio y sus ventanas quedan donde se llega con `espacio`, y vuelven
@@ -135,6 +135,32 @@ encima de todas las pantallas lo que él le dice, no atiende teclado, ratón ni
 acciones, y descarta las teclas anteriores a la apertura. Se pide también desde
 el menú de salida.
 
+## Todo se configura
+[D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real. De fábrica se ve y se comporta como antes; todo se puede apagar por separado, y apagado
+no cuesta. Las claves y sus explicaciones están solo en la guía de [configuracion](configuracion.md).
+
+- **Ventanas** (`gestor`, `acomodos`, `reglas`, `grupos`, `conducta`, `adornos`): mitades, maestro, columnas, una sola, rejilla
+  y flotante, en general, por espacio o por monitor; espacios con número, con nombre, persistentes y especiales; reglas por
+  programa, título, distribución y estado; grupos con pestañas, fijadas, seudomosaico, tragar la terminal, imán, urgentes;
+  título, botones y su orden.
+- **Atajos** (`atajos`, `acciones`, `gestos`): de teclado, ratón y rueda, con modos, secuencias, sostener, repetir y al soltar.
+  `Accion` es lo que se puede pedir desde atajos, barras, paneles, widgets y órdenes.
+- **Animaciones** (`animaciones`): un árbol de ramas; cada una hereda de la de arriba.
+- **Efectos** (`compositor`, `efectos`, `sombreador`): bordes, sombras, resplandor, desenfoque, opacidad, oscurecer, zoom,
+  filtros, luz nocturna y una expresión por punto. El remate (zoom, filtro, sombreador) va entre `pintar` y `presentar` y su
+  memoria solo existe mientras se usa.
+- **Fondos** (`fondo`): colores, imágenes, carpetas, animados y transiciones, por monitor y por espacio. Se abren en el hilo
+  `fondos`, con una conexión propia con `archivos`.
+- **Capas** (`capas`): barras, paneles, avisos, widgets y bloqueo pintan cada uno su imagen y el compositor las pone. Solo se
+  repinta la que cambió. Los números de capa dicen de quién es: 1 barras, 2 paneles, 3 efectos (32 bits altos).
+- **Barras** (`barras/`, `principal/barra.rs`): cuantas se quieran, en cualquier lado y monitor, con módulos en tres zonas;
+  un módulo propio corre una orden. Cada dato se pide solo si un módulo puesto lo usa; `buses`, `red`, `sonido` y `camara` se
+  leen en un hilo aparte. El mando del sonido (`sonido-mando`) `sistema` se lo da solo al escritorio.
+- **Paneles**: `lanzador`, `salida`, `avisos` (con reglas, historial y centro), `indicador`, `inactividad`, `bloqueo` y
+  `widgets` (partes, variables y expresiones acotadas).
+- **Control por órdenes** (`control`, `principal/{control,mando}.rs`): `escritorio …` en el [intérprete](interprete.md). `opcion`
+  valida como los archivos, solo admite claves personales y dura hasta recargar.
+
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
 puntero.
@@ -146,6 +172,9 @@ puntero.
 - `principal::ventanas::copiar`: medidas acotadas antes de tocar la memoria ajena.
 
 ## Dónde tener más cuidado
+- Bloqueado, una pantalla sin su capa de bloqueo sale en negro opaco: nunca se ven las ventanas. Teclas, clics y órdenes no
+  llegan a ellas; solo corren los atajos marcados `con_bloqueo`, y ninguno desbloquea.
+- Quien oye los sucesos y no lee pierde los que no quepan: el escritorio no espera.
 - Leer una superficie de video es lentísimo: se compone en memoria normal.
 - El puente tiene que ser siempre igual a lo compuesto fuera del daño en curso:
   lo que lo ensucie (comprobar la copia, recuperar la gráfica) obliga a llevarlo
@@ -167,7 +196,7 @@ puntero.
   se atienden antes que la principal.
 
 ### Lo que falta
-- Lo del 2026-12-26: sin compilar ni probar.
+- Lo del 2026-12-26 y lo de D-063: compila, sin probar en la máquina real.
 - Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
   disparejas. Los planos superpuestos de la gráfica no se usan.
 - Una gráfica sin aviso de cambio: las demás pantallas esperan un cuadro por tiempo y pueden
@@ -176,7 +205,16 @@ puntero.
   no se aplica.
 - Con 10 bits o HDR en la principal no se comprueba que la imagen no salga negra (E-272), ni se
   ha visto la pantalla de fallo del núcleo en ese formato.
-- Barra y avisos solo en la principal.
+- De D-063:
+  - Barras de sonido (lo que suena no se puede leer todavía), bandeja de iconos y mando de reproductores (no existe en
+    Nuvarok); fondos de video.
+  - Captura y compartir pantalla, y con ellas la regla que lo prohíbe por ventana; perfiles de color; espejo entre monitores.
+  - En las barras: iconos de aplicaciones en la lista de ventanas, monitor por nombre, semanas y vista de año en el
+    calendario. `red` solo da datos con el super sudo.
+  - En los paneles: temas de iconos, avisos mandados por programas de Linux, captura como fondo del bloqueo y margen de gracia.
+    Los plazos de inactividad solo corren con el escritorio abierto.
+  - Los filtros y el sombreador no tocan el puntero que dibuja la gráfica; con `cursor.de_la_grafica = no`, sí.
+  - Punteros animados y consultas de reglas.
 
 ## Pruebas
 Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,

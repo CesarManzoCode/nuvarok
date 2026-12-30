@@ -105,6 +105,9 @@ No hay: `read()`, memoria del programa (`USERPTR`) ni `DMABUF`, sucesos de V4L2,
 selección, la clase en `sysfs` para `udev` (quien busca las cámaras ahí no las encuentra, quien
 abre `/dev/video0` sí), ni se quitan los nodos de una cámara desenchufada.
 
+- Le dice al escritorio el programa (`app_id` o la clase de X) y la distribución de cada ventana, para sus reglas
+  ([D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real).
+
 ## Se toca libremente
 Las variables de entorno, las versiones y formatos que se anuncian, los nombres
 de la tarjeta y sus controles, los límites de `parametros`.

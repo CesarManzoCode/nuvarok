@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
-decisiones: [D-009, D-029, D-033, D-035]
+decisiones: [D-009, D-029, D-033, D-035, D-063]
 errores: [E-236, E-261, E-288]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
@@ -18,8 +18,21 @@ zonas_protegidas:
 # configuracion
 
 ## Qué hace y qué promete
-Todo lo que el usuario decide está en `/sistema/configuracion.txt`, de texto, y
-cada cambio se aplica sin reconstruir (D-033).
+Todo lo que el usuario decide está en archivos de texto, uno por cosa, y cada cambio se aplica sin reconstruir
+([D-033](../decisiones/D-033.md), [D-063](../decisiones/D-063.md); los varios archivos: 2026-12-29, escrito, sin probar en la máquina real).
+
+- **Dónde:** `/sistema/configuracion/` es de la máquina; `~/.config/nuvarok/` es de cada persona y solo admite lo personal
+  (escritorio, colores, ventanas, barras, terminal, programas…). Rige la fábrica, encima la máquina y encima la persona.
+  La carpeta personal lleva los enlaces `sistema` y `guia`, y un LEEME. Desde Linux se ve en `/home/PERSONA/.config/nuvarok`,
+  y `/sistema/configuracion` en su misma ruta: ahí la alcanza Claude Code.
+- **Los archivos:** `aspecto`, `colores`, `escritorio`, `ventanas`, `efectos`, `animaciones`, `fondo`, `barra`, `paneles`,
+  `widgets`, `atajos`, `terminal` y `programas`, personales; y uno por tema de la máquina. El nombre es orden, no regla:
+  cualquier `.txt` de la carpeta se lee y una clave vale en cualquiera.
+- **Objetos y estados:** `[tipo.NOMBRE]` y `[tipo.NOMBRE:estado]`. Se busca de lo más propio a lo general, y una clave puede
+  heredar de otra (`terminal.fondo` de `programa.fondo`, y esa de `colores.fondo`).
+- `[variables]` con `$nombre`, e `[incluir]` para traer otros archivos.
+- Los nombres de antes siguen valiendo como alias. El `/sistema/configuracion.txt` de antes se reparte solo la primera vez y
+  queda guardado como `/sistema/configuracion-anterior.txt`.
 
 - `formato`: `[seccion]`, `nombre = valor`, comentarios con `#`. `#` abre un
   comentario al principio de la línea o tras un espacio, salvo que empiece un
@@ -27,16 +40,16 @@ cada cambio se aplica sin reconstruir (D-033).
   `#`. Editar una clave no toca nada más.
 - `esquema`: la única fuente de las claves (tipo, fábrica, si es protegida,
   cuándo se nota, explicación y ejemplos). De ahí salen la comprobación, el
-  archivo inicial (`texto_inicial`, que usa el instalador) y la guía
-  `/sistema/configuracion-guia.txt`. Una clave nueva se agrega solo aquí.
+  archivos iniciales (que usa el instalador) y la guía, un archivo por tema en
+  `/sistema/configuracion/guia/`. Una clave nueva se agrega solo aquí.
 - `pantalla.monitores`, `pantalla.principal`, `pantalla.grafica` y `pantalla.dedicada` van con
   varios monitores o gráficas; la lista de monitores se lee y se escribe con
   `entorno::pantallas`, que es también lo que usan el escritorio y la ventana de pantallas
   (2026-12-26, escrito, sin compilar ni probar).
 - `impresion.papel`, `impresion.color` e `impresion.duplex` son lo que propone el diálogo de
   impresión; `impresora` (de fábrica) deja lo de cada impresora. La orden de texto no las usa.
-- `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
-  existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
+- `servicio`: crea los archivos si faltan (dueño 0, grupo `configuracion` si
+  existe, 0664), los mira cada segundo y avisa de las claves que cambiaron. Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.
   Con líneas que no se entienden, las claves que falten tampoco cambian. Un
   archivo sin fin de línea final se lee una vuelta después.
@@ -73,6 +86,10 @@ Las explicaciones, recetas y claves del esquema.
 El servicio atiende en un solo hilo y llama a `ancla` y a `usuarios` dentro de
 una petición: `ancla` no puede esperar a `configuracion` mientras atiende un
 `VERIFICAR`. Quien entregue una conexión a un programa la identifica antes.
+
+### Lo que falta
+- Los archivos personales se crean la primera vez que entra la persona: un tema agregado después al sistema aparece en su guía,
+  no como archivo nuevo.
 
 ## Pruebas
 Sección `configuracion` de `inicio`: edición del formato; cada clave con

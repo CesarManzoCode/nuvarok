@@ -3,8 +3,8 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
-decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
+depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, compresion, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
+decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057, D-063]
 errores: [E-235, E-280, E-445]
 zonas_protegidas:
   - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
@@ -23,6 +23,18 @@ opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi`, `modem`
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
+
+**Configurables** ([D-063](../decisiones/D-063.md); 2026-12-29, escrito, sin probar en la máquina real):
+
+- Todos salen de `[programa]`, y `[programa.NOMBRE]` cambia solo ese. Cada control (botón, campo, lista, fila, encabezado,
+  pestaña, casilla, menú, diálogo, barras, separador, medidor, gráfica) tiene su sección con aspecto y estados, y
+  `[boton.wifi]` vale solo en ese programa. Los atajos van en `[atajos_de.PROGRAMA]`. Un cambio se ve sin cerrar la ventana.
+- **Editor:** resaltado de Nuvarok, Rust, C, Python, shell, JSON, TOML y Markdown, y los que se agreguen en `[lenguaje.X]`, con
+  colores en `[sintaxis.X]`; números, guías, espacios, sangría, ajuste de renglón, cursor, pares y guardar solo.
+- **Archivos:** lista, rejilla o árbol, columnas, iconos, lugares, vista previa y con qué se abre cada tipo.
+- **Terminal** (`ventana_terminal.rs`, `terminal/`): `[terminal]` y perfiles `[terminal.NOMBRE]`. Letras, cursor, historial,
+  ratón, campana, pestañas y divisiones con acomodos, colores, fondo, acciones, modos, sesiones y control por órdenes.
+  De fábrica solo tiene los cuatro atajos de siempre; pestañas y divisiones aparecen al darles uno.
 
 - **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
   registrar (avisa cada toque), listar, borrar, y si con ellas se entra o se levanta el super
@@ -45,7 +57,7 @@ muestra entero y el programa sigue.
   (2026-12-27, escrito, sin compilar ni probar).
 - **editor:** texto UTF-8 hasta 64 MiB, números de renglón, selección, deshacer
   y rehacer, buscar, guardar y aviso al cerrar. Lo que no es UTF-8 no se abre.
-  Tras guardar `/sistema/configuracion.txt` pide aplicar, muestra los problemas
+  Tras guardar un archivo de la configuración pide aplicar, muestra los problemas
   y, si una clave protegida quedó pendiente, pide el super sudo. Si guardar algo
   de `/sistema` da «sin permiso», ofrece hacerlo con el super sudo.
 - **monitor:** memoria, procesador del último minuto, procesos de la sesión
@@ -118,6 +130,15 @@ Los controles (`controles.rs`), la disposición de cada ventana y sus atajos.
   (`base.rs`): todo lo que se ve tiene que salir de esa lista.
 - Las claves protegidas están repetidas en `protegidas.rs` con su valor de
   fábrica: cambian junto con el esquema de `configuracion`.
+
+### Lo que falta
+
+- Terminal: derecha a izquierda, grosor de las líneas de caja, varios fondos a la vez, marcas por expresión regular, imágenes
+  por archivo o memoria compartida, sacar una división a otra ventana, guiones y vigilantes. La consola propia del escritorio
+  toma solo colores, historial, cursor, rueda, opacidad y teclado de `[terminal]`.
+- Archivos: la vista previa lee dentro del ciclo de la ventana, y un disco lento la detiene; el panel de lugares solo va con
+  el ratón.
+- Editor: los pares no distinguen cadenas ni comentarios; un archivo grande se recorre entero la primera vez que se resalta.
 
 ## Pruebas
 

@@ -29,6 +29,9 @@ hoja y devuelve lo que no salió como debía. Lo usa [impresion](impresion.md).
 - El documento es dato ajeno: pasos, memoria, hondura, lados, píxeles y
   páginas tienen tope, y ningún error del documento tira el proceso.
 
+- [letras](letras.md) usa de aquí los contornos TrueType y CFF: `fuentes::variacion` (ejes variables),
+  `TrueType::contorno_variado` y `lienzo::cobertura` (2026-12-29, escrito, sin probar en la máquina real).
+
 ## Se toca libremente
 Topes, letras de reemplazo y medidas del margen.
 

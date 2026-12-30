@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/dibujo
 depende_de: [comun]
-decisiones: [D-015, D-019, D-029]
+decisiones: [D-015, D-019, D-029, D-063]
 errores: [E-445]
 zonas_protegidas:
   - ruta: usuario/dibujo/src/lib.rs#mezclar_opaco
@@ -34,6 +34,13 @@ zona de recorte; nada dibuja fuera.
   repite la pantalla en quien solo entiende las secuencias de la consola del
   núcleo (`tomar_espejo`): lo que ella hace igual va tal cual y lo demás se
   repinta con sus 16 colores.
+
+  Colores y consultas `OSC`, subrayados con estilo y color, protocolo de teclado de kitty, imágenes (protocolo de kitty y
+  sixel), enlaces, portapapeles, avisos, carpeta actual y marcas de orden. Lo que puede hacer un programa va en
+  `capacidades` y de fábrica viene apagado (2026-12-29, escrito, sin probar en la máquina real).
+- `degradados` (lineales, radiales y cónicos), `formas` (esquinas de cualquier potencia, bordes por lado), `sombras` (de
+  fuera, de dentro y resplandor), `borroso`, `filtros`, `vidrios`, `imagenes` (escalar y copiar) y `transiciones` (entre dos
+  imágenes, para los fondos) (2026-12-29, escrito, sin probar en la máquina real).
 
 `mezclar_renglon`, `tenir_renglon` y `opaco` recorren los píxeles de a cuatro
 o más con SSE2 en ensamblador, con los mismos resultados que `mezclar_opaco`

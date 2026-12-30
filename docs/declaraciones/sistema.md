@@ -217,6 +217,9 @@ reproduce no la detiene. Lo que los programas en marcha hacen por sus propias
 conexiones sigue mientras está bloqueada. El modo avión no enciende ningún LED.
 Sin compilar ni probar.
 
+**Letras** (`letras.rs`, 2026-12-29, escrito, sin probar en la máquina real): copia en un hilo aparte las letras que trae la
+imagen a `/sistema/letras`, saltándose las que ya están ([letras](letras.md)).
+
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 
