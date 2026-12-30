@@ -78,6 +78,14 @@ struct Aparte {
     int lados, malla, orilla;
 };
 
+struct Estela {
+    struct Comun k;
+    // De cada copia van cinco números en los datos: su caja y cuánto se ve.
+    int copias, datos;
+    float seno, coseno;
+    int orilla;
+};
+
 struct Reducir { struct Comun k; int x, y, f, x1, y1; float iw, ih; };
 
 struct Pasada {
@@ -377,6 +385,31 @@ PROGRAMA aparte(Tabla t, int px, int py) {
     }
     if (k->orilla) a *= cae(x, k->w) * cae(y, k->h);
     return suave(t, 0, x / k->w, y / k->h) * a;
+}
+
+// Todas las copias de la estela de una hoja en una pasada, de la de más arriba (la primera)
+// a la de más abajo: el destino se lee y se escribe una vez, y no una por copia.
+PROGRAMA estela(Tabla t, int px, int py) {
+    const FIJA struct Estela *k = (const FIJA struct Estela *)(t + CONSTANTES);
+    v4 c = (v4){0.0f, 0.0f, 0.0f, 0.0f};
+    for (int n = 0; n < k->copias; n++) {
+        uint i = (uint)k->datos + (uint)n * 20;
+        float w = dato(t, i + 8), h = dato(t, i + 12), a = dato(t, i + 16);
+        float x = (float)px + 0.5f - dato(t, i), y = (float)py + 0.5f - dato(t, i + 4);
+        if (k->orilla) {
+            float mx = x - w * 0.5f, my = y - h * 0.5f;
+            x = mx * k->coseno + my * k->seno + w * 0.5f;
+            y = my * k->coseno - mx * k->seno + h * 0.5f;
+            a *= cae(x, w) * cae(y, h);
+        } else if (x < 0.0f || y < 0.0f || x >= w || y >= h) {
+            a = 0.0f;
+        }
+        if (a <= 0.0f) continue;
+        c += suave(t, 0, x / w, y / h) * (a * (1.0f - c.w));
+        // Lo que falta ya no llega a medio nivel de color.
+        if (c.w > 0.998f) break;
+    }
+    return c * k->k.alfa;
 }
 
 // Un punto de lo reducido: el promedio de los suyos.

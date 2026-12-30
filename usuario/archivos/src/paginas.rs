@@ -34,6 +34,7 @@ use alloc::vec::Vec;
 use comun::archivos::{Atributos, Credencial, ErrorArchivos, Nodo, SistemaArchivos, Tiempo, TipoNodo};
 
 use crate::marcos::{Enlaces, Lista, Marcos};
+use crate::versiones::Versiones;
 
 /// Bytes de una página de la caché (el tamaño de página del núcleo).
 pub const PAGINA: usize = 4096;
@@ -170,6 +171,9 @@ pub struct CachePaginas {
     /// caché la guarda con lo que queda sucio para llevarlo al formato con la
     /// credencial de quien lo escribió, no con la de quien dispare el vaciado.
     pub escritor: Option<Credencial>,
+    /// Ir al formato cambia atributos sin que nadie lo pida: los bloques que ocupa al llevarle
+    /// lo escrito, el tiempo de acceso al leer.
+    pub versiones: Option<Versiones>,
 }
 
 impl CachePaginas {
@@ -191,6 +195,13 @@ impl CachePaginas {
             anticipacion_maxima,
             contadores: ContadoresPaginas::default(),
             escritor: None,
+            versiones: None,
+        }
+    }
+
+    fn cambio_de(&self, vol: IdVolumen, nodo: Nodo) {
+        if let Some(v) = &self.versiones {
+            v.cambio_de(u64::from(vol), nodo);
         }
     }
 
@@ -476,6 +487,7 @@ impl CachePaginas {
             }
             self.contadores.lecturas_formato += 1;
             self.contadores.bytes_leidos_formato += hecho as u64;
+            self.cambio_de(vol, nodo);
         }
         destino[hecho..].fill(0);
         Ok(())
@@ -926,7 +938,9 @@ impl CachePaginas {
             buf.truncate(largo);
             let mut hecho = 0usize;
             while hecho < largo {
-                let n = fs.escribir(nodo, inicio + hecho as u64, &buf[hecho..])?;
+                let r = fs.escribir(nodo, inicio + hecho as u64, &buf[hecho..]);
+                self.cambio_de(vol, nodo);
+                let n = r?;
                 if n == 0 {
                     return Err(ErrorArchivos::SinEspacio);
                 }

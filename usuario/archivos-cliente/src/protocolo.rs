@@ -210,6 +210,9 @@ pub mod operacion {
     /// que se cierra aparte. `NoExiste` si en su espacio de nombres no hay ningún
     /// montaje que lo muestre.
     pub const RECIBIR: u32 = 43;
+    /// La memoria de `versiones`, para leerla: con ella se sabe si lo que ya se leyó
+    /// sigue igual. Adjunta el objeto de memoria.
+    pub const VERSIONES: u32 = 44;
 }
 
 /// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su
@@ -455,7 +458,8 @@ pub struct Respuesta {
     pub cantidad: u32,
     pub _relleno: u32,
     /// El número que acompaña al error (`Corrupto::numero`, el bloque, el
-    /// código del aparato).
+    /// código del aparato). Sin error, en `LEER` y `RESOLVER`: la versión de la casilla del
+    /// nodo cuando se leyó, o 0 si lo leído no se puede guardar (ver `versiones`).
     pub detalle: u64,
     pub a: u64,
     pub b: u64,

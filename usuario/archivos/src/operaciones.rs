@@ -45,7 +45,7 @@ impl Servicio {
         Ok(self.montajes.get(&montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen)
     }
 
-    fn archivo(&self, c: &Ctx, id: u32) -> Result<&ArchivoAbierto, Fallo> {
+    pub(crate) fn archivo(&self, c: &Ctx, id: u32) -> Result<&ArchivoAbierto, Fallo> {
         let conexion = self.conexiones.get(&c.clave).ok_or(Error::ManijaInvalida)?;
         Ok(conexion.archivos.get(&id).ok_or(Error::ManijaInvalida)?)
     }
@@ -320,6 +320,7 @@ impl Servicio {
         s.respuesta.cantidad = codigo;
         s.respuesta.a = recorridos;
         s.respuesta.b = u64::from(vid);
+        s.respuesta.detalle = self.version_de(vid, u.nodo);
         Ok(s)
     }
 
@@ -617,6 +618,8 @@ impl Servicio {
         datos.truncate(n);
         let mut s = Salida::con_a(n as u64);
         s.cuerpo = datos;
+        let f = self.archivo(c, p.manija)?;
+        s.respuesta.detalle = self.version_de(f.volumen, f.ubicacion.nodo);
         Ok(s)
     }
 

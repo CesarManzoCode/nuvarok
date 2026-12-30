@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, archivos-cliente, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco, archivos-remotos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311, E-474]
 zonas_protegidas:
   - ruta: usuario/archivos/src/nombres.rs#caminar
     huella: ""
@@ -388,6 +388,13 @@ conexión puede tener 65 536 archivos abiertos. Por un archivo abierto para
 escribir se cambia el tamaño sin volver a pedir permiso
 ([E-244](../errores/E-244.md)).
 
+**Versiones** (operación 44, `VERSIONES`; [E-474](../errores/E-474.md); 2026-12-30, compila, sin probar en la máquina real): da, para leerla, una memoria de
+8 KiB con una cuenta general y 1023 casillas. `ESCRIBIR` y `ESCRIBIR_MEMORIA` suben la casilla de su nodo; toda otra petición que no esté en la lista de
+las que no cambian nada (`servicio.rs#no_cambia`) sube la general. Se sube antes de contestar, también si falló. La
+caché de páginas sube la casilla cada vez que va al formato por un archivo: al llevarle lo escrito cambian los bloques que ocupa, y al leer, el acceso. `LEER` y `RESOLVER` devuelven en
+`detalle` la versión de la casilla, o 0 si lo leído no se puede guardar: el archivo tiene un mapeo escribible, o el volumen no tiene caché de bloques
+(en memoria o remoto).
+
 ### Biblioteca cliente (`cliente.rs`)
 Desde el 2026-12-28 `cliente.rs`, `protocolo.rs` y `codec.rs` están en
 [archivos-cliente](archivos-cliente.md) y aquí se reexportan en las mismas rutas.
@@ -462,6 +469,8 @@ que un dato guardado esté guardado; `mapeos.rs#atender_paginador` evita el bloq
 servicio consigo mismo.
 
 ## Dónde tener más cuidado
+- **Una operación nueva que cambie algo no va en `no_cambia`**, y lo que cambie contenidos o atributos sin que nadie lo pida tiene que subir una
+  versión: si no, los clientes leen lo viejo.
 - **Revocar no avisa al cliente**: la conexión revocada se entera cuando hace
   su próxima operación y recibe `Revocada`. Un archivo abierto que tenía queda
   cerrado en el servicio; un mapeo que ya estaba mapeado en su memoria deja de

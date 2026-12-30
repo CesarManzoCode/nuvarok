@@ -7,8 +7,9 @@
 //! desde un directorio abierto se nombra por él y lo que hay que bajar.
 //!
 //! Los permisos los comprueba el servicio con la conexión de quien pide
-//! (`Credenciales::archivos`). No se guarda ningún atributo entre llamadas: el
-//! disco lo cambian a la vez otros programas de Nuvarok.
+//! (`Credenciales::archivos`). El disco lo cambian a la vez otros programas de Nuvarok:
+//! lo que se guarda entre llamadas (atributos de lo abierto y lo leído de a poco) lleva la
+//! versión con que el servicio lo dio, y solo vale mientras siga en ella.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -17,10 +18,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use archivos::Cliente;
 use archivos::cliente::Resuelto;
+use archivos::versiones::Version;
 use archivos::protocolo::{ErrorServicio, MAX_DATOS, abrir, cambiar, enlazar, extendido, renombrar, resolver};
 use biblioteca as nv;
 use comun::archivos::{Atributos, Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
@@ -610,6 +612,10 @@ pub fn abrir_resuelto(
             banderas: AtomicU32::new(banderas),
             lista: Mutex::new(None),
             ruta: encontrado.ruta.clone(),
+            volumen: r.volumen,
+            visto: Mutex::new(r.version.map(|v| (v, estado))),
+            siguiente: AtomicU64::new(0),
+            sin_guardar: AtomicBool::new(false),
         };
         return Ok((Arc::new(abierto), Real::con(encontrado.ruta.clone(), Some(manija))));
     }
@@ -746,6 +752,63 @@ pub struct RealAbierto {
     /// posiciones de `getdents` son índices en ellas y no se mueven.
     lista: Mutex<Option<Arc<Vec<Entrada>>>>,
     ruta: Vec<u8>,
+    volumen: u64,
+    /// Sus atributos y la versión en que valen.
+    visto: Mutex<Option<(Version, Estado)>>,
+    /// Dónde terminó la última lectura chica: la que sigue ahí va en secuencia.
+    siguiente: AtomicU64,
+    /// Lo suyo no se puede guardar.
+    sin_guardar: AtomicBool,
+}
+
+/// Lo leído de a poco se trae y se guarda por bloques de esto.
+const BLOQUE: usize = MAX_DATOS;
+/// Lo que se pide de una vez para que cuente como poco.
+const POCO: usize = BLOQUE / 4;
+/// Lo guardado es de todos los programas de la distribución; se reparte en grupos, cada uno
+/// con su candado, para que no se esperen: 256 bloques, 8 MiB como mucho.
+const GRUPOS: usize = 64;
+const POR_GRUPO: usize = 4;
+
+struct Bloque {
+    aparato: u64,
+    nodo: u64,
+    numero: u64,
+    version: Version,
+    /// Menos que `BLOQUE` solo si ahí termina el archivo.
+    datos: Arc<Vec<u8>>,
+}
+
+/// Los bloques guardados; en cada grupo, del que hace más que no se usa al último.
+static GUARDADOS: [Mutex<Vec<Bloque>>; GRUPOS] = [const { Mutex::new(Vec::new()) }; GRUPOS];
+
+fn grupo_de(aparato: u64, nodo: u64, numero: u64) -> &'static Mutex<Vec<Bloque>> {
+    let mezcla = (nodo.rotate_left(20) ^ aparato.rotate_left(50) ^ numero).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    &GUARDADOS[(mezcla >> 32) as usize % GRUPOS]
+}
+
+/// El bloque de ese archivo, si está y sigue valiendo.
+fn guardado(aparato: u64, nodo: u64, numero: u64, ahora: Version) -> Option<Arc<Vec<u8>>> {
+    let mut v = grupo_de(aparato, nodo, numero).tomar();
+    let k = v.iter().position(|b| (b.nodo, b.numero, b.aparato) == (nodo, numero, aparato))?;
+    let b = v.remove(k);
+    if b.version != ahora {
+        // Su memoria se suelta sin el candado.
+        drop(v);
+        return None;
+    }
+    let datos = b.datos.clone();
+    v.push(b);
+    Some(datos)
+}
+
+fn guardar(b: Bloque) {
+    let mut v = grupo_de(b.aparato, b.nodo, b.numero).tomar();
+    let mismo = v.iter().position(|x| (x.nodo, x.numero, x.aparato) == (b.nodo, b.numero, b.aparato));
+    let sale = mismo.or((v.len() >= POR_GRUPO).then_some(0)).map(|k| v.remove(k));
+    v.push(b);
+    drop(v);
+    drop(sale);
 }
 
 impl RealAbierto {
@@ -760,6 +823,62 @@ impl RealAbierto {
     /// `(st_dev, st_ino)`.
     pub fn identidad(&self) -> (u64, u64) {
         (self.aparato, self.nodo)
+    }
+
+    /// Una lectura chica, con lo ya leído por cualquier apertura del mismo archivo. Los
+    /// bloques se traen cuando se lee en secuencia. `None` si hay que pedirla como siempre.
+    fn leer_poco(&self, posicion: u64, d: &mut Destino<'_>) -> Option<Res<usize>> {
+        let total = d.restante();
+        if total == 0 || total > POCO || self.sin_guardar.load(Ordering::Relaxed) {
+            return None;
+        }
+        let fin = posicion.checked_add(total as u64)?;
+        let en_secuencia = posicion != 0 && self.siguiente.swap(fin, Ordering::Relaxed) == posicion;
+        let versiones = self.manija.cliente.versiones()?;
+        let mut hecho = 0usize;
+        while hecho < total {
+            let p = posicion + hecho as u64;
+            let (numero, desde) = (p / BLOQUE as u64, (p % BLOQUE as u64) as usize);
+            let ahora = versiones.de_nodo(self.volumen, self.nodo);
+            let datos = match guardado(self.aparato, self.nodo, numero, ahora) {
+                Some(datos) => datos,
+                None if !en_secuencia && hecho == 0 => return None,
+                None => {
+                    let (datos, version) = match self.manija.archivo().leer_con_version(numero * BLOQUE as u64, BLOQUE) {
+                        Ok(r) => r,
+                        // El fallo, si sigue, lo da la lectura de siempre.
+                        Err(_) if hecho == 0 => return None,
+                        Err(_) => break,
+                    };
+                    let datos = Arc::new(datos);
+                    match version {
+                        Some(version) => {
+                            guardar(Bloque { aparato: self.aparato, nodo: self.nodo, numero, version, datos: datos.clone() });
+                        }
+                        None => self.sin_guardar.store(true, Ordering::Relaxed),
+                    }
+                    datos
+                }
+            };
+            let parte = &datos[desde.min(datos.len())..];
+            let parte = &parte[..parte.len().min(total - hecho)];
+            if parte.is_empty() {
+                break;
+            }
+            match d.poner(parte) {
+                Ok(n) => {
+                    hecho += n;
+                    if n < parte.len() {
+                        break;
+                    }
+                }
+                Err(e) if hecho == 0 => return Some(Err(e)),
+                Err(_) => break,
+            }
+        }
+        // Donde terminó de verdad: al final del archivo es menos de lo que se pidió.
+        self.siguiente.store(posicion + hecho as u64, Ordering::Relaxed);
+        Some(Ok(hecho))
     }
 
     fn sincrono(&self) -> Res<()> {
@@ -852,12 +971,17 @@ impl Archivo for RealAbierto {
         if self.directorio {
             return Err(Errno::EISDIR);
         }
+        if let Some(r) = self.leer_poco(posicion, d) {
+            return r;
+        }
         let total = d.restante();
         let archivo = self.manija.archivo();
         if total <= MAX_DATOS {
             let mut b = vec![0u8; total];
             let n = archivo.leer_en(posicion, &mut b).map_err(errno)?;
-            return d.poner(&b[..n]);
+            let n = d.poner(&b[..n])?;
+            self.siguiente.store(posicion + n as u64, Ordering::Relaxed);
+            return Ok(n);
         }
         let mut traslado = Traslado::tomar()?;
         let mut hecho = 0usize;
@@ -915,8 +1039,17 @@ impl Archivo for RealAbierto {
     }
 
     fn estado(&self, _h: &Hilo) -> Res<Estado> {
-        let r = self.manija.cliente.resolver(self.manija.id, b"", 0, 0).map_err(errno)?;
-        Ok(estado_desde(&r.atributos, r.volumen))
+        let cliente = &self.manija.cliente;
+        if let Some(v) = cliente.versiones()
+            && let Some((version, estado)) = &*self.visto.tomar()
+            && *version == v.de_nodo(self.volumen, self.nodo)
+        {
+            return Ok(estado.clone());
+        }
+        let r = cliente.resolver(self.manija.id, b"", 0, 0).map_err(errno)?;
+        let estado = estado_desde(&r.atributos, r.volumen);
+        *self.visto.tomar() = r.version.map(|v| (v, estado.clone()));
+        Ok(estado)
     }
 
     fn entradas(&self, _h: &Hilo, posicion: u64, f: &mut dyn FnMut(Entrada, u64) -> bool) -> Res<()> {

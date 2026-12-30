@@ -13,6 +13,7 @@ pub mod cliente;
 pub mod codec;
 pub mod discos;
 pub mod protocolo;
+pub mod versiones;
 
 pub use aparte::{Anotado, Aparte};
 pub use cliente::{Archivo, ArchivoMapeado, Cliente, MontajeExplicado, OpcionesMontar};

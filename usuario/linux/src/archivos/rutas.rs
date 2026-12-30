@@ -1558,6 +1558,7 @@ fn abrir_sin_nombre(h: &Hilo, dir: Lugar, banderas: u32, permisos: u32) -> Res<A
             atributos,
             manija,
             destino: Vec::new(),
+            version: None,
         };
         let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas & !o::DIRECTORIO)?;
         lugar.nodo = nodo;

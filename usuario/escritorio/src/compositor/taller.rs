@@ -60,17 +60,19 @@ pub enum Cual {
     Imagen,
     Difuso,
     Aparte,
+    Estela,
     Reducir,
     Pasada,
     Rematar,
 }
 
-const PROGRAMAS: [&Ensamblado; 8] = [
+const PROGRAMAS: [&Ensamblado; 9] = [
     &programas::VERTICES,
     &programas::PINTAR,
     &programas::IMAGEN,
     &programas::DIFUSO,
     &programas::APARTE,
+    &programas::ESTELA,
     &programas::REDUCIR,
     &programas::PASADA,
     &programas::REMATAR,

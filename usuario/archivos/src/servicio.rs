@@ -63,7 +63,7 @@ use biblioteca as nv;
 use nv::canal::Peticion as PeticionCanal;
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::hilo::{self, HiloUnido};
-use nv::interfaz::{Paquete, modo_espera, senales};
+use nv::interfaz::{Paquete, derechos, modo_espera, senales};
 use nv::tiempo::{Instante, monotonico, pared};
 use nv::{Canal, Error, Grupo, Memoria, Paginador, Puerto, eprintln};
 use comun::archivos::{Credencial, ErrorArchivos, Permisos, Tiempo};
@@ -78,8 +78,9 @@ use crate::estado::{
 use crate::formatos::Formato;
 use crate::paginas::{Anticipo, CachePaginas, IdVolumen, Secuencia};
 use crate::protocolo::{
-    Configuracion, Estadisticas, Peticion, Respuesta, abrir, codificar_error, operacion,
+    Configuracion, Estadisticas, Peticion, Respuesta, abrir, codificar_error, mapear, operacion, resolver,
 };
+use crate::versiones::Versiones;
 
 /// Las claves de conexión van desde aquí.
 pub const BASE_CONEXION: u64 = 1 << 32;
@@ -217,6 +218,8 @@ pub struct Servicio {
     pub(crate) sin_esperar: bool,
     /// Candados de tramos de cada nodo de cada volumen.
     pub(crate) candados: BTreeMap<(IdVolumen, u64), Vec<Candado>>,
+    /// Cuántas veces ha cambiado cada cosa, para los clientes, y su memoria.
+    versiones: Option<(Versiones, Memoria)>,
     /// Para los nombres de paso (sin nombre, intercambiar).
     pub(crate) siguiente_paso: u64,
     /// Paquetes que se sacaron del puerto mientras se esperaba otra cosa.
@@ -291,6 +294,7 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::UBICAR => "ubicar",
         operacion::CEDER => "ceder lo abierto",
         operacion::RECIBIR => "recibir lo cedido",
+        operacion::VERSIONES => "versiones",
         _ => "operación desconocida",
     }
 }
@@ -312,6 +316,31 @@ fn solo_mira(p: &Peticion) -> bool {
         | operacion::UBICAR => true,
         _ => false,
     }
+}
+
+/// Si la petición no cambia nada de lo que otro pudo leer y guardar. Todo lo que no esté
+/// aquí ni en `solo_mira` cuenta como cambio.
+fn no_cambia(p: &Peticion) -> bool {
+    solo_mira(p)
+        || match p.operacion {
+            // Con el mapeo escribible nada suyo se guarda, hasta que se suelta.
+            operacion::MAPEAR => p.opciones & mapear::ESCRIBIR == 0,
+            operacion::CERRAR
+            | operacion::DESMAPEAR
+            | operacion::POSICION
+            | operacion::VACIAR
+            | operacion::MONTAJES
+            | operacion::CREAR_CONEXION
+            | operacion::CREDENCIAL
+            | operacion::ESTADISTICAS
+            | operacion::ENERGIA
+            | operacion::CONFIGURAR
+            | operacion::BLOQUEAR
+            | operacion::CEDER
+            | operacion::RECIBIR
+            | operacion::VERSIONES => true,
+            _ => false,
+        }
 }
 
 fn es_pendiente<T>(r: &Result<T, Fallo>) -> bool {
@@ -336,12 +365,25 @@ impl Servicio {
                 None
             }
         };
+        let versiones = match Versiones::nuevas() {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("archivos: sin memoria para las versiones: {} ({:?}); nadie guardará lo que lea", e.nombre(), e);
+                None
+            }
+        };
+        let config = CONFIGURACION_PREDETERMINADA;
+        let mut paginas = CachePaginas::nueva(
+            config.maximo_paginas as usize,
+            config.maximo_sucio_paginas as usize,
+            config.anticipacion_maxima as u32,
+        );
+        paginas.versiones = versiones.as_ref().map(|(v, _)| *v);
         let compartido = Arc::new(Compartido {
             vence_ns: AtomicI64::new(i64::MAX),
             pedido: AtomicBool::new(false),
             parar: AtomicBool::new(false),
         });
-        let config = CONFIGURACION_PREDETERMINADA;
         let mut s = Servicio {
             puerto,
             energia,
@@ -360,11 +402,7 @@ impl Servicio {
             montado_en: BTreeMap::new(),
             volumenes: BTreeMap::new(),
             siguiente_volumen: 1,
-            paginas: CachePaginas::nueva(
-                config.maximo_paginas as usize,
-                config.maximo_sucio_paginas as usize,
-                config.anticipacion_maxima as u32,
-            ),
+            paginas,
             mapeos: BTreeMap::new(),
             siguiente_mapeo: 1,
             mapeo_de_nodo: BTreeMap::new(),
@@ -375,6 +413,7 @@ impl Servicio {
             montando: Vec::new(),
             sin_esperar: false,
             candados: BTreeMap::new(),
+            versiones,
             siguiente_paso: 1,
             pendientes: VecDeque::new(),
             config,
@@ -742,6 +781,7 @@ impl Servicio {
         } else {
             self.ejecutar(&c, &cabecera, &mut l, &mut manijas)
         };
+        self.contar_cambio(&c, &cabecera, &resultado);
         if es_pendiente(&resultado) {
             peticion.manijas = manijas;
             self.aplazar(QueAplazado::Peticion { clave, peticion }, intentos);
@@ -756,6 +796,43 @@ impl Servicio {
         }
         // Las manijas que la operación no usó se cierran al soltarlas.
         drop(manijas);
+    }
+
+    /// Deja vieja la versión de lo que la petición pudo cambiar, también si falló a medias.
+    /// Va antes de contestar: quien la pidió ya no puede contar algo que otro lea viejo.
+    fn contar_cambio(&self, c: &Ctx, p: &Peticion, r: &Result<Salida, Fallo>) {
+        let Some((v, _)) = &self.versiones else { return };
+        if no_cambia(p) {
+            return;
+        }
+        match p.operacion {
+            operacion::ESCRIBIR | operacion::ESCRIBIR_MEMORIA => {
+                if let Ok(f) = self.archivo(c, p.manija) {
+                    v.cambio_de(u64::from(f.volumen), f.ubicacion.nodo);
+                }
+            }
+            // Con `CREAR`, lo que ya estaba solo se abrió.
+            operacion::RESOLVER
+                if p.opciones & abrir::TRUNCAR == 0
+                    && r.as_ref().is_ok_and(|s| matches!(s.respuesta.cantidad, resolver::LLEGO | resolver::ENLACE)) => {}
+            _ => v.cambio_general(),
+        }
+    }
+
+    /// La versión de un nodo para quien guarde lo que se le contesta; 0 si no se puede
+    /// guardar: alguien lo escribe por un mapeo sin decirlo, o lo cambia quien lo tiene lejos.
+    pub(crate) fn version_de(&self, vid: IdVolumen, nodo: u64) -> u64 {
+        let Some((v, _)) = &self.versiones else { return 0 };
+        let por_mapeo = self.mapeo_de_nodo.get(&(vid, nodo)).and_then(|id| self.mapeos.get(id)).is_some_and(|m| m.escribible);
+        let propio = self.volumenes.get(&vid).is_some_and(|v| v.cache.is_some());
+        if por_mapeo || !propio { 0 } else { v.suya(u64::from(vid), nodo) }
+    }
+
+    fn op_versiones(&self) -> Result<Salida, Fallo> {
+        let (_, memoria) = self.versiones.as_ref().ok_or(Error::NoSoportado)?;
+        let mut s = Salida::vacia();
+        s.manijas.push(memoria.manija().duplicar(derechos::TRANSFERIR | derechos::LEER | derechos::MAPEAR)?);
+        Ok(s)
     }
 
     fn ejecutar(
@@ -809,6 +886,7 @@ impl Servicio {
             operacion::UBICAR => self.op_ubicar(c, p, l),
             operacion::CEDER => self.op_ceder(c, p),
             operacion::RECIBIR => self.op_recibir(c, manijas),
+            operacion::VERSIONES => self.op_versiones(),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }

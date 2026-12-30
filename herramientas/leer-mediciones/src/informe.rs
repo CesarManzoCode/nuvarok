@@ -474,6 +474,15 @@ pub fn tramo(carpeta: &Path, desde: &str, hasta: &str) -> R<()> {
     Ok(())
 }
 
+/// Cada valor que anotó un contador, con su segundo.
+pub fn contador(carpeta: &Path, nombre: &str) -> R<()> {
+    let t = Todo::abrir(carpeta)?;
+    for n in t.notas(nota::CONTADOR).filter(|n| n.texto() == nombre) {
+        println!("{:10.3} {:12}", n.instante as f64 / 1e9, n.valor);
+    }
+    Ok(())
+}
+
 pub fn listar_cuadros(carpeta: &Path, desde: &str, hasta: &str) -> R<()> {
     let (desde, hasta) = (segundos(desde)?, segundos(hasta)?);
     print!("{}", escritorio::cuadros_entre(&Todo::abrir(carpeta)?.m, desde, hasta));

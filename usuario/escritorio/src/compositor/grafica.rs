@@ -538,6 +538,25 @@ impl Pincel<'_> {
         let lee = Lee { texturas: [Some(s), None, None], datos, ..Lee::default() };
         self.t.agregar(self.lote, Cual::Aparte, &donde, lee, k, Mezcla::Premultiplicada)
     }
+
+    /// Varias copias de una hoja, cada una con su caja y su alfa, de la de más abajo a la de
+    /// más arriba y todas en un solo dibujo.
+    fn estela(&mut self, s: Superficie, partes: &[Rect], copias: &[(Rect, u32)], giro: i32) -> Res<()> {
+        let vistas = || copias.iter().filter(|(en, alfa)| !en.vacio() && *alfa != 0);
+        let Some(alcance) = vistas().map(|(en, _)| imagenes::alcance(*en, giro)).reduce(|a, b| a.unir(&b)) else { return Ok(()) };
+        let donde: Vec<Rect> = self.en_varias(partes).iter().map(|p| p.cruzar(&alcance)).filter(|p| !p.vacio()).collect();
+        let mut datos = Vec::with_capacity(copias.len() * 5);
+        for (en, alfa) in vistas().rev() {
+            datos.extend([en.x, en.y, en.ancho, en.alto].map(|v| f(v as f32)));
+            datos.push(f((*alfa).min(255) as f32 / 255.0));
+        }
+        let mut k = comun(None, 255);
+        k.extend_from_slice(&[(datos.len() / 5) as u32, 0]);
+        k.extend_from_slice(&[f(seno(giro) as f32 / 65536.0), f(coseno(giro) as f32 / 65536.0)]);
+        k.push(u32::from(giro & 0xffff != 0));
+        let lee = Lee { texturas: [Some(s), None, None], datos, ..Lee::default() };
+        self.t.agregar(self.lote, Cual::Estela, &donde, lee, k, Mezcla::Premultiplicada)
+    }
 }
 
 /// `r` sin su orilla de `n` puntos, o nada si no queda.
@@ -966,11 +985,12 @@ fn copiar_hoja(p: &mut Pincel<'_>, escena: &Escena<'_>, v: &Vestida<'_>, s: Supe
     {
         // Lo que la ventana va a tapar por completo no se pinta.
         let partes = alrededor(todo, lleno_de(escena, v, con_detras).cruzar(&todo));
-        for k in 0..ef.estela {
+        let copia = |k: u32| {
             let t = (65536 * k / ef.estela) as i32;
-            let en = escalado(entre_rects(antes, item.rect, t), item.escala);
-            p.hoja(s, &partes, en, item.giro, None, 255 * (k + 1) / (ef.estela + 1))?;
-        }
+            (escalado(entre_rects(antes, item.rect, t), item.escala), 255 * (k + 1) / (ef.estela + 1))
+        };
+        let copias: Vec<(Rect, u32)> = (0..ef.estela).map(copia).collect();
+        p.estela(s, &partes, &copias, item.giro)?;
     }
     let fila = |lados: usize| (lados + 1) * (lados + 1);
     match c.estado.filter(|e| !e.malla.is_empty()).zip(ef.elastico) {
@@ -1056,6 +1076,10 @@ pub fn comprobar(t: &mut Taller) -> Res<()> {
     };
     p.difuso(Rect::nuevo(0, 48, PRUEBA, 8), None, &d, (0, 0), None, 255)?;
     p.hoja(origen.superficie, &[Rect::nuevo(0, 56, PRUEBA, 8)], todo, 0, None, 255)?;
+    // La estela, sobre otro color para que se note si no pinta.
+    let franja = Rect::nuevo(0, 8, PRUEBA, 8);
+    p.color(franja, None, liso, 255)?;
+    p.estela(origen.superficie, &[franja], &[(todo, 128), (todo, 255)], 0)?;
     t.enviar(&mut g)?;
     t.terminar()?;
 

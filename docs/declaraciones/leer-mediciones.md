@@ -31,6 +31,7 @@ compila `construir.sh` en `target/herramientas/release/leer-mediciones`; necesit
   nombres (`.cpus.txt`) y el volcado aparte. Sin decir cuál, usa el núcleo de la última imagen hecha antes.
 - `cuadros <sesión> <desde> <hasta>`: los cuadros del escritorio entre esos segundos desde el encendido, uno por renglón.
 - `tramo <sesión> <desde> <hasta>`: `procesador.txt` de solo esos segundos, por trozos enteros (60 s como mucho).
+- `contador <sesión> <nombre>`: cada valor que anotó un contador de los servicios, con su segundo.
 - `comparar <sesión antes> <sesión después>`: lo que cuesta cada cosa cada vez, y el procesador por función y segundo.
 - `simbolos <paquete> <completos> <destino>`: lo usa `construir.sh`. Guarda cada programa completo
   con la huella (FNV-1a de sus páginas enteras) del que va en la imagen.
@@ -57,3 +58,5 @@ Nada.
 día leyó la segunda (739 s, 13 trozos, ningún registro perdido) y `comparar` puso las dos lado a lado.
 2026-12-30: leyó la primera medición en uso (dos sesiones, 243 MB, ningún registro perdido); de ella salieron
 [E-456](../errores/E-456.md) y [E-457](../errores/E-457.md).
+2026-12-30: con `cuadros`, `tramo` y `contador`, sobre la sesión de las 16:38 (444 s, ningún registro perdido), salieron
+[E-473](../errores/E-473.md) y [E-474](../errores/E-474.md), y se vio que la causa de [E-467](../errores/E-467.md) era falsa.

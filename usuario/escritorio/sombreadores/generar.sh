@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-PROGRAMAS=(pintar imagen difuso aparte reducir pasada rematar)
+PROGRAMAS=(pintar imagen difuso aparte estela reducir pasada rematar)
 MCPU=gfx90c
 
 clang -target amdgcn-- -mcpu=$MCPU -O2 -ffast-math -fno-finite-math-only -std=c23 \

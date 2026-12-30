@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos-cliente
 depende_de: [comun, biblioteca]
 decisiones: [D-011, D-021, D-029, D-035]
-errores: [E-430]
+errores: [E-430, E-474]
 zonas_protegidas:
   - ruta: usuario/archivos-cliente/src/protocolo.rs#formas
     huella: ""
@@ -35,6 +35,11 @@ Regla ([E-430](../errores/E-430.md)): un servicio del que `archivos` pueda depen
 (`red`, `wifi`, los módems, Thunderbolt, `buses`, `entrada`) no llama a `archivos` desde su
 hilo; lo hace por aquí o por un hilo propio, y lo que deba contestarse después de guardar
 se contesta desde él.
+
+**`versiones`** ([E-474](../errores/E-474.md); 2026-12-30, compila, sin probar en la máquina real): con qué se sabe, sin preguntar, si lo que ya se leyó
+sigue igual. La general se lee antes de pedir y la de la casilla la da la respuesta, así que un cambio a la vez que la lectura la deja vieja, nunca al
+revés. Cada proceso pide la memoria una vez (`Cliente::versiones`); quien no la pide no paga nada. Qué cuenta como cambio lo dice
+[archivos](archivos.md).
 
 ## Se toca libremente
 Métodos nuevos del cliente.

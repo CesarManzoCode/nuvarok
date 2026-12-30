@@ -28,7 +28,7 @@
 
 extern crate alloc;
 
-pub use archivos_cliente::{cliente, codec, protocolo};
+pub use archivos_cliente::{cliente, codec, protocolo, versiones};
 
 pub mod bloques;
 pub mod discos;

@@ -8,6 +8,7 @@
 //! - `cuadros <sesión> <desde> <hasta>`: los cuadros del escritorio entre esos segundos
 //!   desde el encendido, uno por renglón.
 //! - `tramo <sesión> <desde> <hasta>`: en qué se fue el procesador entre esos segundos.
+//! - `contador <sesión> <nombre>`: cada valor que anotó ese contador, con su segundo.
 //! - `comparar <sesión antes> <sesión después>`: qué cambió.
 //! - `parada <archivo> [núcleo con símbolos]`: qué hacía cada CPU cuando la máquina se
 //!   paró de golpe (`parada-*.caja`, junto a las mediciones).
@@ -34,10 +35,11 @@ fn main() -> ExitCode {
         ["comparar", antes, despues] => informe::comparar(Path::new(antes), Path::new(despues)),
         ["cuadros", sesion, desde, hasta] => informe::listar_cuadros(Path::new(sesion), desde, hasta),
         ["tramo", sesion, desde, hasta] => informe::tramo(Path::new(sesion), desde, hasta),
+        ["contador", sesion, nombre] => informe::contador(Path::new(sesion), nombre),
         ["parada", archivo] => parada::leer(Path::new(archivo), None),
         ["parada", archivo, nucleo] => parada::leer(Path::new(archivo), Some(Path::new(nucleo))),
         ["simbolos", paquete, completos, destino] => simbolos::preparar(Path::new(paquete), Path::new(completos), Path::new(destino)),
-        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | cuadros|tramo <sesión> <desde s> <hasta s> | comparar <antes> <después> | parada <archivo> [núcleo]".into()),
+        _ => Err("uso: leer-mediciones sacar <sistema montado o partición> <carpeta> | informe <carpeta> | cuadros|tramo <sesión> <desde s> <hasta s> | contador <sesión> <nombre> | comparar <antes> <después> | parada <archivo> [núcleo]".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

@@ -87,7 +87,7 @@ error con el volcado del motor; no reinicia nada, porque el plazo es de quien ll
 Toda espera pasa por `Registros::descansar`: gira 30 µs y después duerme ([E-468](../errores/E-468.md)).
 
 ### Reloj gráfico (`gpu/ritmo.rs`)
-2026-12-30, compila, sin probar en la máquina real ([E-467](../errores/E-467.md)). Cada anillo suma lo que se le esperó. Si en un cuadro pasa de
+Probado en la máquina real el 2026-12-30: la SMU acepta el mínimo ([E-467](../errores/E-467.md)). Cada anillo suma lo que se le esperó. Si en un cuadro pasa de
 1,5 ms, `llevar_ritmo` pide a la SMU un mínimo en proporción, entre los límites que ella da; `aflojar_ritmo` lo baja al pico del último segundo. Si la
 SMU se niega, se dice una vez y no se insiste hasta reanudar. Con la medición encendida quedan `grafica.reloj_mhz`, `grafica.tejido_mhz` y
 `grafica.minimo_mhz`. Lo que falta: las gráficas de los demás motores no tienen este ajuste.

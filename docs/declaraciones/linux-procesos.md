@@ -29,7 +29,7 @@ zonas_protegidas:
 ## Qué hace y qué promete
 - Cada espacio de memoria de Linux (`EspacioLinux`) es un proceso del núcleo en la zona de huéspedes, con las manijas y la zona anfitriona compartidas; cada hilo de Linux, un hilo del núcleo que da vueltas en `bucle`: entrar al programa, atender por qué salió, volver.
 - `exec` arma el programa nuevo en otro proceso del núcleo con el viejo intacto. Si falla antes de `confirmar`, el programa sigue igual. Después el mismo `Hilo` (o uno nuevo con el número del proceso, si no era el principal) lo sigue un hilo del núcleo nuevo, que arranca lo último que hace el viejo.
-- `fork` clona las zonas privadas con copia al escribir; las compartidas son las mismas. El hijo hereda registros, bases y estado vectorial. Mientras copia, ningún otro hilo de esa memoria corre el programa (`memoria/pausa.rs`, [E-466](../errores/E-466.md); 2026-12-30, compila, sin probar en la máquina real): el hijo la recibe como estaba en un instante.
+- `fork` clona las zonas privadas con copia al escribir; las compartidas son las mismas. El hijo hereda registros, bases y estado vectorial. Mientras copia, ningún otro hilo de esa memoria corre el programa (`memoria/pausa.rs`, [E-466](../errores/E-466.md); probado en la máquina real el 2026-12-30): el hijo la recibe como estaba en un instante.
 - Un hilo solo termina por sí mismo: a los demás se les pide con `morir` y `despertar`. El último deja el proceso en zombi. Los huérfanos van al cosechador más cercano; si no hay, se recogen solos. 
 - Proceso 1 (`uno.rs`, [E-447](../errores/E-447.md); 2026-12-29, escrito, sin compilar ni probar): existe para quien pregunta por él, y no corre nada. Es de root: señalarlo sin permiso da `EPERM`, y con él la señal se acepta sin efecto. Lo que falta: `pidfd_open`, `ptrace` y `process_vm_*` sobre él dan `ESRCH`; sus tiempos y su memoria salen en 0, y lo suyo en `/proc` es de solo lectura.
 - `futex`: claves por memoria y desplazamiento en lo compartido, por espacio y dirección en lo privado. Con herencia de prioridad se le presta al dueño por el futex del núcleo.
@@ -88,4 +88,5 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - Quien mira dentro de otro proceso (`ptrace`, su memoria, lo privado de `/proc`) pasa también por `espacios::alcanza` y `landlock::alcanza`.
 
 ## Pruebas
-Ninguna automática todavía; se prueba con los programas de una distribución.
+Ninguna automática todavía; se prueba con los programas de una distribución. El 2026-12-30 `construir.sh` construyó la imagen entera de Nuvarok
+dentro de Nuvarok, en la máquina real ([I-141](../investigacion/propia/I-141.md)).

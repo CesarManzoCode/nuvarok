@@ -25,6 +25,7 @@ use biblioteca::{Canal, Error, Manija, Memoria};
 use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta, Permisos, Tiempo, TipoNodo};
 
 use crate::codec::{Escritor, Lector};
+use crate::versiones::{self, Version, Versiones};
 use crate::protocolo::{
     Configuracion, EntradaDir, ErrorServicio, Estadisticas, InfoMontaje, InfoVolumenCliente, MAX_BYTES_DIRECTORIO,
     MAX_DATOS, POSICION_ACTUAL, POSICION_FIN, Peticion, Respuesta, ResultadoMontaje, abrir, cambiar, candado, conexion,
@@ -102,6 +103,8 @@ pub struct Resuelto {
     pub manija: u32,
     /// El destino, si es un enlace.
     pub destino: Vec<u8>,
+    /// Mientras el nodo siga en ella, los atributos valen. `None` si no se pueden guardar.
+    pub version: Option<Version>,
 }
 
 /// Dónde debe seguir un directorio abierto (`Cliente::resolver_si`).
@@ -321,6 +324,8 @@ impl Cliente {
             }
             cuerpo.extend_from_slice(&e.en_bytes());
         }
+        // Antes de preguntar: lo que cambie desde aquí ya la deja vieja.
+        let general = versiones::puestas().map(|v| v.general());
         let r = self.simple(operacion::RESOLVER, base, opciones, permisos, 0, &cuerpo)?;
         let mut l = Lector::nuevo(&r.cuerpo);
         let atributos = leer_atributos(&mut l)?;
@@ -333,6 +338,7 @@ impl Cliente {
             atributos,
             manija,
             destino,
+            version: general.filter(|_| r.respuesta.detalle != 0).map(|general| Version { general, suya: r.respuesta.detalle }),
         })
     }
 
@@ -378,6 +384,15 @@ impl Cliente {
             creacion: cero,
         };
         core::mem::ManuallyDrop::new(Archivo { cliente: self, id: manija, atributos })
+    }
+
+    /// Las versiones de lo que hay en el servicio (`versiones`). Las pide la primera vez;
+    /// `None` si no las da.
+    pub fn versiones(&self) -> Option<Versiones> {
+        versiones::poner(|| {
+            let mut r = self.simple(operacion::VERSIONES, 0, 0, 0, 0, &[]).ok()?;
+            r.manijas.pop().map(|m| Memoria::desde_manija(m.manija))
+        })
     }
 
     pub fn cerrar(&self, manija: u32) -> R<()> {
@@ -844,6 +859,16 @@ impl<'a> Archivo<'a> {
     /// Lee desde `posicion` sin tocar la posición actual.
     pub fn leer_en(&self, posicion: u64, destino: &mut [u8]) -> R<usize> {
         self.leer_desde(posicion, destino)
+    }
+
+    /// Hasta `MAX_DATOS` bytes desde `posicion` (menos solo si el archivo termina antes), y
+    /// la versión en que valen; `None` si no se pueden guardar.
+    pub fn leer_con_version(&self, posicion: u64, largo: usize) -> R<(Vec<u8>, Option<Version>)> {
+        let general = versiones::puestas().map(|v| v.general());
+        let b = largo.min(MAX_DATOS) as u64;
+        let r = self.cliente.pedir(Peticion { operacion: operacion::LEER, manija: self.id, a: posicion, b, ..Peticion::default() }, &[], &[])?;
+        let suya = r.respuesta.detalle;
+        Ok((r.cuerpo, general.filter(|_| suya != 0).map(|general| Version { general, suya })))
     }
 
     fn leer_desde(&self, posicion: u64, destino: &mut [u8]) -> R<usize> {
