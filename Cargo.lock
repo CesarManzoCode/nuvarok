@@ -3141,6 +3141,7 @@ dependencies = [
  "buses",
  "camara",
  "comun",
+ "configuracion",
  "controlador",
  "dibujo",
  "entorno",

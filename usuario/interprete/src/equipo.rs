@@ -319,6 +319,7 @@ impl Shell {
                 }
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
+            "escritorio" if !args.is_empty() => return self.orden_escritorio(args, es),
             "escritorio" => {
                 // Dentro del escritorio, la misma orden sale de él.
                 match self.escritorio.as_ref().map(|e| e.salir()) {

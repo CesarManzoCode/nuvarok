@@ -13,8 +13,10 @@ use nv::interfaz::{modo_espera, senales};
 use nv::{Canal, Error};
 use crate::atajos::Accion;
 use crate::consola::Consola;
+use crate::gestor::Nueva;
 use crate::paneles::Entrada;
 
+use super::mando::estreno_de;
 use super::{CLAVE_LINUX, CLAVE_CONSOLA, CLAVE_ESCRIBIR, CLAVE_PROCESO, MAXIMO_VENTANAS, ESPERA_LINUX, SIN_APLICACIONES, Programa, CualMenu, Escritorio, ahora, despertar_con};
 
 pub(super) fn entrada_de_linux(a: Aplicacion) -> Entrada {
@@ -63,7 +65,8 @@ impl Escritorio {
         // Sin esto solo se pierde el aviso de con qué código terminó.
         let _ = s.puerto.observar(&proceso, CLAVE_PROCESO + u64::from(id), senales::TERMINADO, modo_espera::UNA_VEZ);
         if let Some((nuestra, _)) = terminal {
-            let aparte = archivo == NOMBRE_APLICACIONES && argumentos.first() == Some(&"linux");
+            // Lo que escriba una orden sin ventana tampoco abre una.
+            let aparte = argumentos.first() == Some(if archivo == NOMBRE_APLICACIONES { &"linux" } else { &"-c" });
             let consola = Consola::nueva(nuestra, String::from(nombre), aparte);
             s.observar(&consola.canal, CLAVE_CONSOLA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO)?;
             self.consolas.push((id, consola));
@@ -171,9 +174,8 @@ impl Escritorio {
             let programa = *programa;
             let (cambio, cerrada) = consola.leer();
             if let (Some(id), Some(titulo)) = (consola.ventana, consola.rejilla.titulo_nuevo())
-                && let Some(v) = self.gestor.ventana_mut(id)
             {
-                v.titulo = String::from(titulo);
+                self.gestor.poner_titulo(id, String::from(titulo));
                 self.danos.todo();
             }
             let mostrar = consola.escrita
@@ -181,7 +183,10 @@ impl Escritorio {
             let nueva = mostrar && consola.ventana.is_none() && self.gestor.cuantas() < MAXIMO_VENTANAS;
             if nueva {
                 let e = self.estilo.escala;
-                let id = self.gestor.crear(&consola.nombre, (80 * 8 * e, 25 * 16 * e), false, ahora());
+                let pedido = (80 * 8 * e, 25 * 16 * e);
+                let (estreno, propias) = estreno_de(&mut self.mando.por_estrenar, programa);
+                let nueva = Nueva { titulo: &consola.nombre, programa: &consola.nombre, pedido, estreno, propias, ..Nueva::default() };
+                let id = self.gestor.crear_con(nueva, ahora());
                 consola.ventana = Some(id);
                 consola.por_mostrar = false;
                 self.danos.todo();

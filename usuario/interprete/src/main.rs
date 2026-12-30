@@ -13,6 +13,7 @@ mod orden_bluetooth;
 mod consola;
 mod editor;
 mod entrada_ordenes;
+mod escritorio_ordenes;
 mod equipo;
 mod gestion;
 mod huella_ordenes;

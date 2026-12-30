@@ -13,8 +13,9 @@ use nv::canal::ManijaRecibida;
 use nv::interfaz::TipoObjeto;
 use nv::{Error, Memoria};
 use crate::cursor::{self, Forma, LADO};
-use crate::gestor::{Contenido, Zona};
+use crate::gestor::{Contenido, Nueva, Zona};
 
+use super::mando::estreno_de;
 use super::{CLAVE_CONSOLA, CLAVE_ESCRIBIR, MAXIMO_VENTANAS, LADO_MAXIMO, PIXELES_MAXIMOS, Enlace, Hija, Puntero, Gesto, Escritorio, ahora};
 
 /// Copia de la memoria del programa lo que cambió; devuelve la zona copiada.
@@ -110,9 +111,15 @@ impl Escritorio {
         }
         for i in 0..self.enlaces.len() {
             let Some(v) = self.gestor.ventana(self.enlaces[i].ventana) else { continue };
-            let bits = u32::from(v.completa) * estado::COMPLETA
+            // A veces se le dice otra cosa que lo que se ve.
+            let completa = if v.aspecto.completa_como_pida == Some(true) {
+                self.mando.completas_pedidas.contains(&v.id)
+            } else {
+                v.dicha.map_or(v.completa, |d| d.0)
+            };
+            let bits = u32::from(completa) * estado::COMPLETA
                 | u32::from(v.minimizada) * estado::MINIMIZADA
-                | u32::from(!v.flotante && !v.completa) * estado::TESELADA;
+                | u32::from(!v.flotante && !completa) * estado::TESELADA;
             if bits != self.enlaces[i].estado
                 && !self.enlaces[i].sucesos.pendiente()
                 && self.enlaces[i].sucesos.enviar(&Suceso::Estado(bits).bytes()) != Err(Error::DebeEsperar)
@@ -143,6 +150,8 @@ impl Escritorio {
         }
         self.punteros.retain(|p| p.ventana != id);
         self.capturas.retain(|c| c.0 != id);
+        self.mando.atajos_pedidos.retain(|v| *v != id);
+        self.mando.completas_pedidas.retain(|v| *v != id);
         if self.captada == Some(id) {
             self.captada = None;
         }
@@ -260,6 +269,10 @@ impl Escritorio {
     }
 
     pub(super) fn pedir_cerrar(&mut self, id: u32) {
+        // Una regla puede protegerla un rato al abrirse.
+        if self.gestor.ventana(id).is_some_and(|v| ahora() < v.no_cerrar_hasta) {
+            return;
+        }
         if self.consola_de(id).is_some() {
             return self.quitar_ventana(id, true);
         }
@@ -290,10 +303,30 @@ impl Escritorio {
         }
         let pedido = (ancho.clamp(1, LADO_MAXIMO) as i32, alto.clamp(1, LADO_MAXIMO) as i32);
         self.cerrar_menu();
-        let id = self.gestor.crear(&titulo, pedido, opciones & opcion::DIALOGO != 0, ahora());
-        if opciones & opcion::SIN_MARCO != 0 {
-            self.gestor.quitar_marco(id, ahora());
-        }
+        let nombre = self.programas.iter().find(|p| p.id == programa).map_or("", |p| p.nombre.as_str());
+        let dialogo = opciones & opcion::DIALOGO != 0;
+        // La abrió otra de la misma sesión: si es una terminal, puede quedar tragada.
+        let tragada = self
+            .enlaces
+            .iter()
+            .filter(|e| !dialogo && e.programa == programa && e.conexion != conexion)
+            .filter_map(|e| self.gestor.ventana(e.ventana))
+            .filter(|v| self.gestor.conducta.traga(&v.programa, &v.titulo))
+            .map(|v| v.id)
+            .next_back();
+        let (estreno, propias) = estreno_de(&mut self.mando.por_estrenar, programa);
+        let nueva = Nueva {
+            titulo: &titulo,
+            programa: nombre,
+            pedido,
+            dialogo,
+            sin_marco: opciones & opcion::SIN_MARCO != 0,
+            tragada,
+            estreno,
+            propias,
+            ..Nueva::default()
+        };
+        let id = self.gestor.crear_con(nueva, ahora());
         nv::medir::anotar(nv::medir::nota::VENTANA, u64::from(id), titulo.as_bytes());
         self.ultima_ventana = ahora();
         let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);

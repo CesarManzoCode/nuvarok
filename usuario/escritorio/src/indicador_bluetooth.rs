@@ -48,6 +48,10 @@ impl Indicador {
         })
     }
 
+    pub fn conectados(&self) -> u32 {
+        self.conectados.len() as u32
+    }
+
     /// Recoge lo que haya llegado. `true` si cambió algo; `perdido` si el
     /// servicio se fue.
     pub fn atender(&mut self) -> (bool, bool) {

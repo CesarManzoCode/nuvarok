@@ -68,6 +68,24 @@ pub mod orden {
     /// Sale del escritorio; si hay más ventanas que la de quien lo pide, antes
     /// le pregunta a la persona. Contesta sin esperar a que decida.
     pub const SALIR: u32 = 17;
+
+    /// `u32` ventana, textos programa y distribución: de quién es una ventana de
+    /// Linux (`WM_CLASS`, `app_id`). Es lo que miran las reglas.
+    pub const IDENTIFICAR: u32 = 40;
+    /// Texto qué (`ventanas`, `opcion borde.grosor`…), `u32` JSON (0 o 1), `u32`
+    /// desde → `u32` bytes en total, texto con lo que sigue a `desde`. Con 0 se
+    /// vuelve a preguntar; con otro, sigue la respuesta anterior.
+    pub const CONSULTAR: u32 = 41;
+    /// Texto: una acción, escrita como en un atajo.
+    pub const ACCION: u32 = 42;
+    /// Textos clave y valor: rige ya y hasta `recargar`, sin escribirse.
+    pub const OPCION: u32 = 43;
+    /// Textos: los nombres de los sucesos que se quieren (ninguno: todos); adjunta
+    /// el canal por el que llegan (`SucesoDelEscritorio`).
+    pub const SUSCRIBIR: u32 = 44;
+    /// `u32` ventana, `u32` 0 o 1: mientras tenga el foco, los atajos del
+    /// escritorio le llegan a ella (máquinas virtuales, escritorios remotos).
+    pub const PEDIR_ATAJOS: u32 = 45;
 }
 
 pub mod opcion {
@@ -427,4 +445,111 @@ impl Escritorio {
         let numero = v.lector().u32()?;
         Ok(numero)
     }
+    /// De quién es una ventana, si no es del programa que la creó.
+    pub fn identificar(&self, ventana: u32, programa: &str, distribucion: &str) -> R<()> {
+        self.0.pedir(orden::IDENTIFICAR, Escritor::default().u32(ventana).texto(programa).texto(distribucion), &[]).map(drop)
+    }
+
+    /// Lo que hay en el escritorio, en texto o en JSON.
+    pub fn consultar(&self, que: &str, json: bool) -> R<String> {
+        let mut todo = String::new();
+        loop {
+            let mut e = Escritor::default();
+            e.texto(que).u32(u32::from(json)).u32(todo.len() as u32);
+            let v = self.0.pedir(orden::CONSULTAR, &e, &[])?;
+            let mut l = v.lector();
+            let total = l.u32()? as usize;
+            let parte = l.texto()?;
+            todo.push_str(&parte);
+            if parte.is_empty() || todo.len() >= total {
+                return Ok(todo);
+            }
+        }
+    }
+
+    pub fn accion(&self, accion: &str) -> R<()> {
+        self.0.pedir(orden::ACCION, Escritor::default().texto(accion), &[]).map(drop)
+    }
+
+    pub fn opcion(&self, clave: &str, valor: &str) -> R<()> {
+        self.0.pedir(orden::OPCION, Escritor::default().texto(clave).texto(valor), &[]).map(drop)
+    }
+
+    /// Los sucesos llegan por el canal, y se leen con `SucesoDelEscritorio::leer`.
+    pub fn suscribir<S: AsRef<str>>(&self, cuales: &[S]) -> R<Canal> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.0.pedir(orden::SUSCRIBIR, Escritor::default().textos(cuales), &[&suyo])?;
+        Ok(nuestro)
+    }
+
+    pub fn pedir_atajos(&self, ventana: u32, si: bool) -> R<()> {
+        self.0.pedir(orden::PEDIR_ATAJOS, Escritor::default().u32(ventana).u32(u32::from(si)), &[]).map(drop)
+    }
+}
+
+/// Algo que pasó en el escritorio: su nombre y sus datos, cada uno con el suyo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SucesoDelEscritorio {
+    pub nombre: String,
+    pub datos: alloc::vec::Vec<(String, String)>,
+}
+
+impl SucesoDelEscritorio {
+    pub fn bytes(&self) -> alloc::vec::Vec<u8> {
+        let mut e = Escritor::default();
+        e.texto(&self.nombre).u32(self.datos.len() as u32);
+        for (k, v) in &self.datos {
+            e.texto(k).texto(v);
+        }
+        e.0
+    }
+
+    pub fn leer(datos: &[u8]) -> Result<SucesoDelEscritorio, Error> {
+        let mut l = Lector(datos);
+        let mut s = SucesoDelEscritorio { nombre: l.texto()?, datos: alloc::vec::Vec::new() };
+        for _ in 0..l.u32()?.min(32) {
+            s.datos.push((l.texto()?, l.texto()?));
+        }
+        Ok(s)
+    }
+
+    /// `ventana_movida 12 web`.
+    pub fn texto(&self) -> String {
+        let mut t = self.nombre.clone();
+        for (_, v) in &self.datos {
+            t.push(' ');
+            t.push_str(v);
+        }
+        t
+    }
+
+    pub fn json(&self) -> String {
+        let mut t = String::from("{\"suceso\":");
+        json(&self.nombre, &mut t);
+        for (k, v) in &self.datos {
+            t.push(',');
+            json(k, &mut t);
+            t.push(':');
+            json(v, &mut t);
+        }
+        t.push('}');
+        t
+    }
+}
+
+/// Un texto como lo escribe JSON, con sus comillas.
+pub fn json(texto: &str, en: &mut String) {
+    en.push('"');
+    for c in texto.chars() {
+        match c {
+            '"' => en.push_str("\\\""),
+            '\\' => en.push_str("\\\\"),
+            '\n' => en.push_str("\\n"),
+            '\t' => en.push_str("\\t"),
+            '\r' => en.push_str("\\r"),
+            c if (c as u32) < 0x20 => en.push_str(&alloc::format!("\\u{:04x}", c as u32)),
+            c => en.push(c),
+        }
+    }
+    en.push('"');
 }

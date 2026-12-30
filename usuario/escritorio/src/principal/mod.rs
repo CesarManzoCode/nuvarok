@@ -5,12 +5,17 @@
 mod acciones;
 mod ajustes;
 mod barra;
+mod control;
 mod cuadros;
+mod efectos;
 mod entrada;
+mod mando;
 mod menus;
+mod ordenes;
 mod programas;
 mod sistema;
 mod ventanas;
+mod widgets;
 
 use alloc::format;
 use alloc::string::String;
@@ -24,7 +29,7 @@ use entorno::configuracion::Cambios;
 use entorno::integracion::Mensaje;
 use entorno::llamar::{Fallo, MAX_RESPUESTA, Pendiente, R};
 use entorno::servidor::{Atender, Contestacion, Servidor};
-use entorno::ventanas::{Suceso, cambio, captura, orden};
+use entorno::ventanas::{Suceso, captura, orden};
 use entorno::Sesion;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{Instante, Paquete, modo_espera, senales};
@@ -33,6 +38,7 @@ use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
 use usb::mascara;
 use crate::atajos::Atajos;
+use crate::capas::Capas;
 use crate::compositor::Compositor;
 use crate::consola::Consola;
 use crate::cursor::Forma;
@@ -40,7 +46,7 @@ use crate::dano::DanosDelPlano;
 use crate::estilo::Estilo;
 use crate::gestor::{Contenido, Gestor, Item, Medidas};
 use crate::indicador_bluetooth::Indicador as IndicadorBluetooth;
-use crate::paneles::{Avisos, Barra, Menu, Senal};
+use crate::paneles::{Avisos, Menu};
 use crate::indicador_modem::IndicadorModem;
 use crate::indicador_wifi::Indicador;
 use crate::pantalla::Pantalla;
@@ -65,6 +71,16 @@ const CLAVE_BLUETOOTH: u64 = 11;
 const CLAVE_BLOQUEO: u64 = 12;
 /// Lo que llega de la máquina anfitriona.
 const CLAVE_INTEGRACION: u64 = 13;
+/// Lo que avisa el hilo de las barras.
+const CLAVE_DATOS: u64 = 14;
+/// Los gestos del panel táctil.
+const CLAVE_GESTOS: u64 = 40;
+/// Lugar en el canal de quien oye los sucesos: solo despierta.
+const CLAVE_SUSCRITOS: u64 = 41;
+/// Lo que avisa el hilo de los fondos.
+const CLAVE_FONDO: u64 = 60;
+/// Las órdenes sin ventana, a partir de esta.
+const CLAVE_ORDEN: u64 = 0x40_0000;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -77,8 +93,6 @@ const PIXELES_MAXIMOS: u64 = 4096 * 2304;
 /// Cada cuánto se miran los monitores y el estado.
 const CADA_VISTAZO: Duracion = Duracion::desde_ms(500);
 const CADA_ESTADO_NS: u64 = 2_000_000_000;
-/// Lo que hay que mover el ratón para que un clic sea un arrastre.
-const UMBRAL: i32 = 4;
 
 /// Lo que `linux` tarda en contestar es lo que tarda el medio; si muere, se sabe
 /// porque su canal se cierra.
@@ -149,6 +163,16 @@ enum Gesto {
     Dentro(u32),
 }
 
+/// Lo que el ratón hace en una barra o en un panel; los botones, `usb::boton::*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SucesoDeCapa {
+    Mover,
+    Apretar(u32),
+    Soltar(u32),
+    Rueda(i32),
+    Salir,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CualMenu {
     Lanzador,
@@ -198,9 +222,13 @@ struct Escritorio {
     /// Hay que mirar las demás pantallas cuando la principal tenga su modo.
     por_revisar: bool,
     items: Vec<Item>,
-    barra: Barra,
-    /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>, Option<String>, Option<String>)>,
+    /// Todo lo que no es una ventana: barras, paneles, avisos, widgets y bloqueo.
+    capas: Capas,
+    efectos: efectos::DeEfectos,
+    barras: barra::Barras,
+    paneles: menus::Paneles,
+    ordenes: ordenes::Ordenes,
+    mando: mando::Mando,
     wifi: Indicador,
     modem: IndicadorModem,
     menu: Option<(CualMenu, Menu)>,
@@ -228,9 +256,7 @@ struct Escritorio {
     portapapeles: String,
     /// El canal con `integracion`; solo dentro de una máquina virtual.
     integracion: Option<Canal>,
-    uso: Option<(u32, u32)>,
     proximo_estado: u64,
-    levantado: bool,
     proximo_ancla: u64,
     /// `ancla.aviso` de la configuración leída (`None`: se pregunta cada vez).
     avisar_ancla: Option<bool>,
@@ -252,14 +278,13 @@ impl Escritorio {
     fn aviso(&mut self, titulo: &str, cuerpo: &str) {
         nv::eprintln!("escritorio: {}: {}", titulo, cuerpo);
         self.avisos.poner(titulo, cuerpo, ahora());
-        self.danos.todo();
     }
 }
 
 impl Atender for Escritorio {
     fn peticion(
         &mut self,
-        _s: &mut Servidor,
+        s: &mut Servidor,
         conexion: u64,
         operacion: u32,
         cuerpo: &mut Lector<'_>,
@@ -275,9 +300,7 @@ impl Atender for Escritorio {
                 let ventana = cuerpo.u32()?;
                 let titulo: String = cuerpo.texto()?.chars().take(200).collect();
                 self.suya(programa, ventana)?;
-                if let Some(v) = self.gestor.ventana_mut(ventana) {
-                    v.titulo = titulo;
-                }
+                self.gestor.poner_titulo(ventana, titulo);
                 self.ensuciar_ventana(ventana);
                 Ok(Contestacion::default())
             }
@@ -310,12 +333,7 @@ impl Atender for Escritorio {
                 r.texto(&self.portapapeles);
                 Ok(r.into())
             }
-            orden::AVISAR => {
-                let (titulo, texto) = (cuerpo.texto()?, cuerpo.texto()?);
-                self.avisos.poner(&titulo, &texto, ahora());
-                self.danos.todo();
-                Ok(Contestacion::default())
-            }
+            orden::AVISAR => self.atender_avisar(cuerpo, manijas),
             orden::SALIR => {
                 if self.cerrojo.is_some() {
                     return Err(Fallo::nuevo(Error::SinDerechos, "la sesión está bloqueada"));
@@ -381,15 +399,7 @@ impl Atender for Escritorio {
                 let ventana = cuerpo.u32()?;
                 let que = cuerpo.u32()?;
                 self.suya(programa, ventana)?;
-                let completa = self.gestor.ventana(ventana).is_some_and(|v| v.completa);
-                match que {
-                    cambio::COMPLETA if !completa => self.gestor.alternar_completa(ventana, ahora()),
-                    cambio::NO_COMPLETA if completa => self.gestor.alternar_completa(ventana, ahora()),
-                    cambio::MINIMIZAR => self.gestor.minimizar(ventana, ahora()),
-                    cambio::ENFOCAR => self.gestor.enfocar(ventana, ahora()),
-                    _ => {}
-                }
-                self.danos.todo();
+                self.pedir_cambio(ventana, que);
                 Ok(Contestacion::default())
             }
             orden::ARRASTRAR => {
@@ -397,17 +407,13 @@ impl Atender for Escritorio {
                 let lados = (cuerpo.u32()? & 15) as u8;
                 self.suya(programa, ventana)?;
                 let apretado = matches!(self.gesto, Gesto::Dentro(v) if self.raiz_de(v) == ventana);
-                if apretado && let Some(v) = self.gestor.ventana(ventana) {
-                    let (x, y) = self.puntero;
-                    let marco = v.marco;
-                    self.gesto = if lados == 0 {
-                        Gesto::Mover { id: ventana, dx: x - marco.x, dy: y - marco.y, desde: (x, y), empezado: false }
-                    } else {
-                        Gesto::Estirar { id: ventana, lados, x, y }
-                    };
+                if apretado {
+                    self.mando.con_proporcion = false;
+                    self.agarrar(ventana, (lados != 0).then_some(lados));
                 }
                 Ok(Contestacion::default())
             }
+            orden::IDENTIFICAR..=orden::PEDIR_ATAJOS => self.orden_de_control(s, programa, conexion, operacion, cuerpo, manijas),
             otra => Err(Fallo::nuevo(Error::NoSoportado, format!("el escritorio no tiene la orden {}", otra))),
         }
     }
@@ -421,6 +427,7 @@ impl Atender for Escritorio {
     fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
         let Some(programa) = self.programa_de(conexion) else { return };
         self.conexiones.retain(|c| c.0 != conexion);
+        self.mando.respuestas.retain(|r| r.0 != conexion);
         // Otras conexiones del mismo programa pueden ser de sus hijos, que
         // siguen vivos aunque él termine: se van solo las de esta, o todas si
         // era la última.
@@ -440,18 +447,31 @@ impl Atender for Escritorio {
         if p.clave >= CLAVE_PROCESO {
             self.termino((p.clave - CLAVE_PROCESO) as u32);
         }
+        if p.clave == CLAVE_USB {
+            self.actividad();
+        }
         // Lo demás (entrada, configuración y terminales) se lee en `vuelta`.
     }
 
     fn plazo(&self) -> Instante {
         // Mostrando, despierta la respuesta: no hay nada que hacer antes.
-        if !self.pantalla.mostrando() && (self.animando || !self.danos.principal.vacio()) {
+        let apagada = self.pantalla.apagada();
+        if !apagada
+            && !self.pantalla.mostrando()
+            && (self.animando || !self.danos.principal.vacio() || self.barras_en_marcha())
+        {
             return plazo_en(Duracion::CERO);
         }
         // El teclado puede pedir antes (teclas lentas, repetición propia).
         let teclado = self.teclado.proximo_plazo();
-        let antes = |plazo: Instante| teclado.map_or(plazo, |t| plazo.min(t.plazo()));
-        if self.pantalla.extras.is_empty() || self.pantalla.ocupado() {
+        let paneles = self.plazo_de_paneles().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
+        let efectos = (!apagada).then(|| self.efectos.plazo(ahora())).flatten().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
+        let mando = self.plazo_de_mando().map(|t| plazo_en(Duracion::desde_ns(t.saturating_sub(ahora()))));
+        let antes = |plazo: Instante| {
+            let plazo = [paneles, efectos, mando].into_iter().flatten().fold(plazo, |a, t| a.min(t));
+            teclado.map_or(plazo, |t| plazo.min(t.plazo()))
+        };
+        if apagada || self.pantalla.extras.is_empty() || self.pantalla.ocupado() {
             return antes(plazo_en(CADA_VISTAZO));
         }
         // Con algo por dibujar se espera a que la pantalla quede libre: si nadie avisa que
@@ -465,7 +485,7 @@ impl Atender for Escritorio {
             plazo = plazo.min(resta(self.pantalla.hasta()));
         }
         for (e, (_, d)) in self.pantalla.extras.iter().zip(&self.danos.otras) {
-            if self.animando || !d.vacio() {
+            if self.animando || self.efectos.sigue || !d.vacio() {
                 plazo = plazo.min(resta(e.hasta()));
             }
         }
@@ -482,6 +502,7 @@ impl Atender for Escritorio {
             self.de_teclado(s, salida);
         }
         self.oir_a_sistema(s);
+        self.mirar_bloqueo(s);
         let mut cambio = false;
         while let Some(c) = &self.cambios {
             match c.leer() {
@@ -495,37 +516,35 @@ impl Atender for Escritorio {
             }
         }
         if cambio {
-            self.aplicar_configuracion();
+            self.rehacer(s);
         }
         for clave in self.por_cancelar.drain(..) {
             let _ = s.puerto.cancelar_espera(clave);
+        }
+        // Lo de `[terminal]` en las consolas, nuevas o con la configuración cambiada.
+        for i in 0..self.consolas.len() {
+            if self.consolas[i].1.vestir(&self.ajustes) {
+                self.pintar_consola(i);
+            }
         }
         self.atender_consolas(s);
         self.mirar_integracion(s);
         self.mirar_pantalla();
         self.oir_pantallas(s);
         let momento = ahora();
-        if self.avisos.caducar(momento) {
-            self.danos.todo();
-        }
+        self.mando_al_dia(s);
         self.contar_cambios();
-        self.pedir_estado(s, momento);
-        self.mirar_ancla(s, momento);
-        self.mirar_wifi(s, momento);
-        self.mirar_modem(s, momento);
         self.recibir_aplicaciones(s);
-        let (cambio_bt, perdido_bt) = self.bluetooth.atender();
-        if perdido_bt {
-            let _ = s.puerto.cancelar_espera(CLAVE_BLUETOOTH);
-        }
-        if cambio_bt {
-            // La barra se vuelve a armar aunque lo demás no cambie.
-            self.barra_de = None;
-        }
-        self.rehacer_barra();
-        self.mover_puntero();
+        self.atender_ordenes(s);
+        self.barras_al_dia(s, momento);
+        self.efectos_al_dia(s, momento);
+        self.llevar_puntero(momento);
+        self.paneles_al_dia(s);
         if self.fin.is_none() {
             let esperaba = self.pantalla.mostrando();
+            if !esperaba && !self.pantalla.apagada() {
+                self.adornos_al_dia();
+            }
             self.cuadro();
             if !esperaba
                 && self.pantalla.mostrando()
@@ -536,6 +555,7 @@ impl Atender for Escritorio {
         }
         // Al final: todo lo de la vuelta puede haber dejado algo sin mandar.
         self.vaciar_consolas(s);
+        self.vaciar_suscritos(s);
         nv::canal::vaciar_buzones(&s.puerto, CLAVE_SUCESOS, self.enlaces.iter_mut().map(|e| &mut e.sucesos));
         if self.fin.is_some() {
             s.terminar = true;
@@ -616,8 +636,12 @@ pub fn correr(
         oye_pantallas: false,
         por_revisar: false,
         items: Vec::with_capacity(MAXIMO_VENTANAS),
-        barra: Barra::default(),
-        barra_de: None,
+        capas: Capas::default(),
+        efectos: Default::default(),
+        barras: Default::default(),
+        paneles: Default::default(),
+        ordenes: Default::default(),
+        mando: Default::default(),
         wifi: Indicador::default(),
         modem: IndicadorModem::default(),
         menu: None,
@@ -640,9 +664,7 @@ pub fn correr(
         foco_avisado: None,
         portapapeles: String::new(),
         integracion: None,
-        uso: None,
         proximo_estado: 0,
-        levantado: false,
         proximo_ancla: 0,
         avisar_ancla,
         estado_pedido: None,
@@ -667,12 +689,6 @@ pub fn correr(
         },
         Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f)),
     }
-    e.bluetooth = IndicadorBluetooth::nuevo(&e.sesion.sistema);
-    if let Some(c) = e.bluetooth.canal()
-        && let Err(f) = s.observar(c, CLAVE_BLUETOOTH, senales::LEGIBLE | senales::PAR_CERRADO)
-    {
-        e.aviso("Bluetooth", &format!("la barra no seguirá sus cambios: {}", f.nombre()));
-    }
     if let Some(c) = bloqueo {
         match s.observar(&c, CLAVE_BLOQUEO, senales::LEGIBLE | senales::PAR_CERRADO) {
             Ok(()) => e.de_sistema = Some(c),
@@ -686,9 +702,13 @@ pub fn correr(
         }
     }
     // El primer cuadro fija el modo; después ya se puede poner el cursor.
-    e.rehacer_barra();
+    e.configurar_ventanas();
+    e.configurar_barras();
+    e.barras_al_dia(&mut s, ahora());
+    e.paneles_vestir();
+    e.configurar_mando(&mut s);
     e.cuadro();
-    e.poner_forma(Forma::Flecha, true);
+    e.vestir_puntero();
     e.revisar_otras(true);
     for nombre in e.estilo.al_iniciar.clone() {
         e.abrir(&mut s, &nombre);

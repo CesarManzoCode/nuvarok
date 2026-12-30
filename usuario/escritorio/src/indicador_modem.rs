@@ -21,6 +21,7 @@ pub struct IndicadorModem {
     pedido: Option<Pendiente>,
     proximo: u64,
     texto: Option<String>,
+    barras: u32,
     /// Lo último que se dijo en un aviso.
     dicho: String,
 }
@@ -42,6 +43,11 @@ fn resumen(m: &InfoModem) -> String {
 impl IndicadorModem {
     pub fn texto(&self) -> Option<&str> {
         self.texto.as_deref()
+    }
+
+    /// De 0 a 5.
+    pub fn barras(&self) -> u32 {
+        self.barras
     }
 
     pub fn canal(&self) -> Option<&nv::Canal> {
@@ -98,6 +104,7 @@ impl IndicadorModem {
 
     fn recibir(&mut self, m: Option<&InfoModem>) -> Novedad {
         self.texto = m.map(resumen);
+        self.barras = m.map_or(0, |m| u32::from(m.barras));
         let aviso = match m {
             Some(m) if m.sim == sim::PIDE_PIN => "La SIM pide el PIN.",
             Some(m) if m.sim == sim::PIDE_PUK => "La SIM está bloqueada: pide el PUK.",

@@ -11,7 +11,7 @@ use wifi::Cliente;
 use wifi::mando;
 use wifi::protocolo::{Fase, Panel};
 
-use crate::paneles::Senal;
+use crate::barras::iconos::Senal;
 
 const CADA_NS: u64 = 2_000_000_000;
 /// Tras no alcanzar el servicio.
@@ -51,6 +51,11 @@ impl Indicador {
         } else {
             Senal::Barras(0)
         })
+    }
+
+    /// La red a la que está y su calidad, de 0 a 100.
+    pub fn red(&self) -> (String, u32) {
+        self.panel.as_ref().filter(|p| p.fase == Fase::Conectada).map_or_else(Default::default, |p| (mando::nombre(&p.ssid), u32::from(p.calidad)))
     }
 
     pub fn canal(&self) -> Option<&nv::Canal> {

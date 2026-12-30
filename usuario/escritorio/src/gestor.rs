@@ -1,19 +1,34 @@
-//! Las ventanas y su lugar: espacios, mosaico y flotantes, foco, animaciones y
-//! qué hay en cada punto. No sabe de canales ni de la pantalla: el tiempo se le
-//! pasa, así se prueba entero.
+//! Las ventanas y su lugar: espacios, acomodos y flotantes, foco, grupos,
+//! animaciones y qué hay en cada punto. No sabe de canales ni de la pantalla: el
+//! tiempo se le pasa, así se prueba entero.
 //!
 //! Cada pantalla es una **vista** que muestra un espacio; la primera es la
 //! principal, con su esquina en (0, 0), y las demás se ponen con `poner_otras`. Las
 //! coordenadas son las del plano donde están todas.
 
+mod agrupar;
+mod espacios;
+mod foco;
+mod raton;
+mod regir;
+mod ventanas;
+
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use dibujo::Rect;
 
+use crate::acomodos::{Acomodo, Clase};
+use crate::animaciones::{Animacion, Animaciones, Estilo as Modo, encogida, entre, entre_rects};
 use crate::atajos::Direccion;
+use crate::conducta::Conducta;
 use crate::estilo::{Barra, Estilo};
-use crate::mosaico::Arbol;
+use crate::grupos::{BordesDeGrupo, Grupo};
+use crate::reglas::{AspectoDeVentana, Contiene, Estreno, Reglas, Rige};
+
+pub use espacios::{DatosDeUno, Desliz};
+pub use ventanas::Nueva;
 
 /// Lados de un marco (para redimensionar).
 pub mod lado {
@@ -23,8 +38,6 @@ pub mod lado {
     pub const ABAJO: u8 = 8;
 }
 
-/// Lo que se agarra de un borde aunque se vea más fino.
-const AGARRE: i32 = 5;
 /// Marco más chico al que se puede reducir una flotante.
 const MINIMO: (i32, i32) = (160, 90);
 
@@ -38,27 +51,48 @@ pub struct Contenido {
     pub translucido: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Animacion {
-    desde: Rect,
-    alfa: u32,
+/// Algo que va de un valor a otro: desde cuál, cuándo empezó y cómo.
+#[derive(Clone, Debug)]
+struct Paso<T> {
+    desde: T,
     inicio: u64,
-    /// Se estira el contenido (al abrir y cerrar); si no, se recorta.
-    estirar: bool,
+    como: Rc<Animacion>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Ventana {
     pub id: u32,
     pub titulo: String,
+    pub titulo_inicial: String,
+    /// El nombre del programa, y de qué distribución de Linux es (vacía: de Nuvarok).
+    pub programa: String,
+    pub distribucion: String,
     pub dialogo: bool,
+    /// La que tenía el foco cuando se abrió un diálogo.
+    pub madre: Option<u32>,
     pub flotante: bool,
     pub completa: bool,
+    /// Todo el lugar del mosaico, con las barras a la vista.
+    pub maximizada: bool,
+    /// Lo que se le dice al programa si no es lo que cubre.
+    pub dicha: Option<(bool, bool)>,
     /// Fuera de la vista hasta que se restaure.
     pub minimizada: bool,
+    /// Detrás de la activa de su grupo, o tragada por la que abrió.
+    pub escondida: bool,
+    /// En todos los espacios de su pantalla.
+    pub fijada: bool,
+    /// En el mosaico, con el tamaño que pidió.
+    pub seudo: bool,
+    pub urgente: bool,
     /// Sin borde ni título.
     pub sin_marco: bool,
     pub espacio: usize,
+    pub grupo: Option<u32>,
+    /// La que se tragó, y si se la está enseñando.
+    pub traga: Option<(u32, bool)>,
+    pub etiquetas: Vec<String>,
+    pub contiene: Contiene,
     /// El tamaño que pidió para su contenido.
     pub pedido: (i32, i32),
     /// El marco cuando flota.
@@ -69,20 +103,58 @@ pub struct Ventana {
     pub visto: Rect,
     pub alfa: u32,
     pub contenido: Contenido,
-    animacion: Option<Animacion>,
+    /// Las pestañas del grupo y la barra de título, ya pintadas.
+    pub adorno: Contenido,
+    /// Con qué se pintó el adorno.
+    pub adorno_de: u64,
+    /// Lo que rige en ella: el espacio, las reglas y lo que se le puso a mano.
+    pub aspecto: AspectoDeVentana,
+    pub propias: AspectoDeVentana,
+    /// Antes de esa hora no se deja cerrar.
+    pub no_cerrar_hasta: u64,
+    /// Dónde estaba el puntero, desde su esquina, cuando perdió el foco.
+    pub puntero: Option<(i32, i32)>,
+    /// Cambia cuando cambia lo que miran las reglas y no está en `firma`.
+    version: u32,
+    firma: (u64, u32, u32),
+    reglas: Vec<u16>,
+    mueve: Option<Paso<Rect>>,
+    funde: Option<Paso<u32>>,
     estirar: bool,
     nueva: bool,
 }
 
+#[derive(Clone, Debug)]
+struct Fantasma {
+    v: Ventana,
+    alfa: u32,
+    fin: Rect,
+    inicio: u64,
+    mueve: Option<Rc<Animacion>>,
+    funde: Option<Rc<Animacion>>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Espacio {
-    arbol: Arbol,
+    /// Como lo llaman las reglas: `3`, `web` o `especial:notas`. Vacío: no se usa.
+    nombre: String,
+    /// El nombre que se le puso a uno numerado.
+    rotulo: String,
+    especial: bool,
+    acomodo: Acomodo,
+    /// El acomodo que se le puso a mano.
+    clase: Option<Clase>,
     /// Las ventanas por orden de foco; la última lo tiene.
     historia: Vec<u32>,
     /// La pantalla donde se ve: al volver a conectarla, vuelve a ella.
     hogar: Option<ClaveVista>,
     /// El lugar de la pantalla para la que se acomodó.
     pantalla: Rect,
+    /// De cuál se vino.
+    previo: Option<usize>,
+    rige: Option<Rige>,
+    /// Cambia cuando cambia lo que rige en él.
+    version: u32,
 }
 
 /// Con qué se reconoce una pantalla: su gráfica y su conector.
@@ -91,14 +163,74 @@ pub type ClaveVista = (u32, u32);
 /// La de la pantalla principal, sea cual sea.
 const PRINCIPAL: ClaveVista = (u32::MAX, u32::MAX);
 
+/// El paso de un espacio a otro.
+#[derive(Clone, Debug)]
+struct Transicion {
+    de: usize,
+    inicio: u64,
+    /// Hacia qué lado.
+    sentido: i32,
+    /// Lo que ya iba recorrido al empezar (65536 = todo).
+    desde: i32,
+    entra: Option<Rc<Animacion>>,
+    sale: Option<Rc<Animacion>>,
+    /// Los que las reglas del espacio digan.
+    estilo: Option<Modo>,
+}
+
+/// Uno especial que se abre o se cierra encima.
+#[derive(Clone, Debug)]
+struct DeEspecial {
+    espacio: usize,
+    abre: bool,
+    inicio: u64,
+    como: Rc<Animacion>,
+}
+
 /// Una pantalla y el espacio que muestra. Ningún espacio está en dos.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Vista {
     clave: ClaveVista,
+    nombre: String,
     pantalla: Rect,
     espacio: usize,
-    /// Espacio del que se viene, cuándo empezó y hacia qué lado.
-    transicion: Option<(usize, u64, i32)>,
+    /// El que está abierto encima.
+    especial: Option<usize>,
+    /// El que se veía antes.
+    previo: Option<usize>,
+    /// Lo que toman las barras: arriba, derecha, abajo, izquierda.
+    reserva: [i32; 4],
+    transicion: Option<Transicion>,
+    de_especial: Option<DeEspecial>,
+    /// Los dedos llevan el espacio: el de al lado y cuánto se ve de él, en puntos.
+    desliz: Option<(usize, i32)>,
+}
+
+impl Vista {
+    fn nueva(clave: ClaveVista, pantalla: Rect, espacio: usize) -> Vista {
+        Vista {
+            clave,
+            nombre: String::new(),
+            pantalla,
+            espacio,
+            especial: None,
+            previo: None,
+            reserva: [0; 4],
+            transicion: None,
+            de_especial: None,
+            desliz: None,
+        }
+    }
+
+    /// Lo que queda sin las barras.
+    fn libre(&self) -> Rect {
+        con_lados(self.pantalla, self.reserva)
+    }
+}
+
+/// Quita a `r` esos puntos de cada lado: arriba, derecha, abajo, izquierda.
+pub(crate) fn con_lados(r: Rect, l: [i32; 4]) -> Rect {
+    Rect::nuevo(r.x + l[3], r.y + l[0], (r.ancho - l[1] - l[3]).max(1), (r.alto - l[0] - l[2]).max(1))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,16 +276,9 @@ impl Medidas {
         }
     }
 
-    /// Lo que queda para las ventanas.
+    /// La pantalla sin su margen. Lo que toman las barras lo dice `Gestor::reservar`.
     pub fn area(&self) -> Rect {
-        let mut r = self.pantalla;
-        if self.barra != Barra::No {
-            r.alto -= self.barra_alto;
-            if self.barra == Barra::Arriba {
-                r.y += self.barra_alto;
-            }
-        }
-        r.encoger(self.margen)
+        self.pantalla.encoger(self.margen)
     }
 }
 
@@ -174,7 +299,10 @@ pub enum Zona {
     /// Coordenadas dentro del contenido.
     Contenido(i32, i32),
     Titulo,
-    Boton(Boton),
+    /// Cuál de `Conducta::botones`.
+    Boton(usize),
+    /// Una pestaña de su grupo.
+    Pestana(usize),
     /// Bits de `lado`.
     Borde(u8),
 }
@@ -189,31 +317,68 @@ pub struct Item {
     pub alfa: u32,
     pub activa: bool,
     pub estirar: bool,
+    /// 65536 es su tamaño.
+    pub escala: i32,
+    pub giro: i32,
+    /// Fuera de aquí no se dibuja.
+    pub recorte: Rect,
+    pub espacio: usize,
+}
+
+/// Quién se ve en un espacio.
+#[derive(Clone, Copy)]
+struct Vision {
+    completa: Option<u32>,
+    /// En el mosaico solo se ve esta.
+    sola: Option<u32>,
+}
+
+impl Vision {
+    /// En qué capa va: 0 el mosaico, 1 las que flotan. `None`: no se ve.
+    fn capa(&self, v: &Ventana) -> Option<u8> {
+        if v.minimizada || v.escondida {
+            return None;
+        }
+        match self.completa {
+            Some(c) if c == v.id => Some(0),
+            Some(_) => v.dialogo.then_some(1),
+            None if v.flotante => Some(1),
+            None => self.sola.is_none_or(|s| s == v.id).then_some(0),
+        }
+    }
 }
 
 pub struct Gestor {
     pub medidas: Medidas,
+    pub conducta: Conducta,
+    pub animaciones: Animaciones,
+    pub reglas: Reglas,
+    version_reglas: u32,
     /// De atrás hacia delante (entre las flotantes).
     ventanas: Vec<Ventana>,
-    fantasmas: Vec<(Ventana, u64)>,
+    fantasmas: Vec<Fantasma>,
+    /// Los numerados y detrás los que tienen nombre.
     espacios: Vec<Espacio>,
-    /// El espacio con el foco: el de la vista activa.
+    /// El espacio con el foco: el de la vista activa, o el especial que tiene encima.
     pub actual: usize,
     vistas: Vec<Vista>,
     activa: usize,
     siguiente: u32,
+    grupos: Vec<Grupo>,
+    /// Ningún grupo deja entrar ni salir.
+    pub grupos_bloqueados: bool,
+    /// Todas las ventanas por orden de foco.
+    recientes: Vec<u32>,
     /// La que se arrastra con el ratón, con su marco de mientras.
     arrastre: Option<(u32, Rect)>,
-}
-
-/// Suavizado de salida: rápido al principio. `p` y el resultado van a 1024.
-fn suave(p: u64) -> i64 {
-    let q = 1024 - p.min(1024) as i64;
-    1024 - q * q / 1024 * q / 1024
-}
-
-fn entre(a: i32, b: i32, p: i64) -> i32 {
-    a + (i64::from(b - a) * p / 1024) as i32
+    puntero: (i32, i32),
+    /// Tamaños que recuerdan las flotantes: programa, título y medida.
+    recordados: Vec<(String, String, (i32, i32))>,
+    // Se reutilizan para no reservar cada vez.
+    lugares: Vec<(u32, Rect)>,
+    cuales: Vec<u16>,
+    /// Los colores del borde de los grupos.
+    pub bordes: BordesDeGrupo,
 }
 
 /// Qué tan lejos está `otro` de `de` en esa dirección; `None` si no está de ese lado.
@@ -229,195 +394,64 @@ fn hacia(de: Rect, otro: Rect, d: Direccion) -> Option<i64> {
     (avance > 0).then_some(avance + 2 * desvio)
 }
 
-fn encogida(r: Rect) -> Rect {
-    let (dx, dy) = (r.ancho / 12, r.alto / 12);
-    Rect::nuevo(r.x + dx, r.y + dy, r.ancho - 2 * dx, r.alto - 2 * dy)
-}
-
 impl Gestor {
     pub fn nuevo(medidas: Medidas) -> Gestor {
-        Gestor {
+        let mut g = Gestor {
             medidas,
+            conducta: Conducta::de_medidas(&medidas),
+            animaciones: Animaciones::fabrica(medidas.animacion_ns),
+            reglas: Reglas::default(),
+            version_reglas: 1,
             ventanas: Vec::new(),
             fantasmas: Vec::new(),
-            espacios: (0..medidas.espacios.max(1)).map(|_| Espacio::default()).collect(),
+            espacios: Vec::new(),
             actual: 0,
-            vistas: alloc::vec![Vista { clave: PRINCIPAL, pantalla: medidas.pantalla, espacio: 0, transicion: None }],
+            vistas: alloc::vec![Vista::nueva(PRINCIPAL, medidas.pantalla, 0)],
             activa: 0,
             siguiente: 1,
+            grupos: Vec::new(),
+            grupos_bloqueados: false,
+            recientes: Vec::new(),
             arrastre: None,
-        }
+            puntero: (0, 0),
+            recordados: Vec::new(),
+            lugares: Vec::new(),
+            cuales: Vec::new(),
+            bordes: BordesDeGrupo::default(),
+        };
+        g.vistas[0].nombre = String::from("principal");
+        g.numerar();
+        g.asentar();
+        g.regir_espacios();
+        g
     }
 
     /// Aplica medidas nuevas (cambió la configuración o la pantalla).
     pub fn medir(&mut self, medidas: Medidas, ahora: u64) {
-        let flotaban = self.medidas.flotante;
         self.medidas = medidas;
         self.vistas[0].pantalla = medidas.pantalla;
-        self.asentar();
-        if flotaban != medidas.flotante {
-            for i in 0..self.ventanas.len() {
-                let (id, dialogo) = (self.ventanas[i].id, self.ventanas[i].dialogo);
-                if !dialogo {
-                    self.poner_flotante(id, medidas.flotante);
-                }
-            }
+        if !self.conducta.leida {
+            self.conducta = Conducta::de_medidas(&medidas);
+            self.animaciones = Animaciones::fabrica(medidas.animacion_ns);
         }
+        self.numerar();
+        self.asentar();
         self.acomodar(ahora);
     }
 
-    /// Deja los espacios que tocan, al menos uno por pantalla, y a cada pantalla
-    /// con uno suyo.
-    fn asentar(&mut self) {
-        let cuantos = self.medidas.espacios.max(self.vistas.len());
-        // Las ventanas de los espacios que ya no existen van al último.
-        while self.espacios.len() > cuantos {
-            let quitado = self.espacios.pop().unwrap_or_default();
-            let ultimo = self.espacios.len() - 1;
-            for id in quitado.arbol.ids() {
-                self.espacios[ultimo].arbol.insertar(id, None);
-            }
-            self.espacios[ultimo].historia.extend(quitado.historia);
-            for v in self.ventanas.iter_mut().filter(|v| v.espacio > ultimo) {
-                v.espacio = ultimo;
-            }
+    /// Lo que dice la configuración, ya leído.
+    pub fn configurar(&mut self, conducta: Conducta, animaciones: Animaciones, reglas: Reglas, ahora: u64) {
+        (self.conducta, self.animaciones, self.reglas) = (conducta, animaciones, reglas);
+        self.version_reglas = self.version_reglas.wrapping_add(1);
+        for e in &mut self.espacios {
+            e.rige = None;
+            e.version = e.version.wrapping_add(1);
         }
-        self.espacios.resize_with(cuantos, Espacio::default);
-        self.vistas[0].espacio = self.vistas[0].espacio.min(cuantos - 1);
-        for i in 0..self.vistas.len() {
-            let n = self.vistas[i].espacio;
-            if n >= cuantos || self.vistas[..i].iter().any(|v| v.espacio == n) {
-                self.vistas[i].espacio = self.espacio_para(i);
-            }
-            self.vistas[i].transicion = None;
-            let Vista { clave, espacio, .. } = self.vistas[i];
-            self.espacios[espacio].hogar.get_or_insert(clave);
-        }
-        self.actual = self.vistas[self.activa].espacio;
-    }
-
-    /// El espacio que le toca a una pantalla que no tiene: uno que se veía en ella,
-    /// uno vacío o el que haya.
-    fn espacio_para(&self, vista: usize) -> usize {
-        let clave = self.vistas[vista].clave;
-        let libres = || {
-            (0..self.espacios.len())
-                .filter(move |n| !self.vistas.iter().enumerate().any(|(i, v)| i != vista && v.espacio == *n))
-        };
-        let suyo = |n: &usize| self.espacios[*n].hogar == Some(clave);
-        libres()
-            .find(|n| suyo(n) && self.ocupado(*n))
-            .or_else(|| libres().find(suyo))
-            .or_else(|| libres().find(|n| !self.ocupado(*n)))
-            .or_else(|| libres().next())
-            .unwrap_or(0)
-    }
-
-    // --- Las pantallas ---------------------------------------------------------------------
-
-    /// Qué pantallas hay además de la principal y dónde está cada una en el plano. Lo
-    /// de una que se fue queda en su espacio, al que se llega como a cualquiera, y
-    /// vuelve con ella.
-    pub fn poner_otras(&mut self, otras: &[(ClaveVista, Rect)], ahora: u64) {
-        let iguales = self.vistas.len() == otras.len() + 1
-            && self.vistas[1..].iter().zip(otras).all(|(v, o)| (v.clave, v.pantalla) == *o);
-        if iguales {
-            return;
-        }
-        let activa = self.vistas[self.activa].clave;
-        let mut nuevas = alloc::vec![self.vistas[0]];
-        for &(clave, pantalla) in otras {
-            // Sin espacio todavía: se lo da `asentar`.
-            let espacio = self.vistas.iter().find(|v| v.clave == clave).map_or(usize::MAX, |v| v.espacio);
-            nuevas.push(Vista { clave, pantalla, espacio, transicion: None });
-        }
-        self.vistas = nuevas;
-        self.activa = self.vistas.iter().position(|v| v.clave == activa).unwrap_or(0);
-        self.arrastre = None;
+        self.numerar();
+        self.abrir_persistentes();
         self.asentar();
-        self.fantasmas.clear();
         self.acomodar(ahora);
-    }
-
-    /// Cuántas pantallas hay.
-    pub fn vistas(&self) -> usize {
-        self.vistas.len()
-    }
-
-    /// La que tiene el foco.
-    pub fn vista_activa(&self) -> usize {
-        self.activa
-    }
-
-    pub fn pantalla_de(&self, vista: usize) -> Rect {
-        self.vistas.get(vista).map_or(self.medidas.pantalla, |v| v.pantalla)
-    }
-
-    /// La que tiene ese punto.
-    pub fn vista_en(&self, x: i32, y: i32) -> Option<usize> {
-        self.vistas.iter().position(|v| v.pantalla.contiene(x, y))
-    }
-
-    fn visible(&self, espacio: usize) -> bool {
-        self.vistas.iter().any(|v| v.espacio == espacio)
-    }
-
-    /// Si esa pantalla muestra una ventana completa.
-    pub fn completa_en(&self, vista: usize) -> bool {
-        self.vistas.get(vista).is_some_and(|v| self.completa_de(v.espacio).is_some())
-    }
-
-    /// Las medidas con que se acomoda un espacio: las de la pantalla que lo muestra; si
-    /// ninguna, las de la suya, y si ya no está, las de la principal. La barra solo
-    /// está en la principal.
-    fn medidas_de(&self, espacio: usize) -> Medidas {
-        let hogar = self.espacios.get(espacio).and_then(|e| e.hogar);
-        let i = self
-            .vistas
-            .iter()
-            .position(|v| v.espacio == espacio)
-            .or_else(|| self.vistas.iter().position(|v| Some(v.clave) == hogar))
-            .unwrap_or(0);
-        match i {
-            0 => self.medidas,
-            _ => Medidas { pantalla: self.vistas[i].pantalla, barra: Barra::No, ..self.medidas },
-        }
-    }
-
-    /// La pantalla más cercana a la activa en esa dirección.
-    fn vista_hacia(&self, d: Direccion) -> Option<usize> {
-        let de = self.vistas[self.activa].pantalla;
-        (0..self.vistas.len())
-            .filter(|i| *i != self.activa)
-            .filter_map(|i| hacia(de, self.vistas[i].pantalla, d).map(|lejos| (lejos, i)))
-            .min()
-            .map(|v| v.1)
-    }
-
-    /// El foco pasa a otra pantalla.
-    fn ir_a_vista(&mut self, vista: usize, ahora: u64) {
-        if let Some(v) = self.vistas.get(vista) {
-            self.ir_a(v.espacio, ahora);
-        }
-    }
-
-    /// Lleva una ventana a otra pantalla, con el foco.
-    fn llevar_a_vista(&mut self, id: u32, vista: usize, ahora: u64) {
-        let Some(n) = self.vistas.get(vista).map(|v| v.espacio) else { return };
-        self.llevar(id, n, ahora);
-        self.enfocar(id, ahora);
-    }
-
-    /// El foco pasa a la pantalla que sigue, y con `ventana`, la que lo tiene va con él.
-    pub fn otra_pantalla(&mut self, ventana: bool, ahora: u64) {
-        let otra = (self.activa + 1) % self.vistas.len();
-        if otra == self.activa {
-            return;
-        }
-        match self.foco().filter(|_| ventana) {
-            Some(id) => self.llevar_a_vista(id, otra, ahora),
-            None => self.ir_a_vista(otra, ahora),
-        }
+        self.revisar_reglas(ahora);
     }
 
     pub fn ventana(&self, id: u32) -> Option<&Ventana> {
@@ -428,16 +462,21 @@ impl Gestor {
         self.ventanas.iter_mut().find(|v| v.id == id)
     }
 
+    /// Todas, de atrás hacia delante.
+    pub fn ventanas(&self) -> impl Iterator<Item = &Ventana> {
+        self.ventanas.iter()
+    }
+
+    pub fn ventanas_mut(&mut self) -> impl Iterator<Item = &mut Ventana> {
+        self.ventanas.iter_mut()
+    }
+
     pub fn fantasma(&self, id: u32) -> Option<&Ventana> {
-        self.fantasmas.iter().find(|f| f.0.id == id).map(|f| &f.0)
+        self.fantasmas.iter().find(|f| f.v.id == id).map(|f| &f.v)
     }
 
     pub fn cuantas(&self) -> usize {
         self.ventanas.len()
-    }
-
-    pub fn ocupado(&self, espacio: usize) -> bool {
-        self.ventanas.iter().any(|v| v.espacio == espacio && !v.minimizada)
     }
 
     /// Un número que no usa ninguna ventana del mosaico.
@@ -450,241 +489,178 @@ impl Gestor {
     pub fn quitar_marco(&mut self, id: u32, ahora: u64) {
         if let Some(v) = self.ventana_mut(id) {
             v.sin_marco = true;
+            v.tocar();
         }
         self.acomodar(ahora);
     }
 
-    /// Las minimizadas y sus títulos.
-    pub fn minimizadas(&self) -> impl Iterator<Item = (u32, &str)> {
-        self.ventanas.iter().filter(|v| v.minimizada).map(|v| (v.id, v.titulo.as_str()))
+    /// Dónde está el puntero, para lo que se acomoda según él.
+    pub fn poner_puntero(&mut self, puntero: (i32, i32)) {
+        self.puntero = puntero;
     }
 
-    pub fn minimizar(&mut self, id: u32, ahora: u64) {
-        let Some(v) = self.ventana_mut(id) else { return };
-        if v.minimizada {
-            return;
-        }
-        v.minimizada = true;
-        v.completa = false;
-        let n = v.espacio;
-        self.espacios[n].arbol.quitar(id);
-        self.espacios[n].historia.retain(|x| *x != id);
-        if self.arrastre.is_some_and(|a| a.0 == id) {
-            self.arrastre = None;
-        }
-        self.acomodar(ahora);
-    }
+    // --- El lugar de cada una -----------------------------------------------------------------
 
-    /// Vuelve a la vista, en el espacio actual y con el foco.
-    pub fn restaurar(&mut self, id: u32, ahora: u64) {
-        let actual = self.actual;
-        let Some(v) = self.ventana_mut(id) else { return };
-        if !v.minimizada {
-            return;
+    /// La animación de esa rama para una ventana, si la tiene.
+    fn animacion_de(&self, v: &Ventana, rama: &str) -> Option<Rc<Animacion>> {
+        if v.aspecto.animar == Some(false) {
+            return None;
         }
-        (v.minimizada, v.espacio) = (false, actual);
-        if !v.flotante {
-            let junto = self.espacios[actual].historia.last().copied();
-            self.espacios[actual].arbol.insertar(id, junto);
-        }
-        self.espacios[actual].historia.push(id);
-        self.acomodar(ahora);
-    }
-
-    pub fn foco(&self) -> Option<u32> {
-        self.espacios[self.actual].historia.last().copied()
-    }
-
-    pub fn crear(&mut self, titulo: &str, pedido: (i32, i32), dialogo: bool, ahora: u64) -> u32 {
-        let id = self.siguiente;
-        self.siguiente += 1;
-        let flotante = dialogo || self.medidas.flotante;
-        let libre = self.lugar_libre(pedido, dialogo);
-        let junto = self.foco();
-        // Una ventana nueva sale de la pantalla completa de otra.
-        if !dialogo {
-            let actual = self.actual;
-            self.ventanas.iter_mut().filter(|v| v.espacio == actual).for_each(|v| v.completa = false);
-        }
-        if !flotante {
-            self.espacios[self.actual].arbol.insertar(id, junto);
-        }
-        self.espacios[self.actual].historia.push(id);
-        self.ventanas.push(Ventana {
-            id,
-            titulo: String::from(titulo),
-            dialogo,
-            flotante,
-            completa: false,
-            minimizada: false,
-            sin_marco: false,
-            espacio: self.actual,
-            pedido,
-            libre,
-            marco: Rect::default(),
-            visto: Rect::default(),
-            alfa: 255,
-            contenido: Contenido::default(),
-            animacion: None,
-            estirar: false,
-            nueva: true,
-        });
-        self.acomodar(ahora);
-        id
-    }
-
-    /// Un marco centrado (sobre la del foco si es un diálogo), en cascada.
-    fn lugar_libre(&self, pedido: (i32, i32), dialogo: bool) -> Rect {
-        let m = self.medidas_de(self.actual);
-        let area = m.area();
-        let titulo = if dialogo { alto_de_titulo(m.escala) } else { m.titulo };
-        let ancho = (pedido.0 + 2 * m.borde).clamp(MINIMO.0, area.ancho.max(MINIMO.0));
-        let alto = (pedido.1 + 2 * m.borde + titulo).clamp(MINIMO.1, area.alto.max(MINIMO.1));
-        let sobre = self.foco().and_then(|f| self.ventana(f)).filter(|_| dialogo).map_or(area, |v| v.marco);
-        let corrida = if dialogo { 0 } else { 28 * (self.ventanas.iter().filter(|v| v.flotante).count() as i32 % 8) };
-        Rect::nuevo(
-            (sobre.x + (sobre.ancho - ancho) / 2 + corrida).clamp(area.x, (area.derecha() - ancho).max(area.x)),
-            (sobre.y + (sobre.alto - alto) / 2 + corrida).clamp(area.y, (area.abajo() - alto).max(area.y)),
-            ancho,
-            alto,
-        )
-    }
-
-    pub fn quitar(&mut self, id: u32, ahora: u64) {
-        let Some(i) = self.ventanas.iter().position(|v| v.id == id) else { return };
-        let v = self.ventanas.remove(i);
-        for e in &mut self.espacios {
-            e.arbol.quitar(id);
-            e.historia.retain(|h| *h != id);
-        }
-        if self.arrastre.is_some_and(|a| a.0 == id) {
-            self.arrastre = None;
-        }
-        if self.medidas.animacion_ns != 0 && self.visible(v.espacio) && !v.contenido.pixeles.is_empty() {
-            self.fantasmas.push((v, ahora));
-        }
-        self.acomodar(ahora);
-    }
-
-    pub fn enfocar(&mut self, id: u32, ahora: u64) {
-        if self.ventana(id).is_some_and(|v| v.minimizada) {
-            self.restaurar(id, ahora);
-        }
-        let Some(v) = self.ventana(id) else { return };
-        let (espacio, flotante) = (v.espacio, v.flotante);
-        self.ir_a(espacio, ahora);
-        let h = &mut self.espacios[espacio].historia;
-        h.retain(|x| *x != id);
-        h.push(id);
-        if flotante && let Some(i) = self.ventanas.iter().position(|v| v.id == id) {
-            let v = self.ventanas.remove(i);
-            self.ventanas.push(v);
-        }
-    }
-
-    /// La ventana a pantalla completa del espacio, si hay.
-    fn completa_de(&self, espacio: usize) -> Option<u32> {
-        self.ventanas.iter().rev().find(|v| v.espacio == espacio && v.completa).map(|v| v.id)
+        self.animaciones.para(rama)
     }
 
     /// Calcula dónde va cada ventana y arranca las animaciones de las que se
     /// mueven.
     pub fn acomodar(&mut self, ahora: u64) {
-        let medidas: Vec<(Medidas, bool)> =
-            (0..self.espacios.len()).map(|n| (self.medidas_de(n), self.visible(n))).collect();
-        for (n, &(m, _)) in medidas.iter().enumerate() {
-            let area = m.area();
+        self.regir_espacios();
+        let mut lugares = core::mem::take(&mut self.lugares);
+        for n in 0..self.espacios.len() {
+            if self.espacios[n].nombre.is_empty() {
+                continue;
+            }
+            let pantalla = self.pantalla_del(n);
             // El espacio cambió de pantalla: las flotantes van con él.
-            let antes = core::mem::replace(&mut self.espacios[n].pantalla, m.pantalla);
-            if !antes.vacio() && (antes.x, antes.y) != (m.pantalla.x, m.pantalla.y) {
+            let antes = core::mem::replace(&mut self.espacios[n].pantalla, pantalla);
+            if !antes.vacio() && (antes.x, antes.y) != (pantalla.x, pantalla.y) {
                 for v in self.ventanas.iter_mut().filter(|v| v.espacio == n) {
-                    v.libre.x += m.pantalla.x - antes.x;
-                    v.libre.y += m.pantalla.y - antes.y;
+                    v.libre.x += pantalla.x - antes.x;
+                    v.libre.y += pantalla.y - antes.y;
                 }
             }
-            let lugares = self.espacios[n].arbol.repartir(area, m.separacion);
-            for (id, r) in lugares {
-                if let Some(v) = self.ventana_mut(id) {
-                    v.marco = r;
-                }
+            let mut acomodo = core::mem::take(&mut self.espacios[n].acomodo);
+            self.con_mesa(n, |mesa| acomodo.repartir(mesa, &mut lugares));
+            self.espacios[n].acomodo = acomodo;
+            for &(id, r) in &lugares {
+                let Some(i) = self.ventanas.iter().position(|v| v.id == id) else { continue };
+                self.ventanas[i].marco = self.en_su_lugar(&self.ventanas[i], r);
             }
         }
-        let arrastre = self.arrastre;
-        for v in &mut self.ventanas {
-            let Some(&(m, visible)) = medidas.get(v.espacio) else { continue };
-            if v.flotante {
-                // El título queda siempre al alcance del ratón.
-                v.libre.x = v.libre.x.clamp(m.pantalla.x - v.libre.ancho + 60, m.pantalla.derecha() - 60);
-                v.libre.y = v.libre.y.clamp(m.area().y.min(m.pantalla.y), m.pantalla.abajo() - 30);
-                v.marco = v.libre;
+        self.lugares = lugares;
+        for i in 0..self.ventanas.len() {
+            self.colocar_una(i, ahora);
+        }
+    }
+
+    /// El marco de una del mosaico a la que le tocó `r`.
+    fn en_su_lugar(&self, v: &Ventana, r: Rect) -> Rect {
+        let mut m = r;
+        if v.seudo {
+            let (ancho, alto) = self.marco_para(v, v.pedido);
+            (m.ancho, m.alto) = (ancho.min(r.ancho), alto.min(r.alto));
+        }
+        if self.conducta.limites_en_mosaico {
+            let (menor, mayor) = self.limites(v);
+            m.ancho = m.ancho.clamp(menor.0.min(r.ancho), mayor.0);
+            m.alto = m.alto.clamp(menor.1.min(r.alto), mayor.1);
+        }
+        Rect::nuevo(r.x + (r.ancho - m.ancho) / 2, r.y + (r.alto - m.alto) / 2, m.ancho, m.alto)
+    }
+
+    fn colocar_una(&mut self, i: usize, ahora: u64) {
+        let n = self.ventanas[i].espacio;
+        if self.ventanas[i].escondida || self.espacios.get(n).is_none_or(|e| e.nombre.is_empty()) {
+            return;
+        }
+        let (pantalla, visible) = (self.pantalla_del(n), self.visible(n));
+        let area = self.area_de(n);
+        let arrastre = self.arrastre.filter(|a| a.0 == self.ventanas[i].id);
+        let siempre_dentro = self.conducta.siempre_dentro;
+        let flotante = self.area_para_flotar(n);
+        let v = &mut self.ventanas[i];
+        if v.flotante {
+            if siempre_dentro && arrastre.is_none() {
+                v.libre.x = v.libre.x.min(flotante.derecha() - v.libre.ancho).max(flotante.x);
+                v.libre.y = v.libre.y.min(flotante.abajo() - v.libre.alto).max(flotante.y);
             }
-            if v.completa {
-                v.marco = m.pantalla;
+            // El título queda siempre al alcance del ratón.
+            v.libre.x = v.libre.x.min(pantalla.derecha() - 60).max(pantalla.x - v.libre.ancho + 60);
+            v.libre.y = v.libre.y.min(pantalla.abajo() - 30).max(pantalla.y);
+            v.marco = v.libre;
+        }
+        if v.maximizada {
+            v.marco = area;
+        }
+        if v.completa {
+            v.marco = pantalla;
+        }
+        if let Some((_, r)) = arrastre {
+            v.marco = r;
+        }
+        let v = &self.ventanas[i];
+        if v.nueva {
+            let mueve = self.animacion_de(v, "ventana_abrir").filter(|_| visible);
+            let funde = self.animacion_de(v, "fundido_abrir").filter(|_| visible);
+            let estilo = v.aspecto.animacion.or(mueve.as_ref().and_then(|a| a.estilo)).unwrap_or(Modo::Crecer(None));
+            let v = &mut self.ventanas[i];
+            v.nueva = false;
+            (v.visto, v.alfa, v.estirar) = (v.marco, 255, false);
+            if let Some(como) = mueve {
+                v.visto = estilo.orilla(v.marco, pantalla);
+                v.estirar = estilo.estira();
+                v.mueve = Some(Paso { desde: v.visto, inicio: ahora, como });
             }
-            if let Some((id, r)) = arrastre
-                && id == v.id
-            {
-                v.marco = r;
+            if let Some(como) = funde {
+                v.alfa = 0;
+                v.funde = Some(Paso { desde: 0, inicio: ahora, como });
             }
-            let arrastrada = arrastre.is_some_and(|a| a.0 == v.id);
-            if v.nueva {
-                v.nueva = false;
-                v.visto = v.marco;
-                if m.animacion_ns != 0 {
-                    v.animacion = Some(Animacion { desde: encogida(v.marco), alfa: 0, inicio: ahora, estirar: true });
-                    v.visto = encogida(v.marco);
-                    v.alfa = 0;
-                    v.estirar = true;
+        } else if !visible || (arrastre.is_some() && !self.animaciones.al_arrastrar) {
+            self.ventanas[i].asentar();
+        } else if v.marco != v.visto {
+            match self.animacion_de(v, "ventana_mover") {
+                Some(como) => {
+                    let v = &mut self.ventanas[i];
+                    v.mueve = Some(Paso { desde: v.visto, inicio: ahora, como });
                 }
-            } else if m.animacion_ns == 0 || arrastrada || !visible {
-                (v.visto, v.alfa, v.animacion, v.estirar) = (v.marco, 255, None, false);
-            } else if v.marco != v.visto {
-                v.animacion = Some(Animacion { desde: v.visto, alfa: v.alfa, inicio: ahora, estirar: v.estirar });
+                None => self.ventanas[i].asentar(),
             }
+        } else {
+            self.ventanas[i].mueve = None;
         }
     }
 
     /// Avanza las animaciones; `true` si algo sigue moviéndose.
     pub fn animar(&mut self, ahora: u64) -> bool {
-        let dura = self.medidas.animacion_ns.max(1);
-        let progreso = |inicio: u64| (ahora.saturating_sub(inicio).saturating_mul(1024) / dura).min(1024);
         let mut sigue = false;
         for v in &mut self.ventanas {
-            let Some(a) = v.animacion else { continue };
-            let p = progreso(a.inicio);
-            let s = suave(p);
-            v.visto = Rect::nuevo(
-                entre(a.desde.x, v.marco.x, s),
-                entre(a.desde.y, v.marco.y, s),
-                entre(a.desde.ancho, v.marco.ancho, s),
-                entre(a.desde.alto, v.marco.alto, s),
-            );
-            v.alfa = entre(a.alfa as i32, 255, s) as u32;
-            v.estirar = a.estirar;
-            if p >= 1024 {
-                (v.visto, v.alfa, v.animacion, v.estirar) = (v.marco, 255, None, false);
-            } else {
-                sigue = true;
+            if let Some(p) = &v.mueve {
+                let (s, listo) = p.como.progreso(p.inicio, ahora);
+                v.visto = if listo { v.marco } else { entre_rects(p.desde, v.marco, s) };
+                if listo {
+                    (v.mueve, v.estirar) = (None, false);
+                } else {
+                    sigue = true;
+                }
+            }
+            if let Some(p) = &v.funde {
+                let (s, listo) = p.como.progreso(p.inicio, ahora);
+                v.alfa = if listo { 255 } else { entre(p.desde as i32, 255, s).clamp(0, 255) as u32 };
+                if listo {
+                    v.funde = None;
+                } else {
+                    sigue = true;
+                }
             }
         }
-        self.fantasmas.retain(|f| progreso(f.1) < 1024);
-        for (v, inicio) in &mut self.fantasmas {
-            let p = progreso(*inicio);
-            let s = suave(p);
-            let fin = encogida(v.marco);
-            v.visto = Rect::nuevo(
-                entre(v.marco.x, fin.x, s),
-                entre(v.marco.y, fin.y, s),
-                entre(v.marco.ancho, fin.ancho, s),
-                entre(v.marco.alto, fin.alto, s),
-            );
-            v.alfa = entre(255, 0, s) as u32;
-            sigue = true;
-        }
+        self.fantasmas.retain_mut(|f| {
+            let paso = |a: &Option<Rc<Animacion>>| a.as_ref().map_or((65536, true), |a| a.progreso(f.inicio, ahora));
+            let ((s, uno), (t, otro)) = (paso(&f.mueve), paso(&f.funde));
+            f.v.visto = if f.mueve.is_some() { entre_rects(f.v.marco, f.fin, s) } else { f.v.marco };
+            f.v.alfa = if f.funde.is_some() { entre(f.alfa as i32, 0, t).clamp(0, 255) as u32 } else { f.alfa };
+            sigue |= !(uno && otro);
+            !(uno && otro)
+        });
         for v in &mut self.vistas {
-            if let Some((_, inicio, _)) = v.transicion {
-                if progreso(inicio) >= 1024 {
+            if let Some(t) = &v.transicion {
+                let sin = |a: &Option<Rc<Animacion>>| a.as_ref().is_none_or(|a| a.progreso(t.inicio, ahora).1);
+                if sin(&t.entra) && sin(&t.sale) {
                     v.transicion = None;
+                } else {
+                    sigue = true;
+                }
+            }
+            if let Some(t) = &v.de_especial {
+                if t.como.progreso(t.inicio, ahora).1 {
+                    v.de_especial = None;
                 } else {
                     sigue = true;
                 }
@@ -693,30 +669,54 @@ impl Gestor {
         sigue
     }
 
-    /// Lo que se ve de un espacio, de atrás hacia delante.
-    fn de_espacio(&self, n: usize, dx: i32, en: &mut Vec<Item>) {
-        // Con varias pantallas solo una ventana tiene el foco.
-        let foco = self.espacios[n].historia.last().copied().filter(|_| n == self.actual || self.vistas.len() == 1);
-        let mut poner = |v: &Ventana| {
-            let mut rect = v.visto;
-            rect.x += dx;
-            en.push(Item {
-                id: v.id,
-                fantasma: false,
-                rect,
-                alfa: v.alfa,
-                activa: foco == Some(v.id),
-                estirar: v.estirar,
-            });
-        };
-        let todas = &self.ventanas;
-        let aqui = || todas.iter().filter(move |v| v.espacio == n && !v.minimizada);
-        if let Some(c) = self.completa_de(n) {
-            aqui().filter(|v| v.id == c).for_each(&mut poner);
-            aqui().filter(|v| v.dialogo && v.id != c).for_each(&mut poner);
+    // --- Lo que se ve ---------------------------------------------------------------------------
+
+    fn vision(&self, n: usize) -> Vision {
+        let completa = self.completa_de(n);
+        let e = &self.espacios[n];
+        let en_mosaico = |id: &&u32| self.ventana(**id).is_some_and(|v| !v.flotante && !v.escondida);
+        let sola = if e.acomodo.de_una() {
+            e.historia.iter().rev().find(en_mosaico).copied()
         } else {
-            aqui().filter(|v| !v.flotante).for_each(&mut poner);
-            aqui().filter(|v| v.flotante).for_each(&mut poner);
+            self.ventanas.iter().find(|v| v.espacio == n && v.maximizada && !v.flotante && !v.minimizada && !v.escondida).map(|v| v.id)
+        };
+        Vision { completa, sola }
+    }
+
+    /// Lo que se ve de un espacio, de atrás hacia delante, corrido y con esa opacidad.
+    fn de_espacio(&self, n: usize, (dx, dy): (i32, i32), alfa: i32, recorte: Rect, en: &mut Vec<Item>) {
+        if self.espacios.get(n).is_none_or(|e| e.nombre.is_empty()) {
+            return;
+        }
+        // Con varias pantallas solo una ventana tiene el foco.
+        let con_foco = n == self.actual || (self.vistas.len() == 1 && self.vistas[0].especial.is_none());
+        let foco = self.espacios[n].historia.last().copied().filter(|_| con_foco);
+        let vision = self.vision(n);
+        for capa in 0..2 {
+            for v in self.ventanas.iter().filter(|v| v.espacio == n && vision.capa(v) == Some(capa)) {
+                let mut rect = v.visto;
+                let mut alfa = (v.alfa as i32 * alfa) >> 16;
+                if v.fijada {
+                    alfa = v.alfa as i32;
+                } else {
+                    (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
+                }
+                if v.visto.cruzar(&self.espacios[n].pantalla).vacio() && !v.flotante {
+                    continue;
+                }
+                en.push(Item {
+                    id: v.id,
+                    fantasma: false,
+                    rect,
+                    alfa: alfa.clamp(0, 255) as u32,
+                    activa: foco == Some(v.id),
+                    estirar: v.estirar,
+                    escala: 65536,
+                    giro: 0,
+                    recorte,
+                    espacio: n,
+                });
+            }
         }
     }
 
@@ -728,19 +728,56 @@ impl Gestor {
     /// Lo que se ve en una pantalla, en coordenadas del plano.
     pub fn escena_de(&self, vista: usize, ahora: u64, en: &mut Vec<Item>) {
         en.clear();
-        let Some(&Vista { pantalla, espacio, transicion, .. }) = self.vistas.get(vista) else { return };
-        match transicion {
-            Some((de, inicio, sentido)) => {
-                let dura = self.medidas.animacion_ns.max(1);
-                let s = suave(ahora.saturating_sub(inicio).saturating_mul(1024) / dura);
-                let ancho = pantalla.ancho;
-                self.de_espacio(de, -sentido * entre(0, ancho, s), en);
-                self.de_espacio(espacio, sentido * entre(ancho, 0, s), en);
+        let Some(w) = self.vistas.get(vista) else { return };
+        let (pantalla, espacio) = (w.pantalla, w.espacio);
+        let ancho = pantalla.ancho + self.conducta.entre_espacios;
+        if let Some((otro, visto)) = w.desliz {
+            self.de_espacio(espacio, (-visto, 0), 65536, pantalla, en);
+            self.de_espacio(otro, (visto.signum() * ancho - visto, 0), 65536, pantalla, en);
+        } else if let Some(t) = &w.transicion {
+            let paso = |a: &Option<Rc<Animacion>>, entra: bool| {
+                let Some(a) = a else { return if entra { ((0, 0), 65536) } else { ((0, 0), 0) } };
+                let s = t.desde + ((i64::from(65536 - t.desde) * i64::from(a.progreso(t.inicio, ahora).0)) >> 16) as i32;
+                corrimiento(t.estilo.or(a.estilo), s, t.sentido, entra, pantalla, self.conducta.entre_espacios)
+            };
+            let (sale, alfa) = paso(&t.sale, false);
+            if alfa > 0 {
+                self.de_espacio(t.de, sale, alfa, pantalla, en);
             }
-            None => self.de_espacio(espacio, 0, en),
+            let (entra, alfa) = paso(&t.entra, true);
+            self.de_espacio(espacio, entra, alfa, pantalla, en);
+        } else {
+            self.de_espacio(espacio, (0, 0), 65536, pantalla, en);
         }
-        for (v, _) in self.fantasmas.iter().filter(|f| f.0.espacio == espacio) {
-            en.push(Item { id: v.id, fantasma: true, rect: v.visto, alfa: v.alfa, activa: false, estirar: true });
+        let especial = w.especial;
+        match &w.de_especial {
+            Some(t) => {
+                let s = t.como.progreso(t.inicio, ahora).0;
+                let s = if t.abre { s } else { 65536 - s };
+                let estilo = t.como.estilo.unwrap_or(Modo::DeslizarVertical);
+                let (d, alfa) = corrimiento(Some(estilo), s, -1, true, pantalla, 0);
+                self.de_espacio(t.espacio, d, alfa, pantalla, en);
+            }
+            None => {
+                if let Some(n) = especial {
+                    self.de_espacio(n, (0, 0), 65536, pantalla, en);
+                }
+            }
+        }
+        for f in self.fantasmas.iter().filter(|f| f.v.espacio == espacio || Some(f.v.espacio) == especial) {
+            let v = &f.v;
+            en.push(Item {
+                id: v.id,
+                fantasma: true,
+                rect: v.visto,
+                alfa: v.alfa,
+                activa: false,
+                estirar: v.estirar,
+                escala: 65536,
+                giro: 0,
+                recorte: pantalla,
+                espacio: v.espacio,
+            });
         }
         let Some((id, _)) = self.arrastre else { return };
         if let Some(i) = en.iter().position(|x| x.id == id && !x.fantasma) {
@@ -751,34 +788,66 @@ impl Gestor {
             && !v.visto.cruzar(&pantalla).vacio()
         {
             // La que se arrastra se ve también en la pantalla a la que entra.
-            en.push(Item { id, fantasma: false, rect: v.visto, alfa: v.alfa, activa: true, estirar: v.estirar });
+            en.push(Item {
+                id,
+                fantasma: false,
+                rect: v.visto,
+                alfa: v.alfa,
+                activa: true,
+                estirar: v.estirar,
+                escala: 65536,
+                giro: 0,
+                recorte: pantalla,
+                espacio: v.espacio,
+            });
         }
     }
 
     /// Si la ventana está en un espacio a la vista.
     pub fn a_la_vista(&self, id: u32) -> bool {
-        self.ventana(id).is_some_and(|v| {
-            !v.minimizada && self.visible(v.espacio) && self.completa_de(v.espacio).is_none_or(|c| c == id || v.dialogo)
-        })
+        self.ventana(id).is_some_and(|v| self.visible(v.espacio) && self.vision(v.espacio).capa(v).is_some())
     }
 
-    pub fn titulo_de(&self, v: &Ventana) -> i32 {
-        if v.completa || v.sin_marco {
-            0
-        } else if v.dialogo {
-            alto_de_titulo(self.medidas.escala)
-        } else {
-            self.medidas.titulo
+    // --- Las partes de una ventana ----------------------------------------------------------------
+
+    /// Si lleva borde, título y lo demás.
+    pub fn con_adornos(&self, v: &Ventana) -> bool {
+        !(v.completa || v.sin_marco) && v.aspecto.adornos != Some(false)
+    }
+
+    /// El grosor de su borde.
+    pub fn borde_de(&self, v: &Ventana) -> i32 {
+        if !self.con_adornos(v) {
+            return 0;
         }
+        let del_espacio = || self.espacios.get(v.espacio)?.rige.as_ref()?.espacio.borde;
+        v.aspecto.borde.or_else(del_espacio).unwrap_or(self.medidas.borde)
+    }
+
+    /// Lo que mide de alto su barra de título.
+    pub fn barra_de_titulo(&self, v: &Ventana) -> i32 {
+        if !self.con_adornos(v) {
+            return 0;
+        }
+        let lleva = v.aspecto.titulo.unwrap_or(v.dialogo || self.conducta.titulo);
+        if lleva { self.conducta.titulo_alto } else { 0 }
+    }
+
+    /// Todo lo que va entre el borde de arriba y el contenido: pestañas y título.
+    pub fn titulo_de(&self, v: &Ventana) -> i32 {
+        self.barra_de_titulo(v) + self.alto_de_pestanas(v)
     }
 
     /// El lugar del contenido dentro de un marco.
     pub fn cliente(&self, v: &Ventana, marco: Rect) -> Rect {
-        if v.completa || v.sin_marco {
-            return marco;
-        }
-        let (b, t) = (self.medidas.borde, self.titulo_de(v));
+        let (b, t) = (self.borde_de(v), self.titulo_de(v));
         Rect::nuevo(marco.x + b, marco.y + b + t, (marco.ancho - 2 * b).max(1), (marco.alto - 2 * b - t).max(1))
+    }
+
+    /// El marco para un contenido de esa medida.
+    fn marco_para(&self, v: &Ventana, (ancho, alto): (i32, i32)) -> (i32, i32) {
+        let (b, t) = (self.borde_de(v), self.titulo_de(v));
+        (ancho + 2 * b, alto + 2 * b + t)
     }
 
     pub fn tamano_cliente(&self, id: u32) -> Option<(i32, i32)> {
@@ -787,310 +856,89 @@ impl Gestor {
         Some((c.ancho, c.alto))
     }
 
-    /// Los botones del título, de derecha a izquierda.
+    /// Los botones de siempre, de derecha a izquierda.
     pub fn botones(&self, v: &Ventana, marco: Rect) -> [(Rect, Boton); 3] {
-        let (b, t) = (self.medidas.borde, self.titulo_de(v));
+        let (b, t) = (self.borde_de(v), self.barra_de_titulo(v));
+        let y = marco.y + b + self.alto_de_pestanas(v);
         let mut fin = marco.derecha() - b - 2;
         [Boton::Cerrar, Boton::Completa, Boton::Flotar].map(|que| {
             fin -= t;
-            (Rect::nuevo(fin, marco.y + b, t, t), que)
+            (Rect::nuevo(fin, y, t, t), que)
         })
     }
 
-    /// La ventana que está en `(x, y)` y qué parte de ella.
-    pub fn golpe(&self, x: i32, y: i32) -> Option<(u32, Zona)> {
-        let mut escena = Vec::new();
-        self.de_espacio(self.vistas[self.vista_en(x, y).unwrap_or(self.activa)].espacio, 0, &mut escena);
-        for item in escena.iter().rev() {
-            let v = self.ventana(item.id)?;
-            let r = v.marco;
-            if v.completa || v.sin_marco {
-                if r.contiene(x, y) {
-                    return Some((v.id, Zona::Contenido(x - r.x, y - r.y)));
-                }
-                continue;
-            }
-            let grueso = self.medidas.borde.max(AGARRE);
-            let fuera = (grueso - self.medidas.borde).min(AGARRE);
-            if !r.encoger(-fuera).contiene(x, y) {
-                continue;
-            }
-            let dentro = r.encoger(self.medidas.borde.max(2));
-            if !dentro.contiene(x, y) {
-                let mut lados = 0;
-                // Cerca de una esquina se agarran los dos lados.
-                let esquina = 16;
-                if x < r.x + esquina {
-                    lados |= lado::IZQUIERDA;
-                } else if x >= r.derecha() - esquina {
-                    lados |= lado::DERECHA;
-                }
-                if y < r.y + esquina {
-                    lados |= lado::ARRIBA;
-                } else if y >= r.abajo() - esquina {
-                    lados |= lado::ABAJO;
-                }
-                return Some((v.id, Zona::Borde(lados)));
-            }
-            let t = self.titulo_de(v);
-            if y < r.y + self.medidas.borde + t {
-                let boton = self.botones(v, r).into_iter().find(|b| b.0.contiene(x, y));
-                return Some((v.id, boton.map_or(Zona::Titulo, |b| Zona::Boton(b.1))));
-            }
-            let c = self.cliente(v, r);
-            return Some((v.id, Zona::Contenido(x - c.x, y - c.y)));
+    /// El lugar de cada botón configurado: los de la izquierda desde su orilla y los
+    /// de la derecha terminando en la suya, en su orden.
+    pub fn lugar_de_boton(&self, v: &Ventana, marco: Rect, cual: usize) -> Rect {
+        let (b, t) = (self.borde_de(v), self.barra_de_titulo(v));
+        let l = &self.conducta.botones;
+        let Some(este) = l.get(cual) else { return Rect::default() };
+        if t == 0 {
+            return Rect::default();
         }
-        None
-    }
-
-    /// La ventana más cercana en esa dirección, en su misma pantalla.
-    fn vecina(&self, de: u32, d: Direccion, solo_mosaico: bool) -> Option<u32> {
-        let de = self.ventana(de)?;
-        self.ventanas
-            .iter()
-            .filter(|v| v.id != de.id && v.espacio == de.espacio && self.a_la_vista(v.id) && !(solo_mosaico && v.flotante))
-            .filter_map(|v| hacia(de.marco, v.marco, d).map(|lejos| (lejos, v.id)))
-            .min()
-            .map(|v| v.1)
-    }
-
-    /// El foco pasa a la ventana de ese lado; si no hay, a la pantalla de ese lado.
-    pub fn foco_hacia(&mut self, d: Direccion, ahora: u64) {
-        if let Some(v) = self.foco().and_then(|f| self.vecina(f, d, false)) {
-            self.enfocar(v, ahora);
-        } else if let Some(v) = self.vista_hacia(d) {
-            self.ir_a_vista(v, ahora);
-        }
-    }
-
-    pub fn mover_hacia(&mut self, d: Direccion, ahora: u64) {
-        let Some(f) = self.foco() else { return };
-        if self.ventana(f).is_some_and(|v| v.flotante) {
-            let pantalla = self.medidas_de(self.actual).pantalla;
-            let paso = (pantalla.ancho / 16).max(20);
-            let mut centro = (0, 0);
-            if let Some(v) = self.ventana_mut(f) {
-                match d {
-                    Direccion::Izquierda => v.libre.x -= paso,
-                    Direccion::Derecha => v.libre.x += paso,
-                    Direccion::Arriba => v.libre.y -= paso,
-                    Direccion::Abajo => v.libre.y += paso,
-                }
-                centro = (v.libre.x + v.libre.ancho / 2, v.libre.y + v.libre.alto / 2);
-            }
-            // Con el centro en otra pantalla, ya es de esa.
-            if let Some(i) = self.vista_en(centro.0, centro.1).filter(|i| *i != self.activa) {
-                self.dejar_en(f, i, None, ahora);
-            }
-        } else if let Some(otra) = self.vecina(f, d, true) {
-            self.espacios[self.actual].arbol.intercambiar(f, otra);
-        } else if let Some(i) = self.vista_hacia(d) {
-            self.llevar_a_vista(f, i, ahora);
-        }
-        self.acomodar(ahora);
-    }
-
-    /// Pasa una ventana a otra pantalla sin moverla del plano, o con ese marco.
-    fn dejar_en(&mut self, id: u32, vista: usize, marco: Option<Rect>, ahora: u64) {
-        let Some(libre) = self.ventana(id).map(|v| marco.unwrap_or(v.libre)) else { return };
-        self.llevar_a_vista(id, vista, ahora);
-        if let Some(v) = self.ventana_mut(id).filter(|v| v.flotante) {
-            v.libre = libre;
-        }
-    }
-
-    fn poner_flotante(&mut self, id: u32, flotante: bool) {
-        let Some(v) = self.ventana(id) else { return };
-        if v.flotante == flotante {
-            return;
-        }
-        let (n, pedido, visto) = (v.espacio, v.pedido, v.marco);
-        let libre = if visto.vacio() { self.lugar_libre(pedido, false) } else { encogida(visto) };
-        if flotante {
-            self.espacios[n].arbol.quitar(id);
+        let ancho = |i: usize| if l[i].ancho > 0 { l[i].ancho } else { t };
+        let y = marco.y + b + self.alto_de_pestanas(v);
+        let x = if este.a_la_derecha {
+            marco.derecha() - b - 2 - (cual..l.len()).filter(|i| l[*i].a_la_derecha).map(ancho).sum::<i32>()
         } else {
-            let junto = self.espacios[n].historia.iter().rev().find(|x| **x != id).copied();
-            self.espacios[n].arbol.insertar(id, junto);
-        }
-        if let Some(v) = self.ventana_mut(id) {
-            v.flotante = flotante;
-            v.libre = libre;
-        }
+            marco.x + b + 2 + (0..cual).filter(|i| !l[*i].a_la_derecha).map(ancho).sum::<i32>()
+        };
+        Rect::nuevo(x, y, ancho(cual), t)
     }
 
-    pub fn alternar_flotante(&mut self, id: u32, ahora: u64) {
-        let Some(v) = self.ventana(id) else { return };
-        if v.dialogo {
-            return;
-        }
-        let flotante = v.flotante;
-        self.poner_flotante(id, !flotante);
-        if let Some(v) = self.ventana_mut(id) {
-            v.completa = false;
-        }
-        self.enfocar(id, ahora);
-        self.acomodar(ahora);
+    /// El menor y el mayor marco que puede tener.
+    fn limites(&self, v: &Ventana) -> ((i32, i32), (i32, i32)) {
+        let p = self.pantalla_del(v.espacio);
+        let medida = |m: Option<(crate::reglas::Medida, crate::reglas::Medida)>, si_no: (i32, i32)| {
+            m.map_or(si_no, |(a, b)| self.marco_para(v, (a.en(p.ancho, 0).max(1), b.en(p.alto, 0).max(1))))
+        };
+        let menor = medida(v.aspecto.tamano_minimo, MINIMO);
+        let mayor = medida(v.aspecto.tamano_maximo.filter(|_| v.aspecto.sin_tamano_maximo != Some(true)), (32_767, 32_767));
+        (menor, (mayor.0.max(menor.0), mayor.1.max(menor.1)))
     }
 
-    pub fn alternar_completa(&mut self, id: u32, ahora: u64) {
-        let Some(v) = self.ventana(id) else { return };
-        if v.dialogo {
-            return;
-        }
-        let (n, completa) = (v.espacio, v.completa);
-        self.ventanas.iter_mut().filter(|v| v.espacio == n).for_each(|v| v.completa = false);
-        if let Some(v) = self.ventana_mut(id) {
-            v.completa = !completa;
-        }
-        self.enfocar(id, ahora);
-        self.acomodar(ahora);
+    fn dentro_de_limites(&self, v: &Ventana, r: Rect) -> Rect {
+        let (menor, mayor) = self.limites(v);
+        Rect::nuevo(r.x, r.y, r.ancho.clamp(menor.0, mayor.0), r.alto.clamp(menor.1, mayor.1))
+    }
+}
+
+impl Ventana {
+    /// Se queda ya en su lugar.
+    fn asentar(&mut self) {
+        (self.visto, self.alfa, self.mueve, self.funde, self.estirar) = (self.marco, 255, None, None, false);
     }
 
-    pub fn ir_a(&mut self, n: usize, ahora: u64) {
-        if n >= self.espacios.len() || n == self.actual {
-            return;
-        }
-        // Ya se ve en otra pantalla: solo cambia el foco.
-        if let Some(i) = self.vistas.iter().position(|v| v.espacio == n) {
-            (self.activa, self.actual) = (i, n);
-            return;
-        }
-        let de = self.actual;
-        self.actual = n;
-        self.vistas[self.activa].espacio = n;
-        // Lo de una pantalla que no está la sigue esperando.
-        if self.espacios[n].hogar.is_none_or(|h| self.vistas.iter().any(|v| v.clave == h)) {
-            self.espacios[n].hogar = Some(self.vistas[self.activa].clave);
-        }
-        self.arrastre = None;
-        let vistas = &self.vistas;
-        self.fantasmas.retain(|f| vistas.iter().any(|v| v.espacio == f.0.espacio));
-        if self.vistas.len() > 1 {
-            self.acomodar(ahora);
-        }
-        for v in &mut self.ventanas {
-            (v.visto, v.alfa, v.animacion, v.estirar) = (v.marco, 255, None, false);
-        }
-        if self.medidas.animacion_ns != 0 {
-            self.vistas[self.activa].transicion = Some((de, ahora, if n > de { 1 } else { -1 }));
-        }
+    /// Mientras se abre o se cierra se ve encogida, y lo suyo se estira con ella.
+    pub fn estirando(&self) -> bool {
+        self.estirar
     }
 
-    pub fn llevar(&mut self, id: u32, n: usize, ahora: u64) {
-        let Some(v) = self.ventana(id) else { return };
-        let (de, flotante) = (v.espacio, v.flotante);
-        if n >= self.espacios.len() || n == de {
-            return;
-        }
-        self.espacios[de].arbol.quitar(id);
-        self.espacios[de].historia.retain(|x| *x != id);
-        if !flotante {
-            let junto = self.espacios[n].historia.last().copied();
-            self.espacios[n].arbol.insertar(id, junto);
-        }
-        self.espacios[n].historia.push(id);
-        let (antes, despues) = (self.espacios[de].pantalla, self.espacios[n].pantalla);
-        if let Some(v) = self.ventana_mut(id) {
-            v.espacio = n;
-            v.completa = false;
-            v.libre.x += despues.x - antes.x;
-            v.libre.y += despues.y - antes.y;
-        }
-        self.acomodar(ahora);
+    /// Cambió algo que miran las reglas.
+    fn tocar(&mut self) {
+        self.version = self.version.wrapping_add(1);
     }
+}
 
-    /// El foco pasa a la ventana siguiente, del espacio que sea.
-    pub fn siguiente(&mut self, ahora: u64) {
-        let mut ids: Vec<(usize, u32)> = self.ventanas.iter().map(|v| (v.espacio, v.id)).collect();
-        ids.sort_unstable();
-        let actual = self.foco();
-        let i = ids.iter().position(|x| Some(x.1) == actual);
-        let otra = i.map_or(ids.first(), |i| ids.get((i + 1) % ids.len()));
-        if let Some(&(_, id)) = otra {
-            self.enfocar(id, ahora);
+/// Cuánto se corre y cuánto se ve un espacio que entra o sale; `s` de 65536.
+fn corrimiento(estilo: Option<Modo>, s: i32, sentido: i32, entra: bool, pantalla: Rect, separados: i32) -> ((i32, i32), i32) {
+    let falta = if entra { 65536 - s } else { -s };
+    let mover = |largo: i32, sentido: i32| ((i64::from(largo) * i64::from(falta) * i64::from(sentido)) >> 16) as i32;
+    let alfa = if entra { s } else { 65536 - s }.clamp(0, 65536);
+    let (ancho, alto) = (pantalla.ancho + separados, pantalla.alto + separados);
+    match estilo.unwrap_or(Modo::Deslizar(None)) {
+        Modo::Deslizar(None) => ((mover(ancho, sentido), 0), 65536),
+        Modo::Deslizar(Some(d)) => match d {
+            Direccion::Izquierda => ((mover(ancho, -1), 0), 65536),
+            Direccion::Derecha => ((mover(ancho, 1), 0), 65536),
+            Direccion::Arriba => ((0, mover(alto, -1)), 65536),
+            Direccion::Abajo => ((0, mover(alto, 1)), 65536),
+        },
+        Modo::DeslizarVertical => ((0, mover(alto, sentido)), 65536),
+        Modo::DeslizarYFundir { parte, vertical } => {
+            let largo = |l: i32| (i64::from(l) * i64::from(parte) / 1000) as i32;
+            if vertical { ((0, mover(largo(alto), sentido)), alfa) } else { ((mover(largo(ancho), sentido), 0), alfa) }
         }
-    }
-
-    /// La ventana sigue al ratón con este marco hasta `soltar`.
-    pub fn arrastrar(&mut self, id: u32, marco: Rect, ahora: u64) {
-        let Some(v) = self.ventana_mut(id) else { return };
-        if v.flotante {
-            v.libre = marco;
-        }
-        v.completa = false;
-        self.arrastre = Some((id, marco));
-        self.acomodar(ahora);
-    }
-
-    /// Termina el arrastre: en el mosaico cambia de lugar con la que quede bajo
-    /// el puntero. En otra pantalla, pasa a ella.
-    pub fn soltar(&mut self, x: i32, y: i32, ahora: u64) {
-        let Some((id, marco)) = self.arrastre.take() else { return };
-        let suya = self.ventana(id).and_then(|v| self.vistas.iter().position(|w| w.espacio == v.espacio));
-        if let (Some(suya), Some(otra)) = (suya, self.vista_en(x, y))
-            && suya != otra
-        {
-            self.dejar_en(id, otra, Some(marco), ahora);
-        }
-        if self.ventana(id).is_some_and(|v| !v.flotante) {
-            let otra = self
-                .ventanas
-                .iter()
-                .find(|v| v.id != id && !v.flotante && v.espacio == self.actual && v.marco.contiene(x, y))
-                .map(|v| v.id);
-            if let Some(otra) = otra {
-                self.espacios[self.actual].arbol.intercambiar(id, otra);
-            }
-        }
-        self.acomodar(ahora);
-    }
-
-    /// Tira de los lados `lados` (bits de `lado`) `dx`, `dy` píxeles.
-    pub fn redimensionar(&mut self, id: u32, lados: u8, dx: i32, dy: i32, ahora: u64) {
-        let Some(v) = self.ventana(id) else { return };
-        if v.completa || (v.dialogo && v.marco.vacio()) {
-            return;
-        }
-        if v.flotante {
-            let mut r = v.libre;
-            if lados & lado::IZQUIERDA != 0 {
-                let w = (r.ancho - dx).max(MINIMO.0);
-                r.x += r.ancho - w;
-                r.ancho = w;
-            } else if lados & lado::DERECHA != 0 {
-                r.ancho = (r.ancho + dx).max(MINIMO.0);
-            }
-            if lados & lado::ARRIBA != 0 {
-                let h = (r.alto - dy).max(MINIMO.1);
-                r.y += r.alto - h;
-                r.alto = h;
-            } else if lados & lado::ABAJO != 0 {
-                r.alto = (r.alto + dy).max(MINIMO.1);
-            }
-            if let Some(v) = self.ventana_mut(id) {
-                v.libre = r;
-            }
-        } else {
-            let n = v.espacio;
-            let arbol = &mut self.espacios[n].arbol;
-            // La división que toca ese lado; si no hay, la más cercana.
-            if lados & (lado::IZQUIERDA | lado::DERECHA) != 0 {
-                let en_a = lados & lado::DERECHA != 0;
-                if !arbol.empujar(id, true, Some(en_a), dx) {
-                    arbol.empujar(id, true, None, dx);
-                }
-            }
-            if lados & (lado::ARRIBA | lado::ABAJO) != 0 {
-                let en_a = lados & lado::ABAJO != 0;
-                if !arbol.empujar(id, false, Some(en_a), dy) {
-                    arbol.empujar(id, false, None, dy);
-                }
-            }
-        }
-        self.acomodar(ahora);
-        // Con el ratón no se anima: sigue a la mano.
-        for v in &mut self.ventanas {
-            (v.visto, v.alfa, v.animacion, v.estirar) = (v.marco, 255, None, false);
-        }
+        Modo::Crecer(_) | Modo::Persiana | Modo::Fundir | Modo::UnaVez | Modo::SinFin => ((0, 0), alfa),
     }
 }

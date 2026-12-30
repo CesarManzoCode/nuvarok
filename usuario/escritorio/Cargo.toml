@@ -21,6 +21,9 @@ biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 aspecto = { path = "../aspecto" }
+archivos-cliente = { path = "../archivos-cliente" }
+configuracion = { path = "../configuracion" }
+usuarios = { path = "../usuarios" }
 letras = { path = "../letras" }
 teclado = { path = "../teclado" }
 usb = { path = "../usb" }
@@ -30,3 +33,8 @@ bluetooth-pila = { path = "../bluetooth-pila" }
 video = { path = "../video" }
 wifi = { path = "../wifi" }
 modem = { path = "../modem" }
+camara = { path = "../camara" }
+sonido = { path = "../sonido" }
+red = { path = "../red" }
+controlador = { path = "../controlador" }
+buses = { path = "../buses" }
