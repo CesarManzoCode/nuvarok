@@ -75,6 +75,13 @@ impl<'a> Imagen<'a> {
         let i = y as usize * self.paso;
         &self.pixeles[i..i + self.ancho as usize]
     }
+
+    /// Los puntos `(x, y)` y `(x + 1, y)`, y los dos de debajo, si están.
+    #[inline(always)]
+    pub(crate) fn cuatro(&self, x: usize, y: usize) -> Option<([u32; 2], [u32; 2])> {
+        let i = y * self.paso + x;
+        Some((*self.pixeles.get(i..)?.first_chunk()?, *self.pixeles.get(i + self.paso..)?.first_chunk()?))
+    }
 }
 
 impl Lienzo<'_> {

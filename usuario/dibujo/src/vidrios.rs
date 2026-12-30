@@ -2,6 +2,8 @@
 //! vidrio, agua, gotas… Todo sale de la posición, del tiempo y de los toques,
 //! sin guardar nada de un cuadro a otro.
 
+use alloc::vec::Vec;
+
 use crate::cuadrilla::por_tiras;
 use crate::efectos::{Imagen, color_entre};
 use crate::entero::seno;
@@ -47,6 +49,29 @@ fn azar(x: i32, y: i32) -> u32 {
 fn tenir(p: u32, color: u32, parte: i32) -> u32 {
     let t = (color >> 24) as i32 * parte.clamp(0, 256) / 255;
     color_entre(p, color | 0xff00_0000, t as u32) | 0xff00_0000
+}
+
+/// En qué va lo que se mueve: una vuelta cada segundo con velocidad 100.
+fn fase(ms: u64, velocidad: u32) -> i32 {
+    (ms % 1_000_000 * u64::from(velocidad) * 65536 / 100_000) as i32
+}
+
+/// Lo de cada columna de la aurora, igual en todos sus renglones: a qué altura brilla
+/// cada cortina y cuánto.
+struct Columna {
+    bordes: [i32; 2],
+    rayo: i32,
+}
+
+/// Las de una zona de `ancho` puntos reducidos `f` veces, en el momento `t`.
+fn cortinas(ancho: i32, f: i32, t: i32) -> Vec<Columna> {
+    let w = (ancho * f).max(1);
+    let columna = |col: i32| {
+        let u = (col * f + f / 2) * 65536 / w;
+        let borde = |de: i32| 32768 + (seno(u + t + de) >> 3) + (seno(u * 3 - t * 2 + de) >> 4);
+        Columna { bordes: [borde(0), borde(21_845)], rayo: 200 + (seno(u * 9 + t * 3) * 56 >> 16) }
+    };
+    (0..ancho).map(columna).collect()
 }
 
 impl Variante {
@@ -104,6 +129,24 @@ impl Variante {
             return;
         }
         let ancho = w as usize;
+        if let Variante::Aurora { color_1, color_2, intensidad, velocidad } = *self {
+            let f = reduccion.max(1) as i32;
+            let columnas = cortinas(w, f, fase(ms, velocidad) / 8);
+            let fuerza = intensidad.min(100) as i32;
+            por_tiras(&mut salida[..ancho * h as usize], ancho * 12, |tira, filas| {
+                for (k, fila) in filas.chunks_exact_mut(ancho).enumerate() {
+                    let cy = (tira * 12 + k) as i32;
+                    let v = (cy * f + f / 2) * 65536 / (h * f).max(1);
+                    // Brilla en su borde y se apaga hacia arriba y hacia abajo.
+                    let brillo = |borde: i32, rayo: i32| (256 - ((v - borde).abs() >> 7)).max(0) * fuerza / 100 * rayo / 256;
+                    for ((p, o), c) in fila.iter_mut().zip(difusa.renglon(cy)).zip(&columnas) {
+                        let (uno, dos) = (brillo(c.bordes[0], c.rayo), brillo(c.bordes[1], c.rayo));
+                        *p = if uno | dos == 0 { *o | 0xff00_0000 } else { tenir(tenir(*o, color_1, uno), color_2, dos) };
+                    }
+                }
+            });
+            return;
+        }
         por_tiras(&mut salida[..ancho * h as usize], ancho * 12, |tira, filas| {
             for (k, fila) in filas.chunks_exact_mut(ancho).enumerate() {
                 self.renglon(difusa, nitida, reduccion.max(1) as i32, (tira * 12 + k) as i32, fila, ms, toques);
@@ -115,8 +158,7 @@ impl Variante {
     fn renglon(&self, difusa: &Imagen<'_>, nitida: &Imagen<'_>, f: i32, cy: i32, fila: &mut [u32], ms: u64, toques: &[Toque]) {
         // Las medidas de la zona sin reducir.
         let (w, h) = (difusa.ancho * f, difusa.alto * f);
-        // Una vuelta cada segundo con velocidad 100.
-        let fase = |velocidad: u32| (ms % 1_000_000 * u64::from(velocidad) * 65536 / 100_000) as i32;
+        let fase = |velocidad: u32| fase(ms, velocidad);
         // Reducida, `x` e `y` ya son el centro del punto.
         let centro = if f == 1 { 32768 } else { 0 };
         let en = |x: i32, y: i32, dx: i32, dy: i32| {
@@ -156,20 +198,8 @@ impl Variante {
                     }
                     tenir(c, tinte, 256) | 0xff00_0000
                 }
-                Variante::Aurora { color_1, color_2, intensidad, velocidad } => {
-                    let c = llana[col];
-                    let u = x * 65536 / w.max(1);
-                    let t = fase(velocidad) / 8;
-                    let cortina = |de: i32| {
-                        let borde = 32768 + (seno(u + t + de) >> 3) + (seno(u * 3 - t * 2 + de) >> 4);
-                        let v = y * 65536 / h.max(1);
-                        // Brilla en su borde y se apaga hacia arriba y hacia abajo.
-                        (256 - ((v - borde).abs() >> 7)).max(0) * intensidad.min(100) as i32 / 100
-                    };
-                    let rayo = 200 + (seno(u * 9 + t * 3) * 56 >> 16);
-                    let c = tenir(c, color_1, cortina(0) * rayo / 256);
-                    tenir(c, color_2, cortina(21_845) * rayo / 256)
-                }
+                // Se pinta entera en `aplicar`.
+                Variante::Aurora { .. } => llana[col],
                 Variante::Gotas { velocidad } => {
                     const CELDA: i32 = 56;
                     let baja = (ms % 10_000_000 * u64::from(velocidad) / 10_000) as i32;

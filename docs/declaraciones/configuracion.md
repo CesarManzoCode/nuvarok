@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
 decisiones: [D-009, D-029, D-033, D-035, D-063, D-064, D-065]
-errores: [E-236, E-261, E-288, E-452]
+errores: [E-236, E-261, E-288, E-452, E-455]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
     huella: ""

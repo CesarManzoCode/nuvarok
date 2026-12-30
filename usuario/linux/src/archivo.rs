@@ -322,6 +322,19 @@ impl Abierto {
         self.lugar.as_ref().map(al_corriente)
     }
 
+    /// Lo que da `fstat`. Un aparato es el mismo se pregunte por su ruta o ya abierto:
+    /// quien lo atiende no sabe con qué nombre se abrió, así que cuál es lo dice su nodo.
+    pub fn estado(&self, h: &Hilo) -> Res<Estado> {
+        let mut e = self.archivo.estado(h)?;
+        if (e.es(modo::CARACTERES) || e.es(modo::BLOQUES))
+            && let Some(n) = self.lugar().and_then(|l| l.nodo.estado(h).ok())
+            && n.aparato_propio == e.aparato_propio
+        {
+            (e.aparato, e.nodo) = (n.aparato, n.nodo);
+        }
+        Ok(e)
+    }
+
     pub fn tiene_lugar(&self) -> bool {
         self.lugar.is_some()
     }

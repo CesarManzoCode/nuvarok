@@ -830,7 +830,7 @@ fn es_el_descriptor(dirfd: i32, ruta: u64, banderas: u32) -> Res<bool> {
 fn estado_en(h: &Hilo, dirfd: i32, ruta: u64, banderas: u32) -> Res<(Estado, Option<Arc<Montaje>>, Vec<u8>)> {
     if es_el_descriptor(dirfd, ruta, banderas)? {
         let a = obtener(h, dirfd)?;
-        let e = a.archivo.estado(h)?;
+        let e = a.estado(h)?;
         let (m, r) = a.lugar().map(|l| (l.montaje, l.ruta)).unwrap_or_default();
         return Ok((e, m, r));
     }
@@ -847,7 +847,7 @@ fn stat_en(h: &Hilo, dirfd: i32, ruta: u64, destino: u64, banderas: u32) -> Res 
 }
 
 fn stat_de(h: &Hilo, fd: i32, destino: u64) -> Res {
-    let e = obtener(h, fd)?.archivo.estado(h)?;
+    let e = obtener(h, fd)?.estado(h)?;
     escribir_stat(h, destino, &e)
 }
 

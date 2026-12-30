@@ -291,8 +291,8 @@ pub enum Accion {
     Seudo(Cambio),
     Centrar,
     Minimizar,
-    /// Vuelve a la vista una minimizada.
-    Restaurar(u32),
+    /// Vuelve a la vista una minimizada; sin decir cuál, la última.
+    Restaurar(Option<u32>),
     Adelante,
     Atras,
     MoverA(Medida, Medida),
@@ -475,7 +475,8 @@ fn leer(texto: &str, hondo: u32) -> Result<Accion, String> {
         "seudo" => Accion::Seudo(cambio()?),
         "centrar" => sola(Accion::Centrar)?,
         "minimizar" => sola(Accion::Minimizar)?,
-        "restaurar" => Accion::Restaurar(resto.parse().map_err(|_| falta("el número de la ventana"))?),
+        "restaurar" if resto.is_empty() => Accion::Restaurar(None),
+        "restaurar" => Accion::Restaurar(resto.parse().map(Some).map_err(|_| falta("el número de la ventana"))?),
         "adelante" => sola(Accion::Adelante)?,
         "atras" => sola(Accion::Atras)?,
         "mover_a" => {

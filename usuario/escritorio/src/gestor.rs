@@ -76,8 +76,9 @@ pub struct Ventana {
     pub maximizada: bool,
     /// Lo que se le dice al programa si no es lo que cubre.
     pub dicha: Option<(bool, bool)>,
-    /// Fuera de la vista hasta que se restaure.
+    /// Fuera de la vista hasta que se restaure, y desde cuándo.
     pub minimizada: bool,
+    pub oculta_desde: u64,
     /// Detrás de la activa de su grupo, o tragada por la que abrió.
     pub escondida: bool,
     /// En todos los espacios de su pantalla.

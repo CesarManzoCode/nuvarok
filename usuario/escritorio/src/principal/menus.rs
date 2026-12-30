@@ -578,9 +578,13 @@ impl Escritorio {
             lista.push(entrada("Distribuciones de Linux…", Accion::Abrir(String::from("distribuciones"))));
         }
         if self.ajustes.si("lanzador.minimizadas", true) {
-            for (id, titulo) in self.gestor.minimizadas() {
-                lista.push(entrada(&format!("Restaurar: {}", titulo), Accion::Restaurar(id)));
-            }
+            // Las primeras de la sección de su aplicación.
+            let suyas = self.gestor.minimizadas().into_iter().map(|v| Entrada {
+                texto: format!("Restaurar: {}", v.titulo),
+                accion: Accion::Restaurar(Some(v.id)),
+                distribucion: Some(&v.distribucion).filter(|d| !d.is_empty()).cloned(),
+            });
+            lista.splice(0..0, suyas);
         }
         if self.ajustes.si("lanzador.salir", true) {
             lista.push(entrada("Salir, apagar, reiniciar…", Accion::Menu));

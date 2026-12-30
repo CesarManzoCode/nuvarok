@@ -42,6 +42,42 @@ pub fn muestra(imagen: &Imagen<'_>, u: i64, v: i64) -> u32 {
     alfa << 24 | canal(16, &pesos, total) << 16 | canal(8, &pesos, total) << 8 | canal(0, &pesos, total)
 }
 
+/// Los cuatro canales de `p` en carriles de 16 bits.
+#[inline(always)]
+fn abrir(p: u32) -> u64 {
+    let p = u64::from(p);
+    (p | p << 24) & 0x00ff_00ff_00ff_00ff
+}
+
+#[inline(always)]
+fn cerrar(p: u64) -> u32 {
+    (p | p >> 24) as u32
+}
+
+/// `color_entre` con los canales ya en carriles (`t` de 0 a 255).
+#[inline(always)]
+fn entre_abiertos(a: u64, b: u64, t: u64) -> u64 {
+    (a * (256 - t) + b * t) >> 8 & 0x00ff_00ff_00ff_00ff
+}
+
+/// Lo mismo que `muestra` cuando los cuatro vecinos están dentro y tienen el mismo
+/// alfa; si no, `None`.
+#[inline(always)]
+fn muestra_de_dentro(imagen: &Imagen<'_>, u: i64, v: i64) -> Option<u32> {
+    let (u, v) = (u - 32768, v - 32768);
+    if u < 0 || v < 0 || u >> 16 >= i64::from(imagen.ancho - 1) || v >> 16 >= i64::from(imagen.alto - 1) {
+        return None;
+    }
+    let ([a, b], [c, d]) = imagen.cuatro((u >> 16) as usize, (v >> 16) as usize)?;
+    if (a ^ b | a ^ c | a ^ d) >> 24 != 0 {
+        return None;
+    }
+    let (fx, fy) = ((u >> 8 & 0xff) as u64, (v >> 8 & 0xff) as u64);
+    let arriba = entre_abiertos(abrir(a), abrir(b), fx);
+    let abajo = entre_abiertos(abrir(c), abrir(d), fx);
+    Some(cerrar(entre_abiertos(arriba, abajo, fy)))
+}
+
 /// Lo que ocupa `destino` girado `giro` alrededor de su centro.
 pub fn alcance(destino: Rect, giro: i32) -> Rect {
     if giro & 0xffff == 0 {
@@ -114,7 +150,8 @@ fn estirar(l: &mut Lienzo<'_>, destino: Rect, origen: &Imagen<'_>, opacidad: u32
         for (i, p) in p.iter_mut().enumerate() {
             let cobertura = recorte.map_or(255, |f| f.cobertura(x0 + i as i32, y));
             if cobertura != 0 {
-                *p = mezclar(*p, muestra(origen, u >> 16, v), cobertura * opacidad.min(255) / 255);
+                let color = muestra_de_dentro(origen, u >> 16, v).unwrap_or_else(|| muestra(origen, u >> 16, v));
+                *p = mezclar(*p, color, cobertura * opacidad.min(255) / 255);
             }
             u += paso_x;
         }
@@ -167,6 +204,11 @@ pub fn copiar_deformada(
             // De dónde vino este píxel: de dieciseisavos por 2^16 a Q16.
             let su = ((de_u + i as i64) << 16) + 32768 - ((a.0 * (256 - tx) + b.0 * tx) >> 4);
             let sv = de_v - ((a.1 * (256 - tx) + b.1 * tx) >> 4);
+            // Casi todo cae dentro: entero y sin mirar las orillas.
+            if igual && let Some(color) = muestra_de_dentro(origen, su, sv) {
+                *p = mezclar(*p, color, opacidad.min(255));
+                continue;
+            }
             let dentro = |t: i64, largo: i64| (t + 32768).min((largo << 16) - t + 32768).clamp(0, 65536);
             let cubre = ((dentro(su, w) * dentro(sv, h)) >> 24).min(255) as u32;
             if cubre != 0 {

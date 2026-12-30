@@ -49,6 +49,7 @@ impl Gestor {
             maximizada: false,
             dicha: None,
             minimizada: false,
+            oculta_desde: 0,
             escondida: false,
             fijada: false,
             seudo: false,
@@ -482,8 +483,11 @@ impl Gestor {
     // --- Minimizar y restaurar --------------------------------------------------------------------------
 
     /// Las minimizadas y sus títulos.
-    pub fn minimizadas(&self) -> impl Iterator<Item = (u32, &str)> {
-        self.ventanas.iter().filter(|v| v.minimizada).map(|v| (v.id, v.titulo.as_str()))
+    /// De la última que se minimizó a la primera.
+    pub fn minimizadas(&self) -> Vec<&Ventana> {
+        let mut v: Vec<&Ventana> = self.ventanas.iter().filter(|v| v.minimizada).collect();
+        v.sort_by_key(|v| core::cmp::Reverse(v.oculta_desde));
+        v
     }
 
     pub fn minimizar(&mut self, id: u32, ahora: u64) {
@@ -493,6 +497,7 @@ impl Gestor {
         self.sacar_de_grupo_al_cerrar(id);
         let Some(v) = self.ventana_mut(id) else { return };
         (v.minimizada, v.completa, v.maximizada, v.dicha) = (true, false, false, None);
+        v.oculta_desde = ahora;
         let n = v.espacio;
         self.espacios[n].acomodo.quitar(id);
         self.espacios[n].historia.retain(|x| *x != id);

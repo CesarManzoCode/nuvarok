@@ -78,6 +78,8 @@ pub struct Proceso {
     pub relojes: Mutex<RelojesProceso>,
     /// Ruta del programa dentro de su distribución y argumentos, para `/proc`.
     pub ejecutable: Mutex<String>,
+    /// La grabación de mediciones en la que ya se dijo cuál es.
+    pub medido: AtomicU32,
     pub argumentos: Mutex<Vec<u8>>,
     pub entorno: Mutex<Vec<u8>>,
     pub inicio: Instante,
@@ -144,6 +146,7 @@ impl Proceso {
             limites: Mutex::new(p.limites),
             relojes: Mutex::new(RelojesProceso::default()),
             ejecutable: Mutex::new(p.ejecutable),
+            medido: AtomicU32::new(0),
             argumentos: Mutex::new(p.argumentos),
             entorno: Mutex::new(p.entorno),
             inicio: Instante::ahora(),

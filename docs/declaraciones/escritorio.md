@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065]
-errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -76,8 +76,9 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   capturar el ratón (fijo o confinado, solo mientras tiene el foco; la tecla del
   logotipo lo devuelve), pedir pantalla completa, minimizarse, enfocarse y que
   se la arrastre.
-- Minimizar: clic del medio en el título o el atajo `minimizar`; se restauran
-  desde «Programas» o al enfocarlas.
+- Minimizar: clic del medio en el título o el atajo `minimizar`; vuelve la última con `restaurar` (de fábrica,
+  `super+mayus+h`), y cualquiera desde «Programas», en la sección de su aplicación, o al enfocarla
+  ([E-455](../errores/E-455.md); 2026-12-30, sin probar en la máquina real).
 - Una ventana creada con `SIN_TERMINAR` nunca termina su proceso al cerrarla a
   la fuerza; con `SIN_MARCO` no lleva borde ni título.
 - La barra dice `super` mientras la sesión tenga el super sudo levantado, si
@@ -107,6 +108,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - No se pinta el fondo ni los elementos que otro de encima tapa por completo,
   salvo que en la zona haya un desenfoque por rehacer, que lee los vecinos.
 - El desenfoque sobre ventanas se rehace solo si cambió algo de lo que está debajo y su imagen reducida ya no es la misma.
+- Un vidrio que se mueve solo ensucia lo que las ventanas de encima dejan ver de él (`Trasero::visto`); tapado, se detiene
+  ([E-456](../errores/E-456.md); 2026-12-30, sin probar en la máquina real).
 - `pintar` arma la lista de pasos en orden y la corta donde un desenfoque necesita ver compuesto lo de debajo. Cada parte se
   pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md);
   probado en la máquina real (dicho por César el 2026-12-29)).

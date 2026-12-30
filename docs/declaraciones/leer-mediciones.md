@@ -51,4 +51,5 @@ Nada.
 ## Pruebas
 2026-12-23: leyó la primera medición de la máquina real (1088 s, 19 trozos, ningún registro perdido). El mismo
 día leyó la segunda (739 s, 13 trozos, ningún registro perdido) y `comparar` puso las dos lado a lado.
-Lo del 2026-12-29 (segmentos, sesiones y los informes del escritorio) no se ha usado con una medición real.
+2026-12-30: leyó la primera medición en uso (dos sesiones, 243 MB, ningún registro perdido); de ella salieron
+[E-456](../errores/E-456.md) y [E-457](../errores/E-457.md).

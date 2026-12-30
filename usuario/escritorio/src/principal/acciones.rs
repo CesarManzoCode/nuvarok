@@ -106,7 +106,11 @@ impl Escritorio {
             Accion::Seudo(c) => con!(|f| g.seudo(f, c, momento)),
             Accion::Centrar => con!(|f| g.centrar(f, momento)),
             Accion::Minimizar => con!(|f| g.minimizar(f, momento)),
-            Accion::Restaurar(id) => g.restaurar(id, momento),
+            Accion::Restaurar(id) => {
+                if let Some(id) = id.or_else(|| g.minimizadas().first().map(|v| v.id)) {
+                    g.restaurar(id, momento);
+                }
+            }
             Accion::Adelante => con!(|f| g.poner_al_frente(f, true)),
             Accion::Atras => con!(|f| g.poner_al_frente(f, false)),
             Accion::MoverA(x, y) => con!(|f| g.mover_a(f, x, y, momento)),

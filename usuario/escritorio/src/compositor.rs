@@ -108,6 +108,23 @@ pub fn con_sombra(estilo: &Estilo, r: Rect) -> Rect {
     r.unir(&caja_de_sombra(s, r).encoger(-s.alcance - 1))
 }
 
+/// Lo que queda de `r` sin `t`, si sigue siendo un rectángulo; si no, `r`.
+fn quitar(r: Rect, t: Rect) -> Rect {
+    let c = r.cruzar(&t);
+    if c.vacio() {
+        return r;
+    }
+    let (a_lo_ancho, a_lo_alto) = (c.x == r.x && c.ancho == r.ancho, c.y == r.y && c.alto == r.alto);
+    match (a_lo_ancho, a_lo_alto) {
+        (true, true) => Rect::default(),
+        (true, _) if c.y == r.y => Rect::nuevo(r.x, c.abajo(), r.ancho, r.abajo() - c.abajo()),
+        (true, _) if c.abajo() == r.abajo() => Rect::nuevo(r.x, r.y, r.ancho, c.y - r.y),
+        (_, true) if c.x == r.x => Rect::nuevo(c.derecha(), r.y, r.derecha() - c.derecha(), r.alto),
+        (_, true) if c.derecha() == r.derecha() => Rect::nuevo(r.x, r.y, c.x - r.x, r.alto),
+        _ => r,
+    }
+}
+
 /// `r` agrandado alrededor de su centro (65536 = igual).
 fn escalado(r: Rect, escala: i32) -> Rect {
     if escala == 65536 {
@@ -228,6 +245,11 @@ impl<'a> Escena<'a> {
         filas(r.encoger(c.borde), (radio - c.borde).max(0))
     }
 
+    /// Lo que dejan ver de `r` los elementos desde `desde`.
+    fn a_la_vista(&self, r: Rect, desde: usize, borroso: bool) -> Rect {
+        self.items[desde..].iter().fold(r, |r, i| if r.vacio() { r } else { quitar(r, self.tapa(i, borroso)) })
+    }
+
     /// Lo que se ve en la barra de título donde el adorno no llega.
     fn color_del_titulo(&self, i: &Item) -> u32 {
         if i.activa { self.estilo.realce() } else { self.estilo.fondo() }
@@ -276,6 +298,8 @@ fn recortado(r: Rect, i: &Item) -> Rect {
 struct Trasero {
     id: u64,
     rect: Rect,
+    /// Lo que las ventanas de encima dejan ver de él: lo demás no hace falta moverlo.
+    visto: Rect,
     /// `rect` en la cuadrícula de lo reducido.
     zona: Rect,
     /// Lo de debajo reducido: si no cambia, tampoco lo que sale de ello.
@@ -431,9 +455,9 @@ impl Compositor {
     }
 
     /// Lo que se difumina con una variante, para ensuciarlo si se mueve sola: quién es
-    /// y dónde está.
+    /// y qué se ve de él.
     pub fn vivos(&self) -> impl Iterator<Item = (u64, Rect)> + '_ {
-        self.traseros.iter().map(|t| (t.id, t.rect))
+        self.traseros.iter().filter(|t| !t.visto.vacio()).map(|t| (t.id, t.visto))
     }
 
     /// Antes de pintar: lo que se desenfoca sobre otras ventanas necesita que
@@ -453,6 +477,7 @@ impl Compositor {
                 let solo = !otras.into_iter().any(|q| !q.visto.cruzar(&p.visto).vacio());
                 if escena.difumina_capa(p) && (con_variante || !solo) {
                     self.preparar_uno(p.capa.id, escena.aqui(p.visto), solo || p.regla.del_fondo, nitido, &debajo, danos);
+                    self.tapar(p.capa.id, escena, 0);
                 }
                 debajo.push(p.capa.id);
             }
@@ -462,6 +487,7 @@ impl Compositor {
                     let del_fondo = c.del_fondo || !escena.hay_debajo(n, i.rect);
                     if con_variante || !del_fondo {
                         self.preparar_uno(id, escalado(i.rect, i.escala), del_fondo, nitido, &debajo, danos);
+                        self.tapar(id, escena, n + 1);
                     }
                 }
                 debajo.push(id);
@@ -495,6 +521,14 @@ impl Compositor {
         self.reloj.parte(parte::PREPARAR);
     }
 
+    /// Aparta de lo que se ve de `id` lo que tapan los elementos desde `desde`.
+    fn tapar(&mut self, id: u64, escena: &Escena<'_>, desde: usize) {
+        let borroso = !self.borroso.vacia();
+        if let Some(t) = self.traseros.iter_mut().find(|t| t.id == id) {
+            t.visto = escena.a_la_vista(t.visto, desde, borroso);
+        }
+    }
+
     fn preparar_capa(&mut self, escena: &Escena<'_>, p: &Puesta, con_variante: bool, nitido: bool, debajo: &[u64], danos: &mut Danos) {
         if p.regla.del_fondo && !con_variante {
             return;
@@ -517,7 +551,7 @@ impl Compositor {
         let zona = Difusa::cuadrada(rect, self.cristal.reduccion(), self.pantalla());
         let t = &mut self.traseros[k];
         t.usado = true;
-        t.rect = rect;
+        (t.rect, t.visto) = (rect, rect);
         if (t.zona, t.del_fondo) != (zona, del_fondo) {
             (t.zona, t.del_fondo, t.vale) = (zona, del_fondo, false);
             t.reducida.clear();
@@ -590,7 +624,8 @@ impl Compositor {
                     t.base.recorte_de(&self.borroso, t.zona);
                 }
             }
-            if t.vale && vivos && (t.del_fondo || variante.suave()) && zonas.iter().any(|z| z.cruzar(&t.rect) == t.rect) {
+            let entero = !t.visto.vacio() && zonas.iter().any(|z| z.cruzar(&t.visto) == t.visto);
+            if t.vale && vivos && (t.del_fondo || variante.suave()) && entero {
                 t.por_vestir = true;
             }
             if t.vale && core::mem::take(&mut t.por_vestir) {

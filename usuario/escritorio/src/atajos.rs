@@ -273,7 +273,7 @@ pub struct Modo {
 
 /// Los de fábrica (los de `configuracion`); `flechas` y `1..9` valen por las
 /// cuatro y las nueve teclas.
-const FABRICA: [(&str, &str); 15] = [
+const FABRICA: [(&str, &str); 16] = [
     ("super+enter", "abrir terminal"),
     ("super+e", "abrir archivos"),
     ("super+d", "lanzador"),
@@ -281,6 +281,7 @@ const FABRICA: [(&str, &str); 15] = [
     ("super+f", "pantalla_completa"),
     ("super+v", "flotante"),
     ("super+h", "minimizar"),
+    ("super+mayus+h", "restaurar"),
     ("super+flechas", "foco"),
     ("super+mayus+flechas", "mover"),
     ("super+1..9", "espacio"),
