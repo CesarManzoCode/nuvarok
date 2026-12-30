@@ -77,9 +77,10 @@ impl Escritorio {
                 ("anio", Valor::Num(f64::from(f.anio))),
             ]);
         }
-        if let Some((memoria, cpu)) = self.uso {
-            v.push(("memoria", Valor::Num(f64::from(memoria))));
-            v.push(("procesador", Valor::Num(f64::from(cpu))));
+        if let Some(e) = &self.barras.datos.estado {
+            let usada = e.memoria_total.saturating_sub(e.memoria_libre);
+            v.push(("memoria", Valor::Num((u128::from(usada) * 100 / u128::from(e.memoria_total.max(1))) as f64)));
+            v.push(("procesador", Valor::Num(e.uso as f64)));
         }
         let titulo = self.gestor.foco().and_then(|f| self.gestor.ventana(f)).map_or("", |w| w.titulo.as_str());
         v.extend([

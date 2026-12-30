@@ -220,7 +220,7 @@ fn esquema_completo(detalle: &mut Vec<String>) -> R {
     for (k, v) in esquema::atajos_de_fabrica() {
         ok(esquema::comprobar(&format!("atajos.{}", k), &v), "atajo de fábrica")?;
     }
-    for mala in [("escritorio.separacion", "-1"), ("colores.fondo", "azul"), ("red.direccion", "300.1.1.1/24"), ("atajos.super+x", "explotar"), ("no.existe", "1")] {
+    for mala in [("escritorio.separacion", "mucha"), ("colores.fondo", "azul"), ("red.direccion", "300.1.1.1/24"), ("atajos.super+x", "explotar"), ("no.existe", "1")] {
         exigir(esquema::comprobar(mala.0, mala.1).is_err(), || format!("aceptó {} = {}", mala.0, mala.1))?;
     }
     let inicial = esquema::archivos_iniciales(&[("sonido.volumen", "33")]);

@@ -8,6 +8,7 @@ pub mod iconos;
 pub mod modulos;
 pub mod tarjeta;
 
+use alloc::rc::Rc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -794,6 +795,14 @@ impl Barras {
                 self.sucio = true;
             }
         }
+    }
+
+    /// El puntero que pide lo que hay debajo en esa capa.
+    pub fn forma(&self, id: u64) -> Option<Rc<str>> {
+        if let Some(t) = self.tarjeta.as_ref().filter(|t| t.id == id) {
+            return t.vista.forma();
+        }
+        self.barras.iter().find(|b| b.id == id)?.vista.forma()
     }
 
     fn en_tarjeta(&mut self, x: i32, y: i32, s: Raton, c: &Contexto<'_>, ahora: u64, e: &mut Vec<Efecto>) -> bool {

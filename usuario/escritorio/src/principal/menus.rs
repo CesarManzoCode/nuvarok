@@ -1,6 +1,7 @@
 //! Los paneles en el bucle: el lanzador y el menú de salida, los avisos y su
 //! centro, el indicador, las candidatas, y el ratón y las teclas sobre ellos.
 
+use alloc::rc::Rc;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -1079,6 +1080,23 @@ impl Escritorio {
             return;
         }
         self.raton_en_widget(s, id, x, y, suceso);
+    }
+
+    fn lamina_de(&mut self, id: u64) -> Option<&mut crate::lamina::Lamina> {
+        if id == CAPA_MENU {
+            self.menu.as_mut().map(|m| &mut m.1.lamina)
+        } else if id == IDS + CAPA_CENTRO {
+            self.paneles.centro.as_mut()
+        } else if let Some(l) = self.paneles.laminas_avisos.iter_mut().find(|l| l.1.id == id) {
+            Some(&mut l.1)
+        } else {
+            self.paneles.laminas_widgets.iter_mut().find(|p| p.lamina.id == id).map(|p| &mut p.lamina)
+        }
+    }
+
+    /// El puntero que pide lo que hay debajo en ese panel.
+    pub(super) fn forma_en_panel(&mut self, id: u64) -> Option<Rc<str>> {
+        self.lamina_de(id)?.vista.forma()
     }
 
     fn puntero_en_lamina(&mut self, id: u64, en: Option<(i32, i32)>, apretado: bool) {

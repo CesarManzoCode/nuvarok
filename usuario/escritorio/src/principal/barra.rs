@@ -29,8 +29,8 @@ const CADA_DISCO_NS: u64 = 30_000_000_000;
 
 #[derive(Default)]
 pub(super) struct Barras {
-    b: barras::Barras,
-    datos: Datos,
+    pub(super) b: barras::Barras,
+    pub(super) datos: Datos,
     fuentes: u32,
     obrero: Option<Obrero>,
     /// Lo del gestor y la hora con que están puestas.
@@ -339,16 +339,17 @@ impl Escritorio {
             if m.tipo != Tipo::Propio || m.propio.corriendo || momento < m.propio.proximo_ns {
                 continue;
             }
-            let o = self.ajustes.objeto("modulo", &m.nombre, "");
+            let nombre = m.nombre.clone();
+            let o = self.ajustes.objeto("modulo", &nombre, "");
             let Some(orden_) = o.texto("orden").filter(|t| !t.is_empty()) else {
                 m.propio.proximo_ns = u64::MAX;
                 continue;
             };
-            let ejecucion = o.texto("ejecucion").unwrap_or("intervalo");
+            let ejecucion = String::from(o.texto("ejecucion").unwrap_or("intervalo"));
             let cada = o.entero("intervalo", 0).clamp(0, 86_400) as u64;
             m.propio.proximo_ns = if cada == 0 || ejecucion == "senal" { u64::MAX } else { momento + cada * 1_000_000_000 };
             m.propio.corriendo = true;
-            let (nombre, orden_) = (m.nombre.clone(), String::from(orden_));
+            let orden_ = String::from(orden_);
             self.pedir_orden(s, Dueno::Modulo(nombre), &orden_, ejecucion == "continua");
         }
     }

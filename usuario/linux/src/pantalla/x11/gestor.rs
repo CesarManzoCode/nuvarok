@@ -686,7 +686,7 @@ impl Gestor {
                 d.iter().map(|b| char::from(*b)).collect()
             }
         };
-        let mut titulo = false;
+        let (mut titulo, mut clase_nueva) = (false, false);
         match nombre {
             n if n == a.net_name => (x.titulo_net, titulo) = (texto(), true),
             predefinido::WM_NAME => (x.titulo_wm, titulo) = (texto(), true),
@@ -694,6 +694,7 @@ impl Gestor {
                 // Dos textos: la instancia y la clase.
                 let clase = datos.split(|b| *b == 0).nth(1).unwrap_or(&[]);
                 x.clase = String::from_utf8_lossy(&clase[..clase.len().min(128)]).into_owned();
+                clase_nueva = true;
             }
             predefinido::WM_HINTS => {
                 let dice = palabra(0);
@@ -728,11 +729,22 @@ impl Gestor {
             n if n == a.motif => x.sin_marco = palabra(0) & 2 != 0 && palabra(2) == 0,
             _ => {}
         }
+        if clase_nueva && let Some(i) = self.ventana_del_escritorio(s, w) {
+            self.identificar(s, w, s.ventanas[i].v.id);
+        }
         if titulo && let Some(i) = self.ventana_del_escritorio(s, w) {
             let t = self.titulo(w);
             if let Err(f) = s.escritorio.titulo(&s.ventanas[i].v, &t) {
                 eprintln!("linux: x11: no se pudo poner el título: {}", f);
             }
+        }
+    }
+
+    /// Le dice al escritorio la clase de la ventana.
+    fn identificar(&self, s: &Servidor, w: u32, id: u32) {
+        if let Some(x) = self.ventanas.get(&w).filter(|x| !x.clase.is_empty()) {
+            let pid = s.clientes.get(&self.cliente).map_or(0, |c| c.pid);
+            s.identificar(id, &x.clase, pid);
         }
     }
 
@@ -838,6 +850,7 @@ impl Gestor {
         }
         let Some(i) = s.ventana_de(self.cliente, superficie) else { return };
         let (id, ancho, alto) = (s.ventanas[i].v.id, s.ventanas[i].v.ancho, s.ventanas[i].v.alto);
+        self.identificar(s, w, id);
         self.colocar(s, w, Some((ancho, alto)));
         if estados & de::COMPLETA != 0 {
             cambiar(s, id, cambio::COMPLETA);

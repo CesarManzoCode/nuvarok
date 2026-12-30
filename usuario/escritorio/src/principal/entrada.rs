@@ -390,7 +390,8 @@ impl Escritorio {
         if let Some(v) = self.sobre.take() {
             self.enviar(v, Suceso::Fuera);
         }
-        self.poner_forma(Forma::Flecha, false);
+        let pide = if id >> 32 == PRIMERA_CAPA >> 32 { self.barras.b.forma(id) } else { self.forma_en_panel(id) };
+        self.poner_forma(pide.and_then(|n| crate::cursor::de_nombre(&n)).unwrap_or(Forma::Flecha), false);
     }
 
     /// Resalta el botón o la pestaña bajo el puntero.

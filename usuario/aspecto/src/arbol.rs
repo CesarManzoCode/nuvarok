@@ -497,6 +497,12 @@ impl Vista {
         self.nodos.iter().find(|p| p.clave == clave).map(|p| p.rect)
     }
 
+    /// La forma de puntero que pide lo que tiene debajo.
+    pub fn forma(&self) -> Option<Rc<str>> {
+        let (x, y) = self.puntero?;
+        self.bajo(x, y).into_iter().find_map(|i| self.animador.caja(self.nodos[i].id)?.1.puntero.clone())
+    }
+
     /// Dónde está el puntero; `true` si algo se ve distinto y hay que repintar.
     pub fn puntero(&mut self, en: Option<(i32, i32)>, apretado: bool) -> bool {
         (self.puntero, self.apretado) = (en, apretado);

@@ -183,6 +183,11 @@ pub const FORMAS: [(&str, Forma); 11] = [
     ("cruz", Forma::Cruz),
 ];
 
+/// La de ese nombre en la configuración.
+pub fn de_nombre(nombre: &str) -> Option<Forma> {
+    FORMAS.iter().find(|f| f.0 == nombre).map(|f| f.1)
+}
+
 /// La imagen y el punto de ella que señala.
 pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
     let mut p = alloc::vec![0u32; LADO * LADO];

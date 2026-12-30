@@ -41,6 +41,7 @@ impl Escritorio {
 
     pub(super) fn aplicar_configuracion(&mut self) {
         let (ajustes, estilo, atajos, mut problemas, avisar) = Self::leer_configuracion(&self.sesion);
+        let (ajustes, estilo, atajos) = self.con_lo_al_vuelo(ajustes, estilo, atajos);
         self.avisar_ancla = avisar;
         self.recursos.cargar(&ajustes);
         problemas.extend(self.recursos.problemas());

@@ -13,6 +13,7 @@ use nv::{Error, Memoria, eprintln};
 use super::cable::{Args, Fallo, Mensaje, error};
 use super::servidor::{Cliente, Que, Servidor};
 use super::superficie::{self, Caja, Papel, Xdg};
+use crate::proceso::TABLA;
 use crate::reactor::Observacion;
 
 /// `xdg_positioner`.
@@ -115,6 +116,8 @@ impl Posicionador {
 #[derive(Default)]
 pub struct Toplevel {
     pub titulo: String,
+    /// `app_id`.
+    pub programa: String,
     pub padre: bool,
     pub minimo: (i32, i32),
     pub maximo: (i32, i32),
@@ -319,6 +322,7 @@ impl Servidor {
         let titulo = if t.titulo.is_empty() { String::from("Programa de Linux") } else { t.titulo.clone() };
         let (ancho, alto) = (g.ancho.clamp(1, superficie::LADO_MAXIMO) as u32, g.alto.clamp(1, superficie::LADO_MAXIMO) as u32);
         let (maximizada, completa) = (t.maximizada, t.completa);
+        let programa = t.programa.clone();
         let v = match self.escritorio.crear(&titulo, ancho, alto, opcion::SIN_TERMINAR | dialogo) {
             Ok(v) => v,
             Err(f) => {
@@ -334,12 +338,19 @@ impl Servidor {
         if !self.anotar_ventana(c.id, s, v, false) {
             return;
         }
+        self.identificar(id, &programa, c.pid);
         if completa {
             self.avisar_error("la pantalla completa", self.escritorio.cambiar(id, cambio::COMPLETA));
         }
         if distinta || maximizada || completa {
             self.configurar_toplevel(c, s);
         }
+    }
+
+    /// Le dice al escritorio qué programa es y de qué distribución.
+    pub fn identificar(&self, ventana: u32, programa: &str, pid: i32) {
+        let distribucion = TABLA.proceso(pid).map(|p| p.mundo.nombre.clone()).unwrap_or_default();
+        self.avisar_error("identificar la ventana", self.escritorio.identificar(ventana, programa, &distribucion));
     }
 
     fn avisar_error(&self, que: &str, r: Result<(), entorno::llamar::Fallo>) {
@@ -690,9 +701,13 @@ impl Servidor {
                     self.avisar_error("poner el título", r);
                 }
             }
-            // El identificador de la aplicación y el menú de ventana (que no
-            // hay) no cambian nada aquí.
-            3 => drop(a.texto()?),
+            3 => {
+                t.programa = a.texto()?;
+                if let Some(v) = ventana {
+                    self.identificar(v, &t.programa, c.pid);
+                }
+            }
+            // El menú de ventana: no hay.
             4 => {}
             5 => {
                 if let Some(v) = ventana {

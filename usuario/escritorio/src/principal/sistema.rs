@@ -179,7 +179,8 @@ impl Escritorio {
         let i = &self.paneles.inactividad;
         let completa = i.por_completa && self.gestor.foco().and_then(|f| self.gestor.ventana(f)).is_some_and(|v| v.completa);
         let captura = i.por_captura && self.captada.is_some();
-        for a in self.paneles.inactividad.avanzar(momento, completa || captura, self.cerrojo.is_some()) {
+        let impide = self.impide_inactividad();
+        for a in self.paneles.inactividad.avanzar(momento, completa || captura || impide, self.cerrojo.is_some()) {
             // Bloqueada solo se atiende lo de la pantalla y la energía.
             let de_maquina = matches!(a.as_str(), "suspender" | "apagar" | "reiniciar") || a.starts_with("bloqueo ");
             if self.cerrojo.is_none() || de_maquina {
