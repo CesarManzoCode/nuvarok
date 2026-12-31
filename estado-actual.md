@@ -196,7 +196,7 @@ instalación de César sigue como estaba.
 
 El 2026-12-23, en la prueba siguiente, César informó que Firefox corrió, que hizo una búsqueda y que todo salió bien. Por qué
 no aparecía antes su ventana sigue sin conocerse. Con eso César dio cierre a la fase de la personalidad de Linux (puntos 21
-a 25). De la lista faltan dos puntos: 26 y 27.
+a 25). De la lista faltan el punto 27 y probar los controladores (30 a 41).
 
 2026-12-23: se agregó la medición de rendimiento ([D-059](docs/decisiones/D-059.md)): el núcleo, los servicios, la
 personalidad de Linux y el escritorio graban cómo rinden, `inicio` lo guarda en la USB y
@@ -235,7 +235,7 @@ unos 15 MiB/s; la terminal, 0,014 s (antes 5,2 s); Geany, 1,0 s; la lista de apl
 
 El 2026-12-23, con esa medición, César ordenó el cierre de la optimización ([D-059](docs/decisiones/D-059.md)). La imagen optimizada
 corrió en la máquina real en la segunda y la tercera medición. Lo que una hoja o una declaración marca «sin probar» es ese caso
-concreto, que no se comprobó aparte. De la lista faltan dos puntos: 26 y 27.
+concreto, que no se comprobó aparte. De la lista faltan el punto 27 y probar los controladores (30 a 41).
 
 Nuvarok está instalado en el SSD de César, junto a Arch: su partición NUVAROK-SISTEMA (128 GiB) y su arranque en la partición EFI del
 disco, con su entrada en el menú que sale al encender.
@@ -496,7 +496,8 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [x] 25. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)). Escrito 2026-12-22: Arch (pacman), Debian (apt) y Fedora (dnf), cada una en `/linux/<id>/` (I-056). Probado en la máquina real, dicho por César el 2026-12-23.
 
 **Para usarlo como su sistema**
-- [ ] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004).
+- [x] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004). Probado en la máquina real el 2026-12-30: ahí se construyó
+  su propia imagen ([I-141](docs/investigacion/propia/I-141.md)).
 - [ ] 27. Reemplazar a Arch por completo en su máquina ([D-013](docs/decisiones/D-013.md)).
 
 **Controladores para cualquier hardware x86-64 ([D-061](docs/decisiones/D-061.md))**
