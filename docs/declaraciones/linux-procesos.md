@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059, D-065]
-errores: [E-308, E-309, E-313, E-314, E-315, E-317, E-442, E-447, E-454, E-457, E-466]
+errores: [E-308, E-309, E-313, E-314, E-315, E-317, E-442, E-447, E-454, E-457, E-466, E-488, E-489]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""

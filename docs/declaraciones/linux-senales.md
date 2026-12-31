@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/senales.rs, usuario/linux/src/senales/, usuario/linux/src/procesos/ptrace.rs
 depende_de: [biblioteca, comun]
 decisiones: [D-016, D-031, D-044]
-errores: [E-308, E-315, E-317]
+errores: [E-308, E-315, E-317, E-484]
 zonas_protegidas:
   - ruta: usuario/linux/src/senales/entrega.rs#Vectorial
     huella: ""

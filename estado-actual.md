@@ -253,7 +253,7 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - Errores y faltantes: Ctrl+Mayús+C no copia en la terminal ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin
   `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede comprobar el chroot ([E-447](docs/errores/E-447.md)) y los
   programas de Linux no ven los aparatos de la máquina ([E-448](docs/errores/E-448.md)). Los cuatro arreglos están escritos
-  por orden suya (2026-12-29); los tres últimos se comprobaron el 2026-12-31, y el de copiar sigue sin probar.
+  por orden suya (2026-12-29); los tres últimos se comprobaron el 2026-12-31; el de copiar funcionó y volvió a fallar ([E-482](docs/errores/E-482.md)).
 - Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
   de aplicaciones y la opción `escritorio.mostrar_terminal` están escritos. La imagen compila con ellos y con los arreglos de E-445 a E-448;
   de eso, solo las secciones están probadas en la máquina real.
@@ -286,6 +286,11 @@ Comprobado en la máquina real el 2026-12-31, con Nuvarok como único sistema ([
 - Quedaron comprobados D-Bus ([E-319](docs/errores/E-319.md)), los archivos iniciales ([E-446](docs/errores/E-446.md)), el proceso 1
   ([E-447](docs/errores/E-447.md)), los aparatos en `/sys` ([E-448](docs/errores/E-448.md)) y la orden `nuvarok` desde la terminal de Linux.
 - Error nuevo: no salen la marca ni el modelo del equipo ([E-480](docs/errores/E-480.md)).
+- `reboot` y `poweroff` desde `bash` ya funcionan (dicho por César; [E-312](docs/errores/E-312.md)).
+
+Sprint de pruebas ligeras, 2026-12-31 ([I-144](docs/investigacion/propia/I-144.md)): unas 560 comprobaciones; los errores, E-481 a E-489, sin arreglar hasta que César lo diga. El que
+más se nota es [E-481](docs/errores/E-481.md), por el que Claude Code empieza siempre de nuevo. Después vienen las pruebas de fuego, con programas muy exigentes. Desde ahora se desarrolla en
+Nuvarok mismo, con una USB de rescate ([D-069](docs/decisiones/D-069.md)); para hacer la imagen faltan Rust y clang en la instalación nueva.
 
 ## Hecho
 

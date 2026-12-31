@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474, E-478]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474, E-478, E-481, E-483, E-486, E-487]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -123,6 +123,11 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   de un montaje o de él y los de debajo, todos o ninguno (`Montajes::cambiar_opciones`, que también usa remontar).
   `bwrap` no funciona sin ella. `statfs` informa las opciones del montaje.
 - Lo que falta:
+  - Mirar si el nombre ya está antes que el permiso al crear: hoy da `EACCES` donde Linux da `EEXIST` ([E-481](../errores/E-481.md)).
+  - En memoria, abrir lo recién creado sin volver a comprobar sus permisos ([E-483](../errores/E-483.md)).
+  - `getcwd` de una carpeta borrada ([E-486](../errores/E-486.md)).
+  - Decir dónde están los huecos: `SEEK_DATA` y `SEEK_HOLE` contestan que todo son datos, y `cp` los llena ([E-487](../errores/E-487.md)).
+  - Quitar un tramo de en medio con `fallocate` (`-c`) y los atributos de `lsattr` y `chattr` dan `EOPNOTSUPP`.
   - Montar por descriptores (`open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`) responde `ENOSYS`,
     igual que `statmount` y `listmount`.
   - `mount_setattr` con `MOUNT_ATTR_IDMAP` da `EINVAL`: ningún sistema de archivos de aquí enseña otros dueños.

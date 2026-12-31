@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/aplicaciones
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, compresion, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057, D-063]
-errores: [E-235, E-280, E-445, E-451]
+errores: [E-235, E-280, E-445, E-451, E-482]
 zonas_protegidas:
   - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
     huella: ""
@@ -47,7 +47,8 @@ muestra entero y el programa sigue.
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
   ratón, Ctrl+Mayús+C y V. Lo elegido va por número de renglón y se suelta solo si su texto cambia
-  ([E-445](../errores/E-445.md); 2026-12-29, escrito, sin compilar ni probar). Si el programa pide el ratón, es
+  ([E-445](../errores/E-445.md)). Copiar funcionó y dejó de funcionar
+  ([E-482](../errores/E-482.md)). Si el programa pide el ratón, es
   suyo, salvo con Mayús. El título que
   ponga es el de la ventana. Junta el texto y dibuja a lo más una vez cada 16 ms;
   pasar el ratón por encima no la redibuja ([E-280](../errores/E-280.md)).

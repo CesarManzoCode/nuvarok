@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
 depende_de: [linux, linux-procesos, red, biblioteca]
 decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
-errores: [E-308, E-314, E-316, E-442]
+errores: [E-308, E-314, E-316, E-442, E-485]
 zonas_protegidas:
   - ruta: usuario/linux/src/red/unix.rs#recolectar
     huella: ""
@@ -59,6 +59,9 @@ y `resolv.conf`. Los errores son los que da Linux.
   `Escucha` cuyas `ConexionInterna` leen y escriben con descriptores sin ser un
   proceso de Linux, con una `Cola` que despierta. Conectar funciona por la ruta
   aunque no haya nodo; `crear_nodos_internos(hilo)` pone los nodos.
+
+Lo que falta para ver las conexiones: `NETLINK_SOCK_DIAG` da `EPROTONOSUPPORT`, y `ss` sale vacío aunque `/proc/net/tcp` las tenga; `TCP_INFO` dice cerrada la
+conexión que abrió el programa ([E-485](../errores/E-485.md)). `ip rule` y `tc qdisc` dan `EOPNOTSUPP`.
 
 Lo que falta de los filtros: en TCP dan `ENOPROTOOPT` (los segmentos los ve el servicio); leerlo con `getsockopt`,
 `ENOPROTOOPT`; los que miran cabeceras de red o de enlace o atributos de netlink, `EINVAL`; `SO_ATTACH_BPF`, `ENOPROTOOPT`.

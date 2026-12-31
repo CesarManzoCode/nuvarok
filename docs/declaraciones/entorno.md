@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entorno
 depende_de: [comun, biblioteca]
 decisiones: [D-029, D-035, D-065]
-errores: [E-288, E-430, E-445, E-448]
+errores: [E-288, E-430, E-445, E-448, E-482]
 zonas_protegidas: []
 ---
 

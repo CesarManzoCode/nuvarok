@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, sistema, entorno, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: [E-313, E-314, E-317, E-442, E-447, E-448, E-480]
+errores: [E-313, E-314, E-317, E-442, E-447, E-448, E-480, E-484, E-486]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -39,6 +39,9 @@ muestran depende del hilo que pregunta.
 - `/proc/<pid>/ns` tiene los ocho espacios, que se abren, se preguntan con sus
   `ioctl` y sirven para `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
   `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
+- Falta: `coredump_filter` es de solo lectura y en Linux su dueño lo escribe; `/proc/<pid>` no sirve de `pidfd` ([E-484](../errores/E-484.md)) y su `cwd` no dice
+  « (deleted)» ([E-486](../errores/E-486.md)); no están `sched`, `syscall`, `stack` ni `pagemap` de un proceso, ni `/sys/devices/system/clocksource` (Valkey dice que no conoce el reloj).
+- No están `/dev/fuse`, `/dev/kvm`, `/dev/net/tun`, `/dev/loop-control`, `/dev/uinput` ni `/dev/rtc0`.
 - Falta: `/proc/<pid>/net` es la red de quien lee, no la de `<pid>`; `cgroup2`
   solo tiene la raíz.
 - `uno.rs`: `/proc/1` ([E-447](../errores/E-447.md); probado en la máquina real el 2026-12-31).

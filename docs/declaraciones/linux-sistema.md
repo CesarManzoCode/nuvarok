@@ -29,8 +29,8 @@ zonas_protegidas:
   con `no_new_privs`, seguido por otro programa o en un espacio de usuario, el setuid se ignora (2026-12-24, escrito, sin probar en la máquina real).
 - `energia.rs`: `reboot`, `poweroff`, `halt` y `shutdown` superpuestos en `/usr/local/bin`, porque los de la distribución le hablan a
   systemd; escriben en `/dev/nuvarok-energia` y `sistema` comprueba el derecho de la persona. `reboot(2)` hace lo mismo con
-  `CAP_SYS_BOOT`. Desde un espacio de usuario no se puede ([E-312](../errores/E-312.md); 2026-12-24, escrito, sin probar en la
-  máquina real).
+  `CAP_SYS_BOOT`. Desde un espacio de usuario no se puede ([E-312](../errores/E-312.md); `reboot` y `poweroff`, probados en la
+  máquina real, dicho por César el 2026-12-31).
 - El nombre de la máquina y el del dominio son del espacio de nombres del hilo; en uno propio se cambian con `sethostname` y
   `setdomainname`. Los usuarios y grupos que se dan o se reciben se traducen con el mapa del espacio de usuario ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
 - Tiempo, esperas, límites, uso de recursos, nombre de la máquina y azar. Lo administrativo que Nuvarok no da a Linux contesta el error de un Linux sin permiso (`EPERM`) o sin esa parte (`ENOSYS`, `EOPNOTSUPP`). La hora de la máquina y el registro del núcleo no se tocan desde Linux.
