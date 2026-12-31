@@ -388,9 +388,9 @@ conexión puede tener 65 536 archivos abiertos. Por un archivo abierto para
 escribir se cambia el tamaño sin volver a pedir permiso
 ([E-244](../errores/E-244.md)).
 
-Una petición con identificador 0 (`canal::SIN_RESPUESTA`) se hace y no se contesta (2026-12-30, compila, sin probar en la máquina real).
+Una petición con identificador 0 (`canal::SIN_RESPUESTA`) se hace y no se contesta (probado en la máquina real el 2026-12-30).
 
-**Versiones** (operación 44, `VERSIONES`; [E-474](../errores/E-474.md); 2026-12-30, compila, sin probar en la máquina real): da, para leerla, una memoria de
+**Versiones** (operación 44, `VERSIONES`; [E-474](../errores/E-474.md); probado en la máquina real el 2026-12-30): da, para leerla, una memoria de
 8 KiB con una cuenta general y 1023 casillas. `ESCRIBIR` y `ESCRIBIR_MEMORIA` suben la casilla de su nodo; toda otra petición que no esté en la lista de
 las que no cambian nada (`servicio.rs#no_cambia`) sube la general. Se sube antes de contestar, también si falló. La
 caché de páginas sube la casilla cada vez que va al formato por un archivo: al llevarle lo escrito cambian los bloques que ocupa, y al leer, el acceso. `LEER` y `RESOLVER` devuelven en

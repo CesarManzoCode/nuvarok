@@ -145,7 +145,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
 
-**Mediciones** ([medicion](medicion.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real): anota los momentos de la entrada. El
+**Mediciones** ([medicion](medicion.md), [D-065](../decisiones/D-065.md); probado en la máquina real el 2026-12-30): anota los momentos de la entrada. El
 aplicador le pasa a [inicio](inicio.md) `medicion.activa` y `medicion.limite_mb` al guardarse; si falla se dice como cualquier
 clave. Con instalación recuerda la medición encendida en la variable UEFI `NuvarokMidiendo`, para que el
 [cargador](arranque.md) arranque ya midiendo. Al apagar, reiniciar o soltar los discos pide que se guarde lo último **antes** de

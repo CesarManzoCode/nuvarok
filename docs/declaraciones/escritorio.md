@@ -102,10 +102,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   cuadro ni se mueve el cursor de la gráfica (el servicio no lo atendería), y se
   sigue atendiendo teclado, ratón y programas. Un fallo llega con la respuesta.
 - Si la gráfica avisa cuando entra un cuadro, se pide con aviso y el servicio no se detiene; si un aviso no llega, se vuelve a `MOSTRAR`. Lo que se
-  mueve se calcula para el vsync en que se va a ver (`Pantalla::a_la_vista_en`; [E-476](../errores/E-476.md); 2026-12-30, compila, sin probar en la
-  máquina real).
-- Lo que gira o fluye solo y despacio avanza cada 30 ms, y no en cada cuadro ([E-477](../errores/E-477.md); 2026-12-30, compila, sin probar en la
-  máquina real).
+  mueve se calcula para el vsync en que se va a ver (`Pantalla::a_la_vista_en`; [E-476](../errores/E-476.md); probado en la máquina real el 2026-12-30).
+- Lo que gira o fluye solo y despacio avanza cada 30 ms, y no en cada cuadro ([E-477](../errores/E-477.md); probado en la máquina real el 2026-12-30).
 - El estado de `sistema` y el de `ancla` se piden sin esperar; `ancla.aviso` se
   toma de la configuración ya leída mientras lleguen sus cambios.
 - Al puente de la gráfica solo se le lleva lo del cuadro en curso (conserva lo
@@ -114,7 +112,7 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   salvo que en la zona haya un desenfoque por rehacer, que lee los vecinos.
 - El desenfoque sobre ventanas se rehace solo si cambió algo de lo que está debajo y su imagen reducida ya no es la misma.
 - Un vidrio que se mueve solo ensucia lo que las ventanas de encima dejan ver de él (`Trasero::visto`); tapado, se detiene
-  ([E-456](../errores/E-456.md); 2026-12-30, sin probar en la máquina real).
+  ([E-456](../errores/E-456.md); probado en la máquina real el 2026-12-30).
 - `pintar` arma la lista de pasos en orden y la corta donde un desenfoque necesita ver compuesto lo de debajo. Cada parte se
   pinta por tiras en varios núcleos, igual que el remate y la copia a la pantalla ([E-451](../errores/E-451.md);
   probado en la máquina real (dicho por César el 2026-12-29)).
@@ -131,15 +129,14 @@ real el 2026-12-30: 0,3 % de 230 432 cuadros tarde; los del cambio de espacio, [
   constantes que arma `grafica`.
 - Cada punto se escribe las menos veces que se pueda ([I-142](../investigacion/propia/I-142.md)): la ventana y todas sus copias de estela son un solo
   dibujo (`Pincel::con_estela`, [E-473](../errores/E-473.md)), y lo difuminado con el contenido encima, otro (`Pincel::puesta`, `junta` dice dónde cabe).
-  Un desenfoque no cuenta como «debajo» las ventanas del espacio que se cruza al cambiar ([E-475](../errores/E-475.md); 2026-12-30, compila, sin probar
-  en la máquina real).
-- `Marca` recuerda hasta seis partes cambiadas de cada imagen, y se suben solo esas (2026-12-30, compila, sin probar en la máquina real).
+  Un desenfoque no cuenta como «debajo» las ventanas del espacio que se cruza al cambiar ([E-475](../errores/E-475.md); probado en la máquina real el 2026-12-30).
+- `Marca` recuerda hasta seis partes cambiadas de cada imagen, y se suben solo esas (probado en la máquina real el 2026-12-30).
 - Antes de usarla pasa por casi todos los programas y compara lo que dejaron, punto por punto (`comprobar`).
 - **Vuelta al procesador:** si la gráfica no es GFX9, si algo falla (con un aviso que dice qué; el mismo cuadro lo rehace el procesador), si
   la persona puso un programa de sombreado de pantalla, o en las pantallas de otra gráfica. Se vuelve a intentar cuando la gráfica se
   recupera, tres fallos como mucho. El camino del procesador se conserva entero.
 
-**Mediciones** (`medida.rs`; [medicion](medicion.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real). Los formatos están en
+**Mediciones** (`medida.rs`; [medicion](medicion.md), [D-065](../decisiones/D-065.md); probado en la máquina real el 2026-12-30). Los formatos están en
 `comun::medicion`. Apagada, cada punto cuesta una lectura de memoria.
 - Cada cuadro de cada monitor (`Cuadro`): lo que tarda cada parte por el reloj, lo que se pinta de cada cosa sumado entre hilos,
   cuánto se repintó, desenfoques, ventanas, espera a los demás hilos, qué estaba pasando y dónde del código se pidió lo más
@@ -247,6 +244,7 @@ puntero.
 - Lo del 2026-12-26: compila, sin probar en la máquina real.
 - Con la gráfica: RDNA (sus sombreadores no están hechos), dibujar en una gráfica lo de las pantallas de otra y los programas de sombreado de
   la persona. La medición no separa ahí lo que se pinta de cada cosa.
+- De la tecla a la pantalla la mediana es de 25 ms ([E-477](../errores/E-477.md)); por qué, sin medir.
 - Con el procesador, la estela sigue siendo una pasada por copia.
 - El contenido de una ventana se copia dos veces: de la memoria del programa a la del escritorio, y de ahí a la de la gráfica.
 - La hoja de una ventana deformada se rehace en cada cuadro aunque su contenido no cambie: lleva dentro lo difuminado, que depende de dónde está.

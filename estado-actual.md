@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-29.
+Última actualización: 2026-12-30.
 
 ## Dónde va
 
@@ -266,6 +266,16 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - El escritorio configurable ([D-063](docs/decisiones/D-063.md)), con los arreglos de [E-450](docs/errores/E-450.md),
   [E-451](docs/errores/E-451.md) y [E-452](docs/errores/E-452.md), está probado en la máquina real: la velocidad ya es usable y no hay
   errores claros; quedan cosas poco fluidas, por pulir (dicho por César el 2026-12-29).
+
+Prueba en la máquina real del 2026-12-30, dicha por César: «resultado muy muy bueno, ahora nada va trabado, todo fluido»; Brave y Claude Code
+funcionan de maravilla.
+- El escritorio se dibuja con la gráfica ([D-066](docs/decisiones/D-066.md)). Al cambiar de pantalla llegan tarde del 1 al 1,5 % de los
+  cuadros; antes, el 54 % ([E-475](docs/errores/E-475.md)).
+- La medición guarda varias sesiones sin reemplazar las anteriores ([D-065](docs/decisiones/D-065.md)).
+- Nuvarok se compila dentro de sí mismo ([I-141](docs/investigacion/propia/I-141.md)).
+- `hollywood` sigue ocupando del 40 al 50 % del procesador. César lo acepta así y se resuelve poco a poco. Medido en 34 s: 1,9 hilos son de sus
+  propios programas, igual que antes, casi todo `ccze`; lo que pone Nuvarok bajó de 3,6 hilos a 2, y ahí lo mayor es `archivos` (0,5) y
+  `escritorio` (0,3).
 
 ## Hecho
 

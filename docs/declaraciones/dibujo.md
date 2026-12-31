@@ -44,7 +44,7 @@ zona de recorte; nada dibuja fuera.
   y ajusta por separado. Las variantes de `vidrios` que son suaves se hacen sobre lo reducido.
 - `cuadrilla`: los hilos que ayudan a dibujar. Reparte un trabajo entre dos tercios de los procesadores y no vuelve hasta
   acabarlo; con poco trabajo, u ocupada, lo hace quien llama. `Lienzo::tira` es un lienzo de solo unos renglones de la imagen.
-  Mientras se mide anota lo que trabaja, tarda en empezar y espera cada hilo (`nota::REPARTO`; 2026-12-29, sin probar en la máquina real).
+  Mientras se mide anota lo que trabaja, tarda en empezar y espera cada hilo (`nota::REPARTO`; probado en la máquina real el 2026-12-30).
 
 Los hilos, lo reducido y las tablas de curvas y degradados ([E-451](../errores/E-451.md)):
 probado en la máquina real (dicho por César el 2026-12-29).

@@ -36,12 +36,12 @@ Regla ([E-430](../errores/E-430.md)): un servicio del que `archivos` pueda depen
 hilo; lo hace por aquí o por un hilo propio, y lo que deba contestarse después de guardar
 se contesta desde él.
 
-**`versiones`** ([E-474](../errores/E-474.md); 2026-12-30, compila, sin probar en la máquina real): con qué se sabe, sin preguntar, si lo que ya se leyó
+**`versiones`** ([E-474](../errores/E-474.md); probado en la máquina real el 2026-12-30): con qué se sabe, sin preguntar, si lo que ya se leyó
 sigue igual. La general se lee antes de pedir y la de la casilla la da la respuesta, así que un cambio a la vez que la lectura la deja vieja, nunca al
 revés. Cada proceso pide la memoria una vez (`Cliente::versiones`); quien no la pide no paga nada. Qué cuenta como cambio lo dice
 [archivos](archivos.md).
 
-**`cerrar`** no espera a que esté hecho (2026-12-30, compila, sin probar en la máquina real): lo que se pida después por la misma conexión se atiende
+**`cerrar`** no espera a que esté hecho (probado en la máquina real el 2026-12-30): lo que se pida después por la misma conexión se atiende
 después. Si el canal está lleno, espera como antes. Soltar un `Archivo` sí espera siempre.
 
 ## Se toca libremente

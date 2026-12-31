@@ -71,7 +71,7 @@ Investigación: [I-054](../investigacion/externa/I-054.md) y, para RDNA, [I-123]
   compilar ni probar.
 
 - **Cuánto cabe:** cada trabajo de un cliente, 96 KiB de órdenes y 128 KiB de tablas, y hasta 4 trabajos en curso; lo pide el
-  [escritorio](escritorio.md), que dibuja con sombreadores propios (2026-12-30, sin probar en la máquina real).
+  [escritorio](escritorio.md), que dibuja con sombreadores propios (probado en la máquina real el 2026-12-30).
 
 ### RDNA (`rdna/`)
 El cuadro, las tablas y los trabajos son los mismos. `estado`, `recursos`, `sombreadores` y `revisor` preguntan por `Forma::rdna` y, si

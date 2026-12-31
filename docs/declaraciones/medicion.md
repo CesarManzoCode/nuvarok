@@ -51,7 +51,7 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   global (opción de arranque `traza=N`, llamada `TrazaControlar`); apagadas, un
   evento cuesta una lectura atómica relajada.
 - **Grabación** (`muestreo`; [D-059](../decisiones/D-059.md), [D-065](../decisiones/D-065.md)); formato en
-  `comun::medicion`. Se enciende y se apaga con la máquina andando (`MedicionEncender`; 2026-12-29, sin probar en la máquina real), y desde el arranque con las
+  `comun::medicion`. Se enciende y se apaga con la máquina andando (`MedicionEncender`; eso, sin probar en la máquina real), y desde el arranque con las
   opciones `medir` o `seguir_midiendo` (la pone el [cargador](arranque.md) si quedó encendida). Al encender dice los programas
   que ya corren; apagada, sus anillos se devuelven con `SOLTAR`. `PaginaTiempo.medicion` lleva el número de la grabación, con
   el que los programas saben sin entrar al núcleo si se mide y si es otra. Cada CPU tiene un anillo de 8192 registros de 256 bytes que solo ella escribe; lleno, lo
@@ -64,7 +64,7 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   - las **notas** de los programas, dónde quedó cargado cada uno y cuándo termina.
   Además cuenta veces y tiempo de cada llamada, fallo de página, giro, vaciado de TLB e interrupción. Mientras
   graba, la PMU es suya: `ContadoresCrear` da `Ocupado`. Apagada, cada punto cuesta una lectura atómica.
-- **Caja** (`traza`; [E-453](../errores/E-453.md); 2026-12-30, sin probar en la máquina real): los anillos de trazas de las 15 primeras CPU viven en el último MiB de la
+- **Caja** (`traza`; [E-453](../errores/E-453.md); probado en la máquina real el 2026-12-30): los anillos de trazas de las 15 primeras CPU viven en el último MiB de la
   región persistente (`comun::medicion::caja`) y se escriben sin caché (`movnti`), porque la caché se pierde en el reinicio. Al apagar o
   reiniciar bien se borra su firma; si al arrancar sigue ahí, la máquina se paró de golpe y su copia se entrega a `inicio`
   (`papel::CAJA_PREVIA`). Mientras se mide se encienden todas las categorías menos la memoria, y cada muestra anota dónde estaba.

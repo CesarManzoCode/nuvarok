@@ -339,7 +339,7 @@ Ver [nucleo-ancla](nucleo-ancla.md).
 - Un programa que reemplace su pila a mano o salte sin `ret` (corrutinas,
   `longjmp`) debe usar las instrucciones de pila sombra o recibirá #CP.
 
-**`medir`** ([medicion](medicion.md)): `sesion` (el número de la grabación en curso, 0 apagada, que se lee en `PaginaTiempo.medicion`; 2026-12-29, sin probar en la máquina real), `activa`, `anotar`, `hito`, `Tabla` (veces, total y máximo por lugar), `contadores` y `contador`. `Canal` mide solo, para todos los servicios, cuánto pasa entre leer una petición y contestarla; la operación es el primer `u32` de todo protocolo. Los nombres de los servicios se vuelven a decir en cada grabación. Apagada cuesta una lectura atómica.
+**`medir`** ([medicion](medicion.md)): `sesion` (el número de la grabación en curso, 0 apagada, que se lee en `PaginaTiempo.medicion`; probado en la máquina real el 2026-12-30), `activa`, `anotar`, `hito`, `Tabla` (veces, total y máximo por lugar), `contadores` y `contador`. `Canal` mide solo, para todos los servicios, cuánto pasa entre leer una petición y contestarla; la operación es el primer `u32` de todo protocolo. Los nombres de los servicios se vuelven a decir en cada grabación. Apagada cuesta una lectura atómica.
 
 `Canal::pedir_sin_respuesta` manda una petición que nadie espera (identificador `SIN_RESPUESTA`); quien la atiende no la contesta.
 Para mandar sin perder datos: `Canal::escribir_esperando` en quien puede esperar; `canal::Buzon` y `vaciar_buzones` (antes de dormir, con una clave del puerto solo para eso) en un servicio que no. El buzón guarda hasta 4096 mensajes. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).

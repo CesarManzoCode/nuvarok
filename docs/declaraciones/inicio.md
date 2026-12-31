@@ -110,7 +110,7 @@ respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, cap
 232–256 (la de capas la usa después el montaje `DISCO`). La partición no trae
 contenido conocido: cada prueba prepara su zona.
 
-**Grabador de mediciones (`medir.rs`).** ([D-059](../decisiones/D-059.md), [D-065](../decisiones/D-065.md); 2026-12-29, sin probar en la máquina real.) Siempre
+**Grabador de mediciones (`medir.rs`).** ([D-059](../decisiones/D-059.md), [D-065](../decisiones/D-065.md); probado en la máquina real el 2026-12-30, grabando desde el arranque.) Siempre
 está listo y apagado duerme. Lo manda [sistema](sistema.md) por el canal `medicion` (`comun::medicion::grabador`): `AJUSTAR`
 (encendida o no, límite y, la primera vez, la conexión con `archivos`), `CERRAR` (guardar lo último y soltar el disco antes de
 desmontar) y `PEDIDA` (la huella de la imagen, si se arrancó con la opción `medir`).

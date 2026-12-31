@@ -43,7 +43,7 @@ texto del fallo detrás) y un valor.
 | `ABRIR` (5), `FIN` (6) | dónde buscar; solo por la primera conexión, la de `inicio` |
 | `ESTADO` (7) | lo que sabe, en texto, y si abrió el paquete |
 
-El cliente recuerda lo contestado por `CONSULTAR` para cada identidad ([E-479](../errores/E-479.md); 2026-12-30, compila, sin probar en la máquina real):
+El cliente recuerda lo contestado por `CONSULTAR` para cada identidad ([E-479](../errores/E-479.md); probado en la máquina real el 2026-12-30):
 vale porque el índice se pone una sola vez.
 
 Un contenido que no está da `NoEncontrado` y dice cuál: no estaba en la máquina que

@@ -105,7 +105,7 @@ las tablas intermedias y la de ejecución en la última ([E-208](../errores/E-20
 Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
 Las páginas seguidas y alineadas dicen en su entrada de qué bloque son (hasta 2 MiB, `en_bloques`), y la TLB guarda el bloque en una sola traducción. Antes
 de cambiar o quitar solo parte de un bloque se deshace (`Arbol::partir`): si no, la traducción vieja seguiría alcanzando la página quitada. Los búferes de
-video de 64 KiB o más se piden alineados para eso ([E-475](../errores/E-475.md); 2026-12-30, compila, sin probar en la máquina real).
+video de 64 KiB o más se piden alineados para eso ([E-475](../errores/E-475.md); probado en la máquina real el 2026-12-30).
 
 ### Recuperación
 Un paso por llamada, para que el servicio siga contestando ([E-201](../errores/E-201.md)). Gráficos y
