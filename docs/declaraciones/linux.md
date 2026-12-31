@@ -45,20 +45,20 @@ Nada de Linux vive fuera de aquí y de `distribuciones` (D-021, D-031, D-054).
   a los archivos al terminar. La guarda de los varios gestores (D-028) la pone
   `distribuciones` con `ancla`.
 - Un trabajo sin argumentos es la terminal de la persona: la shell que tiene en `/etc/passwd`, de entrada en la consola y
-  corriente en una ventana ([D-060](../decisiones/D-060.md)). En cada distribución hay superpuesto un `/usr/local/bin/nuvarok` (2026-12-24, escrito, sin probar en la máquina real).
+  corriente en una ventana ([D-060](../decisiones/D-060.md)). En cada distribución hay superpuesto un `/usr/local/bin/nuvarok` (probado en la máquina real el 2026-12-31).
 - `despacho` reparte cada número a la parte que lo atiende. Lo que no existe contesta como un Linux que no lo tiene.
 - `espera` y `reactor`: todo lo que se espera es una `Cola`; lo que avisa el núcleo llega a ellas por un solo puerto.
 
 Lo que la personalidad dice en la terminal de un trabajo espera lugar hasta 30 s. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
-**D-Bus** (`buses.rs`, [E-319](../errores/E-319.md); 2026-12-24, escrito, sin probar en la máquina real). La personalidad escucha en
+**D-Bus** (`buses.rs`, [E-319](../errores/E-319.md); probado en la máquina real el 2026-12-31). La personalidad escucha en
 `/run/dbus/system_bus_socket` y `/run/user/<uid>/bus` y, con la primera conexión, arranca el `dbus-daemon` de la distribución con
 el socket ya abierto (`LISTEN_FDS`), como la persona. Si termina, lo arranca la conexión siguiente; si duró menos de 5 s, se cierran
 las que esperaban. Sin `/usr/bin/dbus-daemon` no hay buses. A los programas de root no se les da el de la sesión.
 - Lo que falta: el bus de la máquina no arranca servicios (contesta que no existen), porque los suyos piden root o systemd; y
   `dbus-broker` no se usa, porque necesita systemd.
 
-**Archivos iniciales** (`esqueleto.rs`, [E-446](../errores/E-446.md); 2026-12-29, escrito, sin compilar ni probar): lo de `/etc/skel`
+**Archivos iniciales** (`esqueleto.rs`, [E-446](../errores/E-446.md); probado en la máquina real el 2026-12-31): lo de `/etc/skel`
 se copia a la carpeta personal una vez por distribución, sin pisar nada; la marca queda en `~/.local/state/nuvarok/esqueleto/`.
 
 ## Se toca libremente

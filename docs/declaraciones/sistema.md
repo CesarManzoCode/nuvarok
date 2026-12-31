@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059, D-065]
-errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433, E-445, E-448, E-458, E-453, E-471]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420, E-433, E-445, E-448, E-458, E-453, E-471, E-480]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -115,8 +115,8 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
   le contesta sus consultas y deja en la consola del núcleo lo que ella sabe
   mostrar.
-- **Aparatos** (`aparatos.rs`, orden `APARATOS`, [E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni
-  probar): discos con sus particiones, USB, pantallas, sensores y datos del equipo, para cualquier programa de la sesión.
+- **Aparatos** (`aparatos.rs`, orden `APARATOS`, [E-448](../errores/E-448.md); probado en la máquina real el 2026-12-31, menos los
+  datos del equipo, [E-480](../errores/E-480.md)): discos con sus particiones, USB, pantallas, sensores y datos del equipo, para cualquier programa de la sesión.
   Se pregunta en un hilo con conexiones propias, y la respuesta llega por un canal: un aparato que tarda no detiene la
   sesión. Ocho preguntas a la vez como mucho. La tabla de particiones de un disco vale 60 s. No da las series del equipo.
 - **Pantallas** (`monitores.rs`, orden `PANTALLAS`): las gráficas y los monitores, preguntados

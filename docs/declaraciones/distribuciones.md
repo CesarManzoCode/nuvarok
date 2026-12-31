@@ -40,7 +40,7 @@ contenedor).
   acaba en `SinEstrenar` con el motivo completo.
 - `al_estrenar` son las órdenes de la distribución que `linux` corre entonces como root: llavero de pacman y `sudo` en Arch;
   `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian, que trae `sudo` entre sus paquetes; `sudo` en Fedora si falta
-  ([D-060](../decisiones/D-060.md); 2026-12-24, escrito, sin probar en la máquina real).
+  ([D-060](../decisiones/D-060.md)). El de Arch, probado en la máquina real el 2026-12-31; los de Debian y Fedora, sin probar.
 - Deja `resolv.conf`, `hosts`, `hostname`, `LANG=C.UTF-8`, la zona de `hora.zona` y ningún enlace de `*.wants`.
 - Un hilo por trabajo; el servicio sigue atendiendo.
 - Lo descargado y lo desempaquetado se junta en trozos (128 y 256 KiB) antes de escribirlo; si la descarga se corta, lo

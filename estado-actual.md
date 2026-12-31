@@ -4,7 +4,10 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-30.
+Última actualización: 2026-12-31.
+
+**Nuvarok es el único sistema operativo de la máquina de César desde el 2026-12-31** ([I-143](docs/investigacion/propia/I-143.md)). La fase de reemplazar a Arch está
+cerrada y lo que sigue es madurar el proyecto ([D-068](docs/decisiones/D-068.md)).
 
 ## Dónde va
 
@@ -235,9 +238,9 @@ unos 15 MiB/s; la terminal, 0,014 s (antes 5,2 s); Geany, 1,0 s; la lista de apl
 
 El 2026-12-23, con esa medición, César ordenó el cierre de la optimización ([D-059](docs/decisiones/D-059.md)). La imagen optimizada
 corrió en la máquina real en la segunda y la tercera medición. Lo que una hoja o una declaración marca «sin probar» es ese caso
-concreto, que no se comprobó aparte. De la lista faltan el punto 27 y probar los controladores (30 a 41).
+concreto, que no se comprobó aparte. De la lista faltaban el punto 27, cerrado el 2026-12-31, y probar los controladores (30 a 41).
 
-Nuvarok está instalado en el SSD de César, junto a Arch: su partición NUVAROK-SISTEMA (128 GiB) y su arranque en la partición EFI del
+Antes del 2026-12-31 Nuvarok estuvo en el SSD de César, junto a Arch: su partición NUVAROK-SISTEMA (128 GiB) y su arranque en la partición EFI del
 disco, con su entrada en el menú que sale al encender.
 
 Prueba en la máquina real del 2026-12-29, dicha por César:
@@ -250,7 +253,7 @@ Prueba en la máquina real del 2026-12-29, dicha por César:
 - Errores y faltantes: Ctrl+Mayús+C no copia en la terminal ([E-445](docs/errores/E-445.md)), la carpeta personal nace sin
   `.bashrc` ([E-446](docs/errores/E-446.md)), systemd no puede comprobar el chroot ([E-447](docs/errores/E-447.md)) y los
   programas de Linux no ven los aparatos de la máquina ([E-448](docs/errores/E-448.md)). Los cuatro arreglos están escritos
-  por orden suya (2026-12-29), sin probar.
+  por orden suya (2026-12-29); los tres últimos se comprobaron el 2026-12-31, y el de copiar sigue sin probar.
 - Ajustes suyos del 2026-12-29 ([D-062](docs/decisiones/D-062.md)): `exit`, la orden `escritorio` y las secciones de la ventana
   de aplicaciones y la opción `escritorio.mostrar_terminal` están escritos. La imagen compila con ellos y con los arreglos de E-445 a E-448;
   de eso, solo las secciones están probadas en la máquina real.
@@ -276,6 +279,13 @@ funcionan de maravilla.
 - `hollywood` sigue ocupando del 40 al 50 % del procesador. César lo acepta así y se resuelve poco a poco. Medido en 34 s: 1,9 hilos son de sus
   propios programas, igual que antes, casi todo `ccze`; lo que pone Nuvarok bajó de 3,6 hilos a 2, y ahí lo mayor es `archivos` (0,5) y
   `escritorio` (0,3).
+
+Comprobado en la máquina real el 2026-12-31, con Nuvarok como único sistema ([I-143](docs/investigacion/propia/I-143.md)):
+- César borró el SSD entero e instaló desde cero: dos particiones, las dos de Nuvarok, y arranca solo.
+- Trabaja ahí: pacman, `yay`, Brave, Node, Python y Claude Code, con sus repositorios y datos de vuelta desde el respaldo.
+- Quedaron comprobados D-Bus ([E-319](docs/errores/E-319.md)), los archivos iniciales ([E-446](docs/errores/E-446.md)), el proceso 1
+  ([E-447](docs/errores/E-447.md)), los aparatos en `/sys` ([E-448](docs/errores/E-448.md)) y la orden `nuvarok` desde la terminal de Linux.
+- Error nuevo: no salen la marca ni el modelo del equipo ([E-480](docs/errores/E-480.md)).
 
 ## Hecho
 
@@ -485,11 +495,11 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 **Lo propio de Nuvarok (sin nada que dependa de Linux, [D-054](docs/decisiones/D-054.md))**
 - [x] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)). Servicio `ancla`, protecciones de la base en el núcleo (`nucleo-ancla`) y orden `super-sudo`. Probado en la máquina real el 2026-12-22.
 - [x] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: un archivo por tema en `/sistema/configuracion/` y `~/.config/nuvarok/`, y su guía ([D-063](docs/decisiones/D-063.md)). Probado en la máquina real el 2026-12-22.
-- [x] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Deja elegir el disco, USB o interno, y pone en él su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión: hecho. Preguntar, crear la partición de sistema y entrar, probado en la máquina real el 2026-12-22 sobre la memoria USB; el arranque del disco y `actualizar`, sin probar todavía.
+- [x] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Deja elegir el disco, USB o interno, y pone en él su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión: hecho. Preguntar, crear la partición de sistema y entrar, probado en la máquina real el 2026-12-22 sobre la memoria USB; `actualizar`, probado (dicho por César el 2026-12-29); instalar en el disco interno entero y arrancar de él, el 2026-12-31.
 - [x] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Probado en la máquina real el 2026-12-22.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
-- [x] 21. Llamadas al sistema de Linux atendidas por la personalidad. Escrito 2026-12-22: `usuario/linux` (`linux.elf`), una por sesión ([linux](docs/declaraciones/linux.md)); identidad, límites, tiempo y vDSO ([linux-sistema](docs/declaraciones/linux-sistema.md)), archivos ([linux-archivos](docs/declaraciones/linux-archivos.md), [linux-virtuales](docs/declaraciones/linux-virtuales.md)) y sockets ([linux-red](docs/declaraciones/linux-red.md)). Probado en la máquina real, dicho por César el 2026-12-23. Landlock ([E-308](docs/errores/E-308.md)): escrito el 2026-12-23, sin probar en la máquina real. `sudo` y `su` desde programas de Linux ([E-309](docs/errores/E-309.md)) y la terminal de Linux con la orden `nuvarok` ([D-060](docs/decisiones/D-060.md)): escrito el 2026-12-24; `sudo` desde `makepkg`, probado en la máquina real por César el 2026-12-24; lo demás, sin probar. Enlazar en una carpeta con barra final ([E-310](docs/errores/E-310.md)): escrito el 2026-12-24; yay instalado y corriendo en la máquina real, dicho por César el 2026-12-24. El rechazo reservado al dueño, que necesita `fakeroot` ([E-311](docs/errores/E-311.md)), y `reboot`, `poweroff`, `halt` y `shutdown` ([E-312](docs/errores/E-312.md)): escrito el 2026-12-24, sin probar en la máquina real; Brave se instala en la máquina real, dicho por César el 2026-12-24. El espacio de procesos, que Brave necesita para abrir ([E-313](docs/errores/E-313.md)): Brave abre y navega en la máquina real, dicho por César el 2026-12-24. Los demás espacios de nombres, con `setns`, propagación de montajes y `pivot_root` ([E-314](docs/errores/E-314.md)): escrito el 2026-12-24, sin probar en la máquina real. Los avisos de Brave en la terminal: señales tras `exec` ([E-315](docs/errores/E-315.md)), filtros de sockets ([E-316](docs/errores/E-316.md)), Yama ([E-317](docs/errores/E-317.md)), refrescos parejos ([E-318](docs/errores/E-318.md)) y D-Bus ([E-319](docs/errores/E-319.md)): escrito el 2026-12-24, sin probar en la máquina real.
+- [x] 21. Llamadas al sistema de Linux atendidas por la personalidad. Escrito 2026-12-22: `usuario/linux` (`linux.elf`), una por sesión ([linux](docs/declaraciones/linux.md)); identidad, límites, tiempo y vDSO ([linux-sistema](docs/declaraciones/linux-sistema.md)), archivos ([linux-archivos](docs/declaraciones/linux-archivos.md), [linux-virtuales](docs/declaraciones/linux-virtuales.md)) y sockets ([linux-red](docs/declaraciones/linux-red.md)). Probado en la máquina real, dicho por César el 2026-12-23. Landlock ([E-308](docs/errores/E-308.md)): escrito el 2026-12-23, sin probar en la máquina real. `sudo` y `su` desde programas de Linux ([E-309](docs/errores/E-309.md)) y la terminal de Linux con la orden `nuvarok` ([D-060](docs/decisiones/D-060.md)): escrito el 2026-12-24; `sudo` desde `makepkg`, probado en la máquina real por César el 2026-12-24; la orden `nuvarok`, el 2026-12-31; `su`, sin probar. Enlazar en una carpeta con barra final ([E-310](docs/errores/E-310.md)): escrito el 2026-12-24; yay instalado y corriendo en la máquina real, dicho por César el 2026-12-24. El rechazo reservado al dueño, que necesita `fakeroot` ([E-311](docs/errores/E-311.md)), y `reboot`, `poweroff`, `halt` y `shutdown` ([E-312](docs/errores/E-312.md)): escrito el 2026-12-24, sin probar en la máquina real; Brave se instala en la máquina real, dicho por César el 2026-12-24. El espacio de procesos, que Brave necesita para abrir ([E-313](docs/errores/E-313.md)): Brave abre y navega en la máquina real, dicho por César el 2026-12-24. Los demás espacios de nombres, con `setns`, propagación de montajes y `pivot_root` ([E-314](docs/errores/E-314.md)): escrito el 2026-12-24, sin probar en la máquina real. Los avisos de Brave en la terminal: señales tras `exec` ([E-315](docs/errores/E-315.md)), filtros de sockets ([E-316](docs/errores/E-316.md)), Yama ([E-317](docs/errores/E-317.md)), refrescos parejos ([E-318](docs/errores/E-318.md)) y D-Bus ([E-319](docs/errores/E-319.md)): escrito el 2026-12-24, sin probar en la máquina real.
 - [x] 22. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd. Escrito 2026-12-22: [linux-senales](docs/declaraciones/linux-senales.md), [linux-procesos](docs/declaraciones/linux-procesos.md), [linux-terminal](docs/declaraciones/linux-terminal.md) y [linux-eventos](docs/declaraciones/linux-eventos.md). Probado en la máquina real, dicho por César el 2026-12-23.
 - [x] 23. Que los programas de Linux corran tal cual. Los corre quien elige esa personalidad al principio ([D-055](docs/decisiones/D-055.md)). Escrito 2026-12-22: carga de ELF y guiones, enlazador dinámico de la distribución, Wayland, X11 y sonido ([linux-pantalla](docs/declaraciones/linux-pantalla.md)); se lanzan desde el intérprete, el lanzador y el escritorio. Probado en la máquina real, dicho por César el 2026-12-23.
 - [x] 24. Elección y descarga del gestor de paquetes (pacman), y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)). Escrito 2026-12-22: `usuario/distribuciones` ([distribuciones](docs/declaraciones/distribuciones.md)) descarga el elegido y comprueba sus firmas (`paquetes`); más de uno pide super sudo (protección `ancla.gestores`). Probado en la máquina real, dicho por César el 2026-12-23.
@@ -498,7 +508,8 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 **Para usarlo como su sistema**
 - [x] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004). Probado en la máquina real el 2026-12-30: ahí se construyó
   su propia imagen ([I-141](docs/investigacion/propia/I-141.md)).
-- [ ] 27. Reemplazar a Arch por completo en su máquina ([D-013](docs/decisiones/D-013.md)).
+- [x] 27. Reemplazar a Arch por completo en su máquina ([D-013](docs/decisiones/D-013.md)). Hecho el 2026-12-31
+  ([D-068](docs/decisiones/D-068.md), [I-143](docs/investigacion/propia/I-143.md)).
 
 **Controladores para cualquier hardware x86-64 ([D-061](docs/decisiones/D-061.md))**
 

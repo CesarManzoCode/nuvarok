@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/instalador
 depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones, teclado]
-decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055, D-057, D-067]
+decisiones: [D-012, D-013, D-020, D-025, D-032, D-034, D-035, D-055, D-057, D-067]
 errores: [E-463]
 zonas_protegidas:
   - ruta: usuario/instalador/src/main.rs#particion
@@ -79,4 +79,5 @@ El orden de los pasos: el super sudo va antes de tocar el disco.
 `inicio`, sección `terminal`: partición anterior, elección del disco y del espacio, claves,
 plan, elección del gestor y opciones de arranque del firmware. No toca ningún disco ni el firmware. Poner
 el arranque y `actualizar` se prueban usándolos: en la máquina real, Nuvarok arranca desde el SSD junto a Arch y
-`actualizar` se usó muchas veces (dicho por César el 2026-12-29).
+`actualizar` se usó muchas veces (dicho por César el 2026-12-29). El 2026-12-31 instaló en el SSD entero, con partición de arranque propia, y
+arranca solo, sin ningún otro sistema ([I-143](../investigacion/propia/I-143.md)).

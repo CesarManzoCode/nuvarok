@@ -35,7 +35,7 @@ el servicio y quien lo usa los toman de este crate.
 - `bloqueo`: lo que `sistema` dice al escritorio (sesión bloqueada o abierta, y
   las acciones de las teclas que él no ve).
 - `aparatos`: los discos, USB, pantallas, sensores y datos del equipo como datos, sin conexiones: lo que contesta
-  `orden::APARATOS` ([E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni probar).
+  `orden::APARATOS` ([E-448](../errores/E-448.md); probado en la máquina real el 2026-12-31, menos los datos del equipo).
 - `terminal` (las teclas que solo modifican a otras, `Tecla::es_modificador`, no se mandan al programa,
   [E-445](../errores/E-445.md)): el canal entre una terminal y su programa (texto con secuencias de
   xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas

@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, sistema, entorno, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: [E-313, E-314, E-317, E-442, E-447, E-448]
+errores: [E-313, E-314, E-317, E-442, E-447, E-448, E-480]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -41,8 +41,8 @@ muestran depende del hilo que pregunta.
   `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
 - Falta: `/proc/<pid>/net` es la red de quien lee, no la de `<pid>`; `cgroup2`
   solo tiene la raíz.
-- `uno.rs`: `/proc/1` ([E-447](../errores/E-447.md); 2026-12-29, escrito, sin compilar ni probar).
-- `vivos.rs`: los aparatos de la máquina ([E-448](../errores/E-448.md); 2026-12-29, escrito, sin compilar ni probar): PCI,
+- `uno.rs`: `/proc/1` ([E-447](../errores/E-447.md); probado en la máquina real el 2026-12-31).
+- `vivos.rs`: los aparatos de la máquina ([E-448](../errores/E-448.md); probado en la máquina real el 2026-12-31, menos `dmi`): PCI,
   USB, discos y particiones, gráficas y monitores, sensores y `dmi`, con sus fichas de `udev`, `/proc/partitions` y
   `/proc/diskstats`. PCI y la temperatura del procesador salen de las estadísticas del núcleo; lo demás, de
   `sistema::orden::APARATOS`. Un disco conserva su nombre (`sda`, `nvme0n1`) mientras siga conectado.
@@ -55,6 +55,7 @@ muestran depende del hilo que pregunta.
     ROM sale en ceros en `resource`.
   - `stat` y `diskstats` solo cuentan sectores, de discos enteros; las demás cuentas van en 0, y todas en los que atiende `usb`.
   - Solo particiones GPT. No se dice qué sistema de archivos tiene cada una (`lsblk -f` lo deja vacío).
+  - En la máquina de César `dmi` no aparece ([E-480](../errores/E-480.md)).
   - `dmi` no tiene las series ni el identificador del equipo.
   - No hay avisos de `uevent` al conectar algo: aparece al volver a mirar.
 - `/proc/sysvipc` sale de `eventos::proc_sysvipc`, según la distribución.
