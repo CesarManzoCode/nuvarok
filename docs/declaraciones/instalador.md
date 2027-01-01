@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/instalador
 depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones, teclado]
 decisiones: [D-012, D-013, D-020, D-025, D-032, D-034, D-035, D-055, D-057, D-067]
-errores: [E-463]
+errores: [E-463, E-491]
 zonas_protegidas:
   - ruta: usuario/instalador/src/main.rs#particion
     huella: ""
@@ -60,6 +60,8 @@ zonas_protegidas:
   vieja se queda donde estaba. La versión nueva se escribe y se relee en `\NUVAROK.NUE`; después
   la vieja pasa a `\NUVAROK.ANT`, la nueva a `\NUVAROK` y la vieja se borra. Si se
   corta entre los dos cambios, el [cargador](arranque.md) usa `\NUVAROK.ANT`.
+  La ruta es la de Nuvarok también desde una terminal de Linux: la imagen que ahí está en `/home/<persona>/…` es
+  `/disco/personas/<persona>/…` ([E-491](../errores/E-491.md)).
 
 **Teclado.** Es lo primero que se pregunta, antes de cualquier contraseña: ocho
 a la vista, cualquier otra por su nombre, o nada para dejar la puesta. Rige al

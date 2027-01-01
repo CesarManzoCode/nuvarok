@@ -175,7 +175,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 ### En memoria (`memoria_temporal.rs`)
 tmpfs completo (permisos, enlaces, huecos, atributos extendidos, `mmap`
 compartido) con un tope de 8 GiB por instancia; `memfd` con sellos. Los bloques de un archivo, lo usado y el tope cuentan
-lo que ocupa (`Contenido::contar`), no su tamaño ([E-490](../errores/E-490.md); 2026-12-31, escrito, sin probar en la máquina real).
+lo que ocupa (`Contenido::contar`), no su tamaño ([E-490](../errores/E-490.md); probado en la máquina real el 2026-12-31).
 Lo que falta: lo que se escribe por un mapeo no tiene tope y se anota hasta la siguiente operación sobre el archivo; `fallocate` con
 `-n` no reserva más allá del final.
 
