@@ -5,7 +5,7 @@
 //! - Memoria: `MemoriaLeer` `LEER`; `MemoriaEscribir`, `MemoriaRedimensionar`
 //!   y las operaciones que cambian contenido (`Confirmar`, `Descartar`,
 //!   `Bloquear`, `Desbloquear`, `Cero`) `ESCRIBIR`; las demás operaciones y
-//!   `MemoriaClonar` `LEER`; `MemoriaTamano` `LEER_PROPIEDADES`;
+//!   `MemoriaClonar` `LEER`; `MemoriaTamano` y `MemoriaOcupada` `LEER_PROPIEDADES`;
 //!   `MemoriaCache` `ESCRIBIR_PROPIEDADES`; mapear `MAPEAR` (y los permisos
 //!   del mapeo salen de `LEER`/`ESCRIBIR`/`EJECUTAR`).
 //! - Espacio: los cambios piden `MAPEAR`; `EspacioConsultar` y
@@ -192,6 +192,13 @@ pub fn memoria_tamano(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, ..] = argumentos(marco);
     let memoria = memoria_con(&*proceso()?, m, derechos::LEER_PROPIEDADES)?;
     Ok(Salida::uno(memoria.tamano()))
+}
+
+/// `MemoriaOcupada(memoria, desplazamiento, largo) -> bytes`.
+pub fn memoria_ocupada(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [m, desplazamiento, largo, ..] = argumentos(marco);
+    let memoria = memoria_con(&*proceso()?, m, derechos::LEER_PROPIEDADES)?;
+    Ok(Salida::uno(memoria.ocupada(desplazamiento, largo)?))
 }
 
 /// `MemoriaRedimensionar(memoria, tamano) -> 0`.

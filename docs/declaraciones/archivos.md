@@ -397,13 +397,13 @@ caché de páginas sube la casilla cada vez que va al formato por un archivo: al
 `detalle` la versión de la casilla, o 0 si lo leído no se puede guardar: el archivo tiene un mapeo escribible, o el volumen no tiene caché de bloques
 (en memoria o remoto).
 
-**Huecos** (operación 45, `BUSCAR_DATOS`; [E-487](../errores/E-487.md); 2026-12-31, escrito, sin probar en la máquina real): la primera posición con datos, o con hueco, desde una dada. Pregunta al
+**Huecos** (operación 45, `BUSCAR_DATOS`; [E-487](../errores/E-487.md); probado en la máquina real el 2026-12-31): la primera posición con datos, o con hueco, desde una dada. Pregunta al
 formato con `datos_desde`, que por omisión dice que todo son datos; una página sucia siempre lo es.
 
-**Tramos y banderas** (operaciones 46, `CAMBIAR_TRAMO`, y 47, `BANDERAS`; 2026-12-31, escrito, sin probar en la máquina real): soltar, quitar o abrir un tramo de un archivo, y las banderas de `lsattr`. Antes de
+**Tramos y banderas** (operaciones 46, `CAMBIAR_TRAMO`, y 47, `BANDERAS`; probado en la máquina real el 2026-12-31): soltar, quitar o abrir un tramo de un archivo, y las banderas de `lsattr`. Antes de
 cambiar un tramo se lleva al formato todo lo pendiente, también lo de los mapeos, y después se olvida lo que la caché tenía de él.
 
-Al crear, que el nombre ya esté gana a las demás negativas (`operaciones.rs#exigir_lugar`, [E-481](../errores/E-481.md); 2026-12-31, escrito, sin probar en la máquina real).
+Al crear, que el nombre ya esté gana a las demás negativas (`operaciones.rs#exigir_lugar`, [E-481](../errores/E-481.md); probado en la máquina real el 2026-12-31).
 
 ### Biblioteca cliente (`cliente.rs`)
 Desde el 2026-12-28 `cliente.rs`, `protocolo.rs` y `codec.rs` están en

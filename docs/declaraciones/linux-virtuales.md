@@ -40,8 +40,8 @@ muestran depende del hilo que pregunta.
   `ioctl` y sirven para `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
   `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
 - `/proc/<pid>` abierta sirve de `pidfd` para `pidfd_send_signal` ([E-484](../errores/E-484.md)), su `cwd` dice « (deleted)» si la carpeta ya no está
-  ([E-486](../errores/E-486.md)) y su dueño escribe `coredump_filter`, que se hereda (2026-12-31, escrito, sin probar en la máquina real).
-- De cada proceso (2026-12-31, escrito, sin probar en la máquina real): `sched`, sin separar cambios voluntarios de forzados; `syscall`, que solo sabe decir `running` y si no da `EAGAIN`; `pagemap`, sin
+  ([E-486](../errores/E-486.md)) y su dueño escribe `coredump_filter`, que se hereda (probado en la máquina real el 2026-12-31).
+- De cada proceso (probado en la máquina real el 2026-12-31): `sched`, sin separar cambios voluntarios de forzados; `syscall`, que solo sabe decir `running` y si no da `EAGAIN`; `pagemap`, sin
   número de marco, donde «presente» es que está en memoria aunque el proceso no la haya tocado. `/sys/devices/system/clocksource` dice `tsc` solo si el núcleo lo da por bueno.
 - Falta: `stack` y `clear_refs` de un proceso.
 - No están `/dev/fuse`, `/dev/kvm`, `/dev/net/tun`, `/dev/loop-control`, `/dev/uinput` ni `/dev/rtc0`.

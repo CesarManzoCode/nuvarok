@@ -511,6 +511,9 @@ pub enum Llamada {
     MemoriaFisica = 104,
     /// (dominio, largo, opciones) -> manija memoria físicamente contigua.
     MemoriaContigua = 105,
+    /// (memoria, desplazamiento, largo) -> bytes que ocupan las páginas de ese rango: las que
+    /// tienen marco y las guardadas en un respaldo. Las que nunca se tocaron no cuentan.
+    MemoriaOcupada = 106,
 
     /// (espacio, opciones, desplazamiento_en_espacio, memoria, desplazamiento, largo) -> dirección.
     /// `opciones` combina `mapeo::*`. Sin `mapeo::FIJA`, el núcleo elige la

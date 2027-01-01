@@ -837,6 +837,11 @@ impl Memoria {
         llamada::memoria_tamano(self.en_bruto())
     }
 
+    /// Bytes que ocupan las páginas de un rango: las que nunca se tocaron no cuentan.
+    pub fn ocupada(&self, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        llamada::memoria_ocupada(self.en_bruto(), desplazamiento, largo)
+    }
+
     /// Cambia el tamaño (objetos redimensionables).
     pub fn redimensionar(&self, tamano: u64) -> Result<(), Error> {
         llamada::memoria_redimensionar(self.en_bruto(), tamano)

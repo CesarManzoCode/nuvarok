@@ -1085,6 +1085,11 @@ pub fn memoria_tamano(memoria: Bruta) -> Result<u64, Error> {
     sys!(Llamada::MemoriaTamano, memoria as u64).valor()
 }
 
+/// Bytes que ocupan las páginas de un rango de un objeto de memoria.
+pub fn memoria_ocupada(memoria: Bruta, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+    sys!(Llamada::MemoriaOcupada, memoria as u64, desplazamiento, largo).valor()
+}
+
 /// Cambia el tamaño de un objeto de memoria redimensionable.
 pub fn memoria_redimensionar(memoria: Bruta, tamano: u64) -> Result<(), Error> {
     sys!(Llamada::MemoriaRedimensionar, memoria as u64, tamano).nada()

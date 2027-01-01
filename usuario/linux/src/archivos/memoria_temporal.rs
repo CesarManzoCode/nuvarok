@@ -13,7 +13,8 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use biblioteca::Memoria;
+use biblioteca::{Error, Memoria};
+use biblioteca::interfaz::OperacionMemoria;
 use biblioteca::sinc::Mutex;
 use comun::archivos::TipoNodo;
 
@@ -26,7 +27,7 @@ use crate::usuario::{Destino, Origen};
 
 const PAGINA: u64 = 4096;
 
-/// Bytes que caben como mucho en cada `tmpfs`.
+/// Bytes que pueden ocupar como mucho los archivos de cada `tmpfs`; los huecos no cuentan.
 const CAPACIDAD: u64 = 8 << 30;
 
 /// `F_SEAL_*`.
@@ -106,6 +107,8 @@ struct Contenido {
     /// uno vacío.
     memoria: Option<Arc<Memoria>>,
     capacidad: u64,
+    /// Lo que ocupa, como está anotado en `fs.usados`.
+    ocupado: u64,
     tamano: u64,
     sellos: u32,
 }
@@ -117,26 +120,61 @@ impl Contenido {
         if pedida == self.capacidad {
             return Ok(());
         }
-        if pedida > self.capacidad {
-            let mas = pedida - self.capacidad;
-            if self.fs.usados.load(Ordering::Relaxed).saturating_add(mas) > CAPACIDAD {
-                return Err(Errno::ENOSPC);
-            }
-        }
+        // Un tamaño que el núcleo no da no es falta de sitio.
+        let negado = |e: Error| if matches!(e, Error::FueraDeRango) { Errno::EFBIG } else { Errno::ENOSPC };
         match &self.memoria {
             // Un objeto no se queda en cero bytes si alguien lo mapeó.
-            Some(m) => m.redimensionar(pedida.max(PAGINA)).map_err(|_| Errno::ENOSPC)?,
+            Some(m) => m.redimensionar(pedida.max(PAGINA)).map_err(negado)?,
             None => {
-                let m = Memoria::crear_redimensionable(pedida.max(PAGINA)).map_err(|_| Errno::ENOSPC)?;
+                let m = Memoria::crear_redimensionable(pedida.max(PAGINA)).map_err(negado)?;
                 self.memoria = Some(Arc::new(m));
             }
         }
-        if pedida >= self.capacidad {
-            self.fs.usados.fetch_add(pedida - self.capacidad, Ordering::Relaxed);
-        } else {
-            self.fs.usados.fetch_sub(self.capacidad - pedida, Ordering::Relaxed);
-        }
         self.capacidad = pedida;
+        self.contar();
+        Ok(())
+    }
+
+    /// Lo que ocupa ahora, que también cambia al escribir en un mapeo, y lo anota.
+    fn contar(&mut self) -> u64 {
+        let ahora = match &self.memoria {
+            Some(m) => m.ocupada(0, self.capacidad.max(PAGINA)).unwrap_or(self.ocupado),
+            None => 0,
+        };
+        if ahora >= self.ocupado {
+            self.fs.usados.fetch_add(ahora - self.ocupado, Ordering::Relaxed);
+        } else {
+            self.fs.usados.fetch_sub(self.ocupado - ahora, Ordering::Relaxed);
+        }
+        self.ocupado = ahora;
+        ahora
+    }
+
+    /// Si lo que falta por ocupar de `[desde, hasta)` cabe en el volumen.
+    fn exigir_sitio(&self, desde: u64, hasta: u64) -> Res<()> {
+        let inicio = desde / PAGINA * PAGINA;
+        let largo = paginas(hasta).saturating_sub(inicio);
+        let usados = self.fs.usados.load(Ordering::Relaxed);
+        if usados.saturating_add(largo) <= CAPACIDAD {
+            return Ok(());
+        }
+        let ya = match &self.memoria {
+            // Más allá del objeto no hay nada ocupado.
+            Some(m) if inicio < self.capacidad => m.ocupada(inicio, largo.min(self.capacidad - inicio))?,
+            _ => 0,
+        };
+        if usados.saturating_add(largo.saturating_sub(ya)) > CAPACIDAD { Err(Errno::ENOSPC) } else { Ok(()) }
+    }
+
+    /// Deja en ceros `[desde, hasta)` y suelta sus páginas enteras.
+    fn vaciar(&mut self, desde: u64, hasta: u64) -> Res<()> {
+        let hasta = hasta.min(self.tamano);
+        if let Some(m) = &self.memoria
+            && desde < hasta
+        {
+            m.operar(OperacionMemoria::Cero, desde, hasta - desde)?;
+            self.contar();
+        }
         Ok(())
     }
 
@@ -152,7 +190,7 @@ impl Contenido {
                     let ceros = [0u8; PAGINA as usize];
                     m.escribir(tamano, &ceros[..(fin - tamano) as usize])?;
                 } else if paginas(tamano) == 0 {
-                    m.escribir(0, &[0u8; PAGINA as usize])?;
+                    m.operar(OperacionMemoria::Cero, 0, PAGINA)?;
                 }
             }
         } else if tamano > self.tamano && self.sellos & sello::CRECER != 0 {
@@ -160,6 +198,7 @@ impl Contenido {
         }
         self.ajustar(tamano)?;
         self.tamano = tamano;
+        self.contar();
         Ok(())
     }
 
@@ -231,10 +270,15 @@ impl Contenido {
                 Ok(n) => n,
                 Err(e) => break Err(e),
             };
-            if m.escribir(posicion + hecho, &b[..n]).is_err() {
+            let aqui = posicion + hecho;
+            if let Err(e) = self.exigir_sitio(aqui, aqui + n as u64) {
+                break Err(e);
+            }
+            if m.escribir(aqui, &b[..n]).is_err() {
                 break Err(Errno::ENOSPC);
             }
             hecho += n as u64;
+            self.contar();
         };
         if posicion + hecho > self.tamano && hecho > 0 {
             self.tamano = posicion + hecho;
@@ -253,7 +297,7 @@ impl Contenido {
 
 impl Drop for Contenido {
     fn drop(&mut self) {
-        self.fs.usados.fetch_sub(self.capacidad, Ordering::Relaxed);
+        self.fs.usados.fetch_sub(self.ocupado, Ordering::Relaxed);
     }
 }
 
@@ -310,7 +354,7 @@ fn directorio_vacio() -> Cuerpo {
 }
 
 fn contenido(fs: &Arc<Instancia>, sellos: u32) -> Cuerpo {
-    Cuerpo::Archivo(Mutex::new(Contenido { fs: fs.clone(), memoria: None, capacidad: 0, tamano: 0, sellos }))
+    Cuerpo::Archivo(Mutex::new(Contenido { fs: fs.clone(), memoria: None, capacidad: 0, ocupado: 0, tamano: 0, sellos }))
 }
 
 fn mismo(n: &Arc<dyn Nodo>) -> Option<&NodoTemporal> {
@@ -401,8 +445,9 @@ impl NodoTemporal {
     fn mi_estado(&self) -> Estado {
         let (tamano, bloques) = match &self.cuerpo {
             Cuerpo::Archivo(c) => {
-                let c = c.tomar();
-                (c.tamano, c.capacidad / 512)
+                let mut c = c.tomar();
+                let ocupado = c.contar();
+                (c.tamano, ocupado / 512)
             }
             Cuerpo::Directorio(d) => (40 + 20 * d.tomar().len() as u64, 0),
             Cuerpo::Enlace(t) => (t.len() as u64, 0),
@@ -1052,19 +1097,23 @@ impl Archivo for TemporalAbierto {
             if c.sellos & (sello::ESCRIBIR | sello::ESCRIBIR_DESPUES) != 0 {
                 return Err(Errno::EPERM);
             }
-            let fin = hasta.min(c.tamano);
-            if let Some(m) = &c.memoria {
-                let nada = vec![0u8; 64 * 1024];
-                let mut p = desde;
-                while p < fin {
-                    let n = (fin - p).min(nada.len() as u64) as usize;
-                    m.escribir(p, &nada[..n])?;
-                    p += n as u64;
-                }
-            }
+            c.vaciar(desde, hasta)?;
+        }
+        if modo_pedido & !CONSERVAR == 0 {
+            c.exigir_sitio(desde, hasta)?;
         }
         if modo_pedido & CONSERVAR == 0 && hasta > c.tamano {
             c.truncar(hasta)?;
+        }
+        // Reservar es ocupar: lo que pase del final no tiene dónde quedarse.
+        if modo_pedido & !CONSERVAR == 0 {
+            let fin = hasta.min(c.tamano);
+            if let Some(m) = &c.memoria
+                && desde < fin
+            {
+                m.operar(OperacionMemoria::Confirmar, desde, fin - desde).map_err(|_| Errno::ENOSPC)?;
+                c.contar();
+            }
         }
         Ok(())
     }

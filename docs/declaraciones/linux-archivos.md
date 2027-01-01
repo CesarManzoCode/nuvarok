@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474, E-478, E-481, E-483, E-486, E-487]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319, E-442, E-443, E-474, E-478, E-481, E-483, E-486, E-487, E-490]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -122,7 +122,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - `mount_setattr` ([E-443](../errores/E-443.md); probado en la máquina real con Brave, 2026-12-29): opciones y reparto
   de un montaje o de él y los de debajo, todos o ninguno (`Montajes::cambiar_opciones`, que también usa remontar).
   `bwrap` no funciona sin ella. `statfs` informa las opciones del montaje.
-- Crear y buscar (2026-12-31, escrito, sin probar en la máquina real): el nombre que ya está gana a cualquier otra negativa ([E-481](../errores/E-481.md)); lo recién creado se abre con
+- Crear y buscar (probado en la máquina real el 2026-12-31): el nombre que ya está gana a cualquier otra negativa ([E-481](../errores/E-481.md)); lo recién creado se abre con
   `Nodo::abrir_creado`, sin mirar sus permisos ([E-483](../errores/E-483.md)); `getcwd` de una carpeta borrada da `ENOENT` ([E-486](../errores/E-486.md)); `SEEK_DATA` y `SEEK_HOLE` dicen
   dónde están los huecos ([E-487](../errores/E-487.md)). `banderas.rs` atiende `lsattr` y `chattr`.
 - Lo que falta:
@@ -174,7 +174,10 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 
 ### En memoria (`memoria_temporal.rs`)
 tmpfs completo (permisos, enlaces, huecos, atributos extendidos, `mmap`
-compartido) con un tope de 8 GiB por instancia; `memfd` con sellos.
+compartido) con un tope de 8 GiB por instancia; `memfd` con sellos. Los bloques de un archivo, lo usado y el tope cuentan
+lo que ocupa (`Contenido::contar`), no su tamaño ([E-490](../errores/E-490.md); 2026-12-31, escrito, sin probar en la máquina real).
+Lo que falta: lo que se escribe por un mapeo no tiene tope y se anota hasta la siguiente operación sobre el archivo; `fallocate` con
+`-n` no reserva más allá del final.
 
 ### Candados (`candados.rs`)
 `flock`, POSIX (por proceso, con partir y unir rangos, `EDEADLK`, espera) y OFD,

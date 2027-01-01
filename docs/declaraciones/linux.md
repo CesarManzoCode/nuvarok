@@ -55,7 +55,7 @@ Lo que la personalidad dice en la terminal de un trabajo espera lugar hasta 30 s
 `/run/dbus/system_bus_socket` y `/run/user/<uid>/bus` y, con la primera conexión, arranca el `dbus-daemon` de la distribución con
 el socket ya abierto (`LISTEN_FDS`), como la persona. Si termina, lo arranca la conexión siguiente; si duró menos de 5 s, se cierran
 las que esperaban. Sin `/usr/bin/dbus-daemon` no hay buses. A los programas de root no se les da el de la sesión.
-- Avisos (`avisos.rs`; 2026-12-31, escrito, sin probar en la máquina real): la personalidad entra al bus de la sesión como un programa más y atiende `org.freedesktop.Notifications`, sin quitárselo
+- Avisos (`avisos.rs`; 2026-12-31; en la máquina real se probó poner, quitar y saber por qué se cerró, y falta elegir una acción): la personalidad entra al bus de la sesión como un programa más y atiende `org.freedesktop.Notifications`, sin quitárselo
   a quien ya lo tenga y dejando que otro lo tome. Pone, reemplaza y quita avisos del escritorio, y dice qué acción se eligió y por qué se cerró cada uno. El marcado se quita. Lo que llega es de
   programas cualesquiera: `avisos/codec.rs` comprueba cada largo antes de usarlo.
 - Lo que falta de los avisos: la imagen que viene en el mensaje (`image-data`), los iconos que están en `/tmp` y `transient`.

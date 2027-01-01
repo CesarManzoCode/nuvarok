@@ -130,6 +130,7 @@ tabla_de_llamadas! {
     MemoriaCache => memoria::memoria_cache,
     MemoriaFisica => memoria::memoria_fisica,
     MemoriaContigua => memoria::memoria_contigua,
+    MemoriaOcupada => memoria::memoria_ocupada,
     EspacioMapear => memoria::espacio_mapear,
     EspacioDesmapear => memoria::espacio_desmapear,
     EspacioProteger => memoria::espacio_proteger,

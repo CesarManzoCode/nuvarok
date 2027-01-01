@@ -331,7 +331,7 @@ usuarios, firma mala) es un error y no se monta.
 - **El tamaño máximo de archivo** depende del volumen: mapa clásico, extents o
   `huge_file`; `ArchivoGrande` sin escribir nada si se pasa.
 
-**Tramos** (`tramos.rs`; 2026-12-31, sin probar en la máquina real): soltar (`Perforar`), quitar y abrir un tramo arman de nuevo el árbol de extents en una sola transacción; los datos no se mueven. Si no
+**Tramos** (`tramos.rs`; probado en la máquina real el 2026-12-31): soltar (`Perforar`), quitar y abrir un tramo arman de nuevo el árbol de extents en una sola transacción; los datos no se mueven. Si no
 cabe en el diario, `NoSoportado` y no cambia nada. Solo en archivos con extents. `A` (sin tiempo de acceso) y `d` se cumplen y se heredan.
 Probado fuera de la máquina con imágenes de `mkfs.ext4`, contra un modelo y con `e2fsck -fn`: 36 corridas de 300 pasos al azar, cuatro con el disco lleno, y 328 cortes de luz, uno en cada escritura
 posible de la operación con otro archivo reusando lo soltado; siempre quedó lo viejo entero o lo nuevo entero. `datos_desde` se comprobó en cada paso.

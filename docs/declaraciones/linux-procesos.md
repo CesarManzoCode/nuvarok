@@ -62,7 +62,7 @@ zonas_protegidas:
 
 **Mediciones** ([medicion](medicion.md)): cuánto tarda cada llamada de Linux y cada traída de memoria, cada llamada de más de 5 ms que no sea de esperar, y qué programa corre en cada proceso, que se vuelve a decir en cada grabación.
 
-- Direcciones ([E-488](../errores/E-488.md); 2026-12-31, escrito, sin probar en la máquina real): un programa llega a `0x7fff_ffff_f000`, menos un hueco en medio, de `0x7c00…` a `0x7e00…`, donde vive la
+- Direcciones ([E-488](../errores/E-488.md); probado en la máquina real el 2026-12-31): un programa llega a `0x7fff_ffff_f000`, menos un hueco en medio, de `0x7c00…` a `0x7e00…`, donde vive la
   personalidad. `usuario::tramo` es la única frontera: toda dirección del programa pasa por ella, por `comprobar` o por `cabe`. Un mapeo anónimo privado de más de 8 TiB sale en varias zonas.
   Lo que falta: uno compartido o un `mremap` de más de 16 TiB da `ENOMEM`.
 

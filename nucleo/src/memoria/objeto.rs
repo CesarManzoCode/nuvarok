@@ -2731,10 +2731,26 @@ impl ObjetoMemoria {
         }
     }
 
-    /// Páginas con marco (residentes) del objeto.
-    pub fn paginas_residentes(&self) -> u64 {
-        let (raiz, base) = self.raiz_y_base();
-        raiz.residentes_en(base, base + self.tamano().div_ceil(PAGINA))
+    /// Bytes que ocupan las páginas de `[desplazamiento, desplazamiento + largo)`:
+    /// con marco o guardadas en un respaldo. El objeto entero sale de sus cuentas,
+    /// sin recorrerlo; ahí no van los marcos que otro objeto ya tiene cargados.
+    pub fn ocupada(&self, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        let (desde, hasta) = self.rango_en_raiz(desplazamiento, largo)?;
+        let (raiz, _) = self.raiz_y_base();
+        if !matches!(raiz.clase, Clase::Anonima | Clase::Paginada(_)) {
+            return Ok(raiz.residentes_en(desde, hasta) * PAGINA);
+        }
+        let est = raiz.estado.lock();
+        if desde == 0 && hasta * PAGINA >= est.tamano {
+            return Ok(est.cargado.saturating_sub(est.paginas.nodos() * PAGINA) + est.guardadas * PAGINA);
+        }
+        let mut n = 0;
+        est.paginas.recorrer(desde, hasta, &mut |_, c| {
+            if c.load(Ordering::Relaxed) & (PRESENTE | GUARDADA) != 0 {
+                n += 1;
+            }
+        });
+        Ok(n * PAGINA)
     }
 }
 

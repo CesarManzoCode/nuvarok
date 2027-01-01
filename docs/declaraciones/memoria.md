@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266, E-286, E-287, E-291, E-461, E-478]
+errores: [E-238, E-241, E-266, E-286, E-287, E-291, E-461, E-478, E-490]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -333,7 +333,8 @@ En el arranque en la máquina de César:
   que el clon todavía no tocó siguen al paginador.
 - `rango_fisico(desplazamiento, largo)` (la dirección física de un tramo de un
   objeto físico o de su rebanada; lo usa `PantallaCambiar`), `rebanar(desplazamiento, largo)`, `leer`/`escribir` del núcleo (esperan al
-  paginador sin cerrojos), `tamano`, `redimensionar` (solo anónimas o
+  paginador sin cerrojos), `tamano`, `ocupada(desplazamiento, largo)` (lo que ocupan sus páginas, también las guardadas en un respaldo; llamada
+  `MemoriaOcupada`, 106; [E-490](../errores/E-490.md)), `redimensionar` (solo anónimas o
   paginadas redimensionables; achicar falla si hay páginas fijadas en lo que
   se quita), `fijar_cache` (solo sin mapeos ni fijaciones; la RAM solo admite
   `Normal`, porque el mapa directo la ve con caché normal), `al_desaparecer`
