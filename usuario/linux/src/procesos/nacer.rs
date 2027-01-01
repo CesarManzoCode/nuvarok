@@ -142,7 +142,8 @@ pub fn clone3(h: &Arc<Hilo>, dir: u64, tamano: u64) -> Res {
     if banderas & clon::EN_GRUPO != 0 {
         return Err(Errno::EOPNOTSUPP);
     }
-    let pila = pila.checked_add(largo).filter(|p| *p <= usuario::FIN).ok_or(Errno::EINVAL)?;
+    usuario::comprobar(pila, largo as usize).map_err(|_| Errno::EINVAL)?;
+    let pila = pila + largo;
     crear(h, &Pedido { banderas, senal_salida: senal as i32, pila, tid_padre, tid_hijo, tls, pidfd })
 }
 
@@ -220,6 +221,7 @@ fn proceso_hijo(h: &Hilo, q: &Pedido, pid: i32, espacio: Option<Arc<espacios::Es
     nuevo.volcable.store(p.volcable.load(Ordering::Relaxed), Ordering::Relaxed);
     nuevo.personalidad.store(p.personalidad.load(Ordering::Relaxed), Ordering::Relaxed);
     nuevo.ajuste_oom.store(p.ajuste_oom.load(Ordering::Relaxed), Ordering::Relaxed);
+    nuevo.filtro_volcado.store(p.filtro_volcado.load(Ordering::Relaxed), Ordering::Relaxed);
     nuevo.uid_inicio.store(p.uid_inicio.load(Ordering::Relaxed), Ordering::Relaxed);
     let auxv = p.auxv.tomar().clone();
     *nuevo.auxv.tomar() = auxv;

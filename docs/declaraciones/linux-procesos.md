@@ -62,6 +62,10 @@ zonas_protegidas:
 
 **Mediciones** ([medicion](medicion.md)): cuánto tarda cada llamada de Linux y cada traída de memoria, cada llamada de más de 5 ms que no sea de esperar, y qué programa corre en cada proceso, que se vuelve a decir en cada grabación.
 
+- Direcciones ([E-488](../errores/E-488.md); 2026-12-31, escrito, sin probar en la máquina real): un programa llega a `0x7fff_ffff_f000`, menos un hueco en medio, de `0x7c00…` a `0x7e00…`, donde vive la
+  personalidad. `usuario::tramo` es la única frontera: toda dirección del programa pasa por ella, por `comprobar` o por `cabe`. Un mapeo anónimo privado de más de 8 TiB sale en varias zonas.
+  Lo que falta: uno compartido o un `mremap` de más de 16 TiB da `ENOMEM`.
+
 ## Se toca libremente
 Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve, los errores de lo que no existe.
 
@@ -73,6 +77,8 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - `correr_una`: la copia de la instrucción corrige `rip`, la dirección que deja un `call` y los registros que presta.
 
 ## Dónde tener más cuidado
+- Las ranuras (`entorno::linux::RANURAS`) las usan `sistema` y `linux.elf`, y el núcleo tiene que aceptarlas: los tres van en la misma imagen.
+- `FIN` no es múltiplo de tres ni de seis páginas: lo que se calcule como una fracción suya se alinea.
 - `informe::empezar` corre en cada llamada y lee el reloj, que sin TSC confiable es otra entrada al núcleo. Las de `INMEDIATAS` (la hora, la identidad, `sched_yield`) no lo leen y se muestran como recién empezadas: ahí solo va una que nunca espere (2026-12-23, sin probar en la máquina real).
 - `exec` lee de una vez hasta 4096 bytes del principio (`PRINCIPIO`) y de ahí saca la tabla de segmentos y la ruta del intérprete si caen dentro; qué es el archivo se decide con los primeros 256 (`CABECERA`). El archivo se mapea con su primer segmento y los demás usan el mismo `Objeto` (`Pedido::objeto`), menos el que tenga los permisos del anterior, que lo pide aparte para seguir siendo otra zona en `/proc/PID/maps` (2026-12-23, sin probar en la máquina real).
 - Quien crea un hilo vuelve a mirar `saliendo` y `ejecutando` después de ponerlo en la lista: el que los cuenta pudo no verlo.

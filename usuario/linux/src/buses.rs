@@ -202,6 +202,9 @@ impl Bus {
                     a.avisar(ev::TODOS);
                 }
                 self.marcha = Some(Marcha { proceso, vigia, desde: Instante::ahora() });
+                if self.opciones[0] == "--session" {
+                    crate::avisos::conectar(&self.escucha, mundo);
+                }
             }
             Err(texto) => {
                 eprintln!("linux: dbus: no se pudo arrancar {} {}: {}", PROGRAMA, self.opciones[0], texto);

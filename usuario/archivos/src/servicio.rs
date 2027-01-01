@@ -295,6 +295,9 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::CEDER => "ceder lo abierto",
         operacion::RECIBIR => "recibir lo cedido",
         operacion::VERSIONES => "versiones",
+        operacion::BUSCAR_DATOS => "buscar datos o huecos",
+        operacion::CAMBIAR_TRAMO => "cambiar un tramo",
+        operacion::BANDERAS => "banderas del nodo",
         _ => "operación desconocida",
     }
 }
@@ -313,7 +316,9 @@ fn solo_mira(p: &Peticion) -> bool {
         | operacion::LISTAR_EXTENDIDOS
         | operacion::INFO_VOLUMEN
         | operacion::ACCESO
-        | operacion::UBICAR => true,
+        | operacion::UBICAR
+        | operacion::BUSCAR_DATOS => true,
+        operacion::BANDERAS => p.opciones == 0,
         _ => false,
     }
 }
@@ -887,6 +892,9 @@ impl Servicio {
             operacion::CEDER => self.op_ceder(c, p),
             operacion::RECIBIR => self.op_recibir(c, manijas),
             operacion::VERSIONES => self.op_versiones(),
+            operacion::BUSCAR_DATOS => self.op_buscar_datos(c, p),
+            operacion::CAMBIAR_TRAMO => self.op_cambiar_tramo(c, p),
+            operacion::BANDERAS => self.op_banderas(c, p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }

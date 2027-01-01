@@ -12,6 +12,7 @@ use entorno::ventanas::{Suceso, captura, cursor as puntero_de, estado, opcion};
 use nv::canal::ManijaRecibida;
 use nv::interfaz::TipoObjeto;
 use nv::{Error, Memoria};
+use crate::consola::Pide;
 use crate::cursor::{self, Forma, LADO};
 use crate::gestor::{Contenido, Nueva, Zona};
 
@@ -73,12 +74,20 @@ impl Escritorio {
         if let Some(i) = self.consola_de(ventana) {
             let consola = &mut self.consolas[i].1;
             match s {
-                Suceso::Tecla(t) => consola.tecla(t),
+                Suceso::Tecla(t) => match consola.tecla(t) {
+                    Pide::Nada => {}
+                    Pide::Copiar(s) => self.poner_portapapeles(s),
+                    Pide::Pegar => consola.pegar(&self.portapapeles),
+                },
                 Suceso::Rueda { x, y, pasos } => {
                     consola.rueda(x, y, pasos);
                     self.pintar_consola(i);
                 }
-                Suceso::Raton { x, y, botones, cambiados } => consola.raton(x, y, botones, cambiados),
+                Suceso::Raton { x, y, botones, cambiados } => {
+                    if consola.raton(x, y, botones, cambiados) {
+                        self.pintar_consola(i);
+                    }
+                }
                 Suceso::Foco(tiene) => consola.foco(tiene),
                 _ => {}
             }

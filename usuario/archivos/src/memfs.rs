@@ -463,6 +463,18 @@ impl SistemaArchivos for MemFs {
         }
     }
 
+    fn datos_desde(&mut self, nodo: Nodo, desde: u64) -> Result<Option<(u64, u64)>, ErrorArchivos> {
+        match &self.nodo_mut(nodo)?.contenido {
+            Contenido::Archivo { tamano, paginas } => {
+                let pagina = PAGINA as u64;
+                let Some((&n, _)) = paginas.range(desde / pagina..).next() else { return Ok(None) };
+                let a = (n * pagina).max(desde);
+                Ok((a < *tamano).then(|| (a, ((n + 1) * pagina).min(*tamano))))
+            }
+            _ => Err(ErrorArchivos::ArgumentoInvalido),
+        }
+    }
+
     fn escribir(&mut self, nodo: Nodo, posicion: u64, origen: &[u8]) -> Result<usize, ErrorArchivos> {
         self.modificable()?;
         let hora = self.hora;

@@ -28,6 +28,7 @@ mod uno;
 mod vivos;
 
 pub use maquina::tomar_recursos;
+pub use motor::proceso_de_carpeta;
 
 /// Abre un aparato con banderas `o::*`.
 pub type AbrirAparato = Box<dyn Fn(&Hilo, u32) -> Res<Arc<dyn Archivo>> + Send + Sync>;

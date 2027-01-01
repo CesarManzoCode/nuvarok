@@ -1067,6 +1067,17 @@ impl NodoNuevo {
     }
 }
 
+/// Lo que hace `cambiar_tramo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CambioTramo {
+    /// Deja un hueco (`PUNCH_HOLE`).
+    Perforar,
+    /// Lo quita y el archivo se acorta (`COLLAPSE_RANGE`).
+    Quitar,
+    /// Abre ahí un hueco y el archivo se alarga (`INSERT_RANGE`).
+    Insertar,
+}
+
 /// Resultado de quitar una entrada de un directorio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Desenlace {
@@ -1185,6 +1196,15 @@ pub trait SistemaArchivos {
     /// ceros. `EsDirectorio` si el nodo es un directorio.
     fn leer(&mut self, nodo: Nodo, posicion: u64, destino: &mut [u8]) -> Result<usize, ErrorArchivos>;
 
+    /// El primer tramo `[a, b)` de datos con `a >= desde`, dentro del tamaño
+    /// del archivo; `None` si desde ahí solo queda hueco o no queda nada. Lo
+    /// que no cae en un tramo lee ceros: ante la duda, son datos. El que sigue
+    /// puede empezar justo en `b`. Por omisión, todo el archivo son datos.
+    fn datos_desde(&mut self, nodo: Nodo, desde: u64) -> Result<Option<(u64, u64)>, ErrorArchivos> {
+        let tamano = self.atributos(nodo)?.tamano;
+        Ok((desde < tamano).then_some((desde, tamano)))
+    }
+
     /// Escribe `origen` en el archivo desde `posicion`; devuelve cuántos
     /// bytes escribió. Si `posicion` pasa del final, lo que queda entre medias
     /// lee ceros y el archivo crece. Si se acaba el espacio habiendo
@@ -1197,7 +1217,24 @@ pub trait SistemaArchivos {
     /// encoge, el espacio se devuelve al volumen.
     fn truncar(&mut self, nodo: Nodo, tamano: u64) -> Result<(), ErrorArchivos>;
 
+    /// `fallocate` sobre un tramo: todo o nada. El que llama lleva antes al
+    /// formato lo que tenga pendiente del nodo y olvida después su copia.
+    fn cambiar_tramo(&mut self, _nodo: Nodo, _cambio: CambioTramo, _desde: u64, _largo: u64) -> Result<(), ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
+
     // ---- Atributos -------------------------------------------------------
+
+    /// Las banderas de `FS_IOC_GETFLAGS` y el proyecto del nodo.
+    fn banderas(&mut self, _nodo: Nodo) -> Result<(u32, u32), ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
+
+    /// Pone las banderas (todas las que da `banderas`, con los cambios).
+    /// `NoSoportado` si cambia una que el formato no cumple.
+    fn fijar_banderas(&mut self, _nodo: Nodo, _banderas: u32) -> Result<(), ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
 
     /// Aplica `cambios` (todos o ninguno) y devuelve los atributos nuevos.
     /// Toca el tiempo de cambio con la hora actual salvo que `cambios.cambio`

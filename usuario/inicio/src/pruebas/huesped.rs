@@ -78,10 +78,10 @@ pub fn canal_de_adentro(inicio: &mut Inicio) -> Option<(Canal, u32)> {
     Some((Canal::desde_manija(suelta.manija), suelta.indice))
 }
 
-/// Lanza la copia de `inicio` con huésped en 0..252 y anota lo que contesta.
+/// Lanza la copia de `inicio` con huésped en 252..248 y anota lo que contesta.
 fn varios_procesos(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     let mut lanzado = None;
-    informe.probar("lanzar_con(huésped en 0..252)", || {
+    informe.probar("lanzar_con(huésped en 252..248)", || {
         let memoria = inicio
             .programa(PROGRAMA)
             .ok_or_else(|| Falla::texto(format!("falta «{PROGRAMA}» en el paquete de arranque")))?;

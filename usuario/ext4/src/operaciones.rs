@@ -15,6 +15,7 @@ use comun::archivos::{
 use comun::bloques::AparatoBloques;
 
 use crate::directorio::ClaseBloque;
+use crate::extents::Mapeo;
 use crate::formato::*;
 use crate::volumen::{R, Volumen};
 
@@ -134,6 +135,38 @@ impl<B: AparatoBloques> Volumen<B> {
             self.tocar_acceso(&mut ino)?;
         }
         Ok(n)
+    }
+
+    /// `SistemaArchivos::datos_desde`. No hay asignación diferida: lo escrito
+    /// ya está en el mapa, así que un extent sin inicializar es hueco.
+    pub(crate) fn op_datos_desde(&mut self, nodo: u64, desde: u64) -> R<Option<(u64, u64)>> {
+        let ino = self.directorio_valido(nodo)?;
+        if ino.es_directorio() {
+            return Err(ErrorArchivos::EsDirectorio);
+        }
+        let tam = ino.tamano(self.r.dir_grande);
+        if desde >= tam {
+            return Ok(None);
+        }
+        if self.es_en_linea(&ino) || !self.tiene_mapa(&ino) {
+            return Ok(Some((desde, tam)));
+        }
+        let tb = self.tb as u64;
+        let fin = tam.div_ceil(tb);
+        let mut lb = desde / tb;
+        let mut inicio = None;
+        while lb < fin {
+            match self.mapear(&ino, lb, fin - lb)? {
+                Mapeo::Mapeado { cantidad, sin_iniciar: false, .. } => {
+                    inicio.get_or_insert(lb);
+                    lb += cantidad.max(1);
+                }
+                _ if inicio.is_some() => break,
+                Mapeo::Mapeado { cantidad, .. } => lb += cantidad.max(1),
+                Mapeo::Hueco { hasta } => lb = hasta.max(lb + 1),
+            }
+        }
+        Ok(inicio.map(|a| ((a * tb).max(desde), lb.saturating_mul(tb).min(tam))))
     }
 
     // -----------------------------------------------------------------------

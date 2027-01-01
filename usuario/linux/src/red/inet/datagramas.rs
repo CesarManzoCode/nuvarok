@@ -139,7 +139,8 @@ impl Listable for Nucleo {
         let puerto = m.puerto.as_ref().map(|p| p.s.puerto()).or_else(|| m.local.map(|l| l.puerto))?;
         let mut local = m.local.unwrap_or_else(|| direcciones::ninguna(self.v6, 0));
         local.puerto = puerto;
-        Some(Fila::Udp { v6: self.v6, local, remoto: m.conectado, rx: m.bytes, uid: self.comun.uid, inodo: self.comun.inodo })
+        let o = self.comun.op.tomar();
+        Some(Fila::Udp { v6: self.v6, local, remoto: m.conectado, rx: m.bytes, uid: self.comun.uid, inodo: self.comun.inodo, envio: o.envio, recepcion: o.recepcion })
     }
 }
 

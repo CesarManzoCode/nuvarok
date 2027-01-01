@@ -288,9 +288,11 @@ Comprobado en la máquina real el 2026-12-31, con Nuvarok como único sistema ([
 - Error nuevo: no salen la marca ni el modelo del equipo ([E-480](docs/errores/E-480.md)).
 - `reboot` y `poweroff` desde `bash` ya funcionan (dicho por César; [E-312](docs/errores/E-312.md)).
 
-Sprint de pruebas ligeras, 2026-12-31 ([I-144](docs/investigacion/propia/I-144.md)): unas 560 comprobaciones; los errores, E-481 a E-489, sin arreglar hasta que César lo diga. El que
-más se nota es [E-481](docs/errores/E-481.md), por el que Claude Code empieza siempre de nuevo. Después vienen las pruebas de fuego, con programas muy exigentes. Desde ahora se desarrolla en
-Nuvarok mismo, con una USB de rescate ([D-069](docs/decisiones/D-069.md)); para hacer la imagen faltan Rust y clang en la instalación nueva.
+Sprint de pruebas ligeras, 2026-12-31 ([I-144](docs/investigacion/propia/I-144.md)): unas 560 comprobaciones; los errores, E-481 a E-489. César dio la luz
+verde ese mismo día y E-481 a E-488 están escritos y compilan, sin probar en la máquina real; [E-489](docs/errores/E-489.md) es de Brave. De [E-482](docs/errores/E-482.md) falta
+saber por qué Ctrl+Mayús+C no copia en `bash`. También están escritos, sin probar en la máquina real, los avisos de los
+programas de Linux, `ss`, `lsattr`, quitar y abrir tramos en ext4, y `sched`, `syscall` y `pagemap`. Después vienen las pruebas de fuego, con programas muy exigentes. Desde ahora se desarrolla en Nuvarok mismo, con una USB de rescate
+([D-069](docs/decisiones/D-069.md)). Rust ya está en la instalación nueva; para hacer la imagen faltan los paquetes de LLVM, mtools, btrfs-progs, firmware y letras.
 
 ## Hecho
 

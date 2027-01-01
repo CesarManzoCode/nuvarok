@@ -122,12 +122,12 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - `mount_setattr` ([E-443](../errores/E-443.md); probado en la máquina real con Brave, 2026-12-29): opciones y reparto
   de un montaje o de él y los de debajo, todos o ninguno (`Montajes::cambiar_opciones`, que también usa remontar).
   `bwrap` no funciona sin ella. `statfs` informa las opciones del montaje.
+- Crear y buscar (2026-12-31, escrito, sin probar en la máquina real): el nombre que ya está gana a cualquier otra negativa ([E-481](../errores/E-481.md)); lo recién creado se abre con
+  `Nodo::abrir_creado`, sin mirar sus permisos ([E-483](../errores/E-483.md)); `getcwd` de una carpeta borrada da `ENOENT` ([E-486](../errores/E-486.md)); `SEEK_DATA` y `SEEK_HOLE` dicen
+  dónde están los huecos ([E-487](../errores/E-487.md)). `banderas.rs` atiende `lsattr` y `chattr`.
 - Lo que falta:
-  - Mirar si el nombre ya está antes que el permiso al crear: hoy da `EACCES` donde Linux da `EEXIST` ([E-481](../errores/E-481.md)).
-  - En memoria, abrir lo recién creado sin volver a comprobar sus permisos ([E-483](../errores/E-483.md)).
-  - `getcwd` de una carpeta borrada ([E-486](../errores/E-486.md)).
-  - Decir dónde están los huecos: `SEEK_DATA` y `SEEK_HOLE` contestan que todo son datos, y `cp` los llena ([E-487](../errores/E-487.md)).
-  - Quitar un tramo de en medio con `fallocate` (`-c`) y los atributos de `lsattr` y `chattr` dan `EOPNOTSUPP`.
+  - `chattr` solo pone y quita `A` y `d`. Poner `i` o `a` da `EOPNOTSUPP` a propósito: nadie las cumple aquí, tampoco las que ya trae un disco. `lsattr` las muestra todas.
+  - Quitar o abrir un tramo con `fallocate` (`-c`, `-i`) solo se hace en ext4; en los demás, `EOPNOTSUPP`, y perforar (`-p`) escribe ceros sin soltar bloques.
   - Montar por descriptores (`open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`) responde `ENOSYS`,
     igual que `statmount` y `listmount`.
   - `mount_setattr` con `MOUNT_ATTR_IDMAP` da `EINVAL`: ningún sistema de archivos de aquí enseña otros dueños.

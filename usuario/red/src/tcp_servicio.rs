@@ -1642,8 +1642,14 @@ impl Servicio {
         }
     }
 
+    /// `conexion` puede ver y afinar lo de `dueno`: es ella, o la que la abrió
+    /// (por la que se piden las conexiones sin esperarlas).
+    fn es_suya(&self, dueno: u64, conexion: u64) -> bool {
+        dueno == conexion || self.conexiones.iter().any(|c| c.clave == dueno && c.madre == conexion)
+    }
+
     pub fn op_estado_tcp(&mut self, conexion: u64, socket: u32) -> Resultado {
-        if let Some(c) = self.tcp.conexiones.iter().find(|c| c.id == socket && c.dueno == conexion && c.fase == Fase::Aceptada) {
+        if let Some(c) = self.tcp.conexiones.iter().find(|c| c.id == socket && self.es_suya(c.dueno, conexion) && c.fase == Fase::Aceptada) {
             let info = self.info_tcp(c);
             return Ok(Some(Salida { cuerpo: bytes_de(&info).to_vec(), ..Salida::default() }));
         }
@@ -1666,7 +1672,7 @@ impl Servicio {
     pub fn op_opcion_tcp(&mut self, conexion: u64, socket: u32, p: &PeticionCanal) -> Resultado {
         let cuerpo: CuerpoOpcionTcp = cuerpo_de(p)?;
         let ahora = monotonico();
-        let Some(pos) = self.tcp.conexiones.iter().position(|c| c.id == socket && c.dueno == conexion && c.fase == Fase::Aceptada) else {
+        let Some(pos) = self.tcp.conexiones.iter().position(|c| c.id == socket && self.es_suya(c.dueno, conexion) && c.fase == Fase::Aceptada) else {
             return Err(Fallo::Motivo(motivo::SOCKET_INEXISTENTE));
         };
         let t = &mut self.tcp.conexiones[pos].tcb;

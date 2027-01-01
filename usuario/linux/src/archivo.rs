@@ -146,6 +146,11 @@ pub trait Nodo: Send + Sync {
     fn estado(&self, h: &Hilo) -> Res<Estado>;
     /// Abre con banderas `o::*` ya resueltas (sin `CREAR` ni `EXCLUSIVO`).
     fn abrir(self: Arc<Self>, h: &Hilo, banderas: u32) -> Res<Arc<dyn Archivo>>;
+    /// `abrir` para quien acaba de crearlo: sus permisos valen desde la vez
+    /// siguiente (E-483).
+    fn abrir_creado(self: Arc<Self>, h: &Hilo, banderas: u32) -> Res<Arc<dyn Archivo>> {
+        self.abrir(h, banderas)
+    }
     fn cambiar(&self, _h: &Hilo, _c: &CambioEstado) -> Res<()> {
         Err(Errno::EPERM)
     }

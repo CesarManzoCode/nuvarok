@@ -86,6 +86,11 @@ impl Lugar {
         }
     }
 
+    /// Es un directorio que ya no tiene nombre.
+    pub fn borrado(&self, h: &Hilo) -> bool {
+        self.nodo.estado(h).is_ok_and(|e| e.enlaces == 0)
+    }
+
     /// Si está abierto en el servicio, él dice dónde está ahora.
     fn reencontrar(&mut self) {
         if let Some((nodo, ruta)) = self.hallar() {
@@ -1375,7 +1380,7 @@ fn crear_comprobado(
             Ok(n) => n,
             Err(e) => return ya_esta(e),
         };
-        (nodo.clone().abrir(h, banderas_nodo)?, nodo)
+        (nodo.clone().abrir_creado(h, banderas_nodo)?, nodo)
     };
     let lugar = Lugar { nodo, ruta: hijo(&dir.ruta, &nombre), ..dir.clone() };
     let a = terminar_apertura(archivo, banderas, lugar, true);
@@ -1440,7 +1445,7 @@ fn abrir_libre(
             let nodo = dir.nodo.crear(h, &nombre, modo::REGULAR | permisos, 0)?;
             let lugar = Lugar { nodo: nodo.clone(), ruta: hijo(&dir.ruta, &nombre), ..dir };
             creado = true;
-            (nodo.abrir(h, banderas & !(o::CREAR | o::EXCLUSIVO | o::TRUNCAR))?, lugar)
+            (nodo.abrir_creado(h, banderas & !(o::CREAR | o::EXCLUSIVO | o::TRUNCAR))?, lugar)
         }
         Fin::Lugar { mut lugar, resuelto: Some(r) } => {
             creado = r.codigo == resolver_s::CREADO;
@@ -1566,7 +1571,7 @@ fn abrir_sin_nombre(h: &Hilo, dir: Lugar, banderas: u32, permisos: u32) -> Res<A
     } else {
         let nodo = super::memoria_temporal::sin_nombre(h, &dir.nodo, permisos)?;
         lugar.nodo = nodo.clone();
-        nodo.abrir(h, banderas & o::MODO)?
+        nodo.abrir_creado(h, banderas & o::MODO)?
     };
     Ok(Abierto::nuevo(archivo, banderas & !o::DIRECTORIO, Some(lugar)))
 }

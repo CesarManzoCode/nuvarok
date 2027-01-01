@@ -283,7 +283,7 @@ impl Opciones {
             memoria_de_fotos: (n("imagenes_memoria", 64).clamp(1, 512) as usize) << 20,
             teclado: si("teclado_kitty", true),
             colores: si("colores_programas", true),
-            portapapeles_escribir: si("portapapeles_escribir", false),
+            portapapeles_escribir: si("portapapeles_escribir", true),
             portapapeles_leer: si("portapapeles_leer", false),
             portapapeles_maximo: (n("portapapeles_maximo", 1024).clamp(1, 65536) as usize) << 10,
             avisos: si("avisos_programas", false),

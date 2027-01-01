@@ -9,10 +9,20 @@ use dibujo::rejilla::{Apariencia, Capacidades, FormaCursor, Rejilla, pintar_celd
 use dibujo::{Lienzo, Rect};
 use entorno::ajustes::Ajustes;
 use entorno::configuracion::color;
-use entorno::terminal::{Entrada, Tecla};
+use entorno::terminal::{Entrada, Tecla, tecla};
 use nv::{Canal, Error};
 
 use crate::gestor::Contenido;
+
+/// Número de renglón (`Rejilla::linea`) y columna.
+type Punto = (u64, u32);
+
+/// Lo que una tecla le pide al escritorio.
+pub enum Pide {
+    Nada,
+    Copiar(String),
+    Pegar,
+}
 
 pub struct Consola {
     pub canal: Canal,
@@ -36,6 +46,11 @@ pub struct Consola {
     /// Falta aplicarle lo de `[terminal]`.
     pub por_vestir: bool,
     vestido: Vestido,
+    /// Dónde empezó lo elegido y dónde va.
+    seleccion: Option<(Punto, Punto)>,
+    arrastrando: bool,
+    /// Con mayús el ratón elige aunque lo pida el programa.
+    mayus: bool,
 }
 
 /// Lo de `[terminal]` que la consola usa además de la rejilla.
@@ -56,7 +71,7 @@ impl Consola {
         let mut rejilla = Rejilla::nueva(80, 25);
         rejilla.habilitar(Capacidades { teclado: true, colores: true, titulo: true, ..Capacidades::default() });
         let vestido = Vestido { grosor_barra: 2, grosor_subrayado: 2, rueda: 1, opacidad: 100, ..Vestido::default() };
-        let mut c = Consola { canal, nombre, rejilla, ventana: None, aparte, por_mostrar: false, escrita: false, cerrada: false, escala: 1, pendientes: VecDeque::new(), por_vestir: true, vestido };
+        let mut c = Consola { canal, nombre, rejilla, ventana: None, aparte, por_mostrar: false, escrita: false, cerrada: false, escala: 1, pendientes: VecDeque::new(), por_vestir: true, vestido, seleccion: None, arrastrando: false, mayus: false };
         c.mandar(Entrada::Tamano(80, 25));
         c
     }
@@ -129,9 +144,55 @@ impl Consola {
         (((x / (8 * e)).max(0) as u32).min(columnas - 1), ((y / (16 * e)).max(0) as u32).min(filas - 1))
     }
 
-    pub fn raton(&mut self, x: i32, y: i32, botones: u32, cambiados: u32) {
+    /// `true` si cambió lo elegido y hay que pintar.
+    pub fn raton(&mut self, x: i32, y: i32, botones: u32, cambiados: u32) -> bool {
         let (c, f) = self.celda_en(x, y);
+        let aqui = (self.rejilla.linea(f), c);
+        let suyo = self.rejilla.quiere_raton() && self.rejilla.atras() == 0 && !self.mayus;
+        if self.arrastrando {
+            self.arrastrando = botones & 1 != 0;
+            return match &mut self.seleccion {
+                Some(s) if s.1 != aqui => {
+                    s.1 = aqui;
+                    true
+                }
+                _ => false,
+            };
+        }
+        let habia = cambiados != 0 && self.seleccion.take().is_some();
+        if !suyo {
+            if botones & cambiados & 1 != 0 {
+                (self.seleccion, self.arrastrando) = (Some((aqui, aqui)), true);
+            }
+            return habia;
+        }
         let v = self.rejilla.raton_de_bits(botones, cambiados, c, f);
+        self.mandar_todas(v);
+        habia
+    }
+
+    /// Lo elegido en orden, con las dos celdas incluidas.
+    fn elegido(&self) -> Option<(Punto, Punto)> {
+        self.seleccion.filter(|(a, b)| a != b).map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    fn texto_elegido(&self) -> Option<String> {
+        let (a, b) = self.elegido()?;
+        let columnas = self.rejilla.tamano().0;
+        let mut s = String::new();
+        for n in a.0..=b.0 {
+            if n > a.0 {
+                s.push('\n');
+            }
+            let desde = if n == a.0 { a.1 } else { 0 };
+            let hasta = if n == b.0 { b.1 + 1 } else { columnas };
+            s.push_str(self.rejilla.texto_en(n, desde, hasta.min(columnas)).trim_end_matches([' ', '\0']));
+        }
+        Some(s)
+    }
+
+    pub fn pegar(&mut self, texto: &str) {
+        let v = self.rejilla.pegado(texto);
         self.mandar_todas(v);
     }
 
@@ -143,6 +204,8 @@ impl Consola {
     }
 
     pub fn foco(&mut self, tiene: bool) {
+        // Lo que se suelte sin el foco no llega.
+        self.mayus &= tiene;
         let v = self.rejilla.foco(tiene);
         self.mandar_todas(v);
     }
@@ -157,7 +220,12 @@ impl Consola {
         for _ in 0..64 {
             match self.canal.leer() {
                 Ok(m) => {
+                    // Lo elegido se suelta solo si cambió su texto.
+                    let antes = self.texto_elegido();
                     self.rejilla.escribir(&String::from_utf8_lossy(&m.datos));
+                    if antes.is_some() && self.texto_elegido() != antes {
+                        self.seleccion = None;
+                    }
                     let respuestas = self.rejilla.respuestas();
                     // Uno que pregunta sin leer no hace crecer la cola sin fin.
                     if self.pendientes.len() < 4096 {
@@ -176,13 +244,23 @@ impl Consola {
         (cambio, false)
     }
 
-    pub fn tecla(&mut self, t: Tecla) {
-        let Some(e) = self.rejilla.tecla(t) else { return };
+    pub fn tecla(&mut self, t: Tecla) -> Pide {
+        self.mayus = if matches!(t.codigo, tecla::MAYUS_IZQ | tecla::MAYUS_DER) { t.presionada } else { t.mayus };
+        if t.mayus && (t.es_ctrl('c') || t.es_ctrl('v')) {
+            return match self.texto_elegido() {
+                _ if !t.presionada => Pide::Nada,
+                _ if t.es_ctrl('v') => Pide::Pegar,
+                Some(s) => Pide::Copiar(s),
+                None => Pide::Nada,
+            };
+        }
+        let Some(e) = self.rejilla.tecla(t) else { return Pide::Nada };
         if t.presionada && !t.es_modificador() {
             let atras = self.rejilla.atras() as i32;
             self.rejilla.desplazar(-atras);
         }
         self.mandar(e);
+        Pide::Nada
     }
 
     /// Ajusta la rejilla a un contenido de `ancho`×`alto` píxeles.
@@ -191,12 +269,13 @@ impl Consola {
         let filas = (alto / (16 * escala)).max(1) as u32;
         if self.rejilla.tamano() != (columnas, filas) {
             self.rejilla.cambiar_tamano(columnas, filas);
+            self.seleccion = None;
             self.mandar(Entrada::Tamano(columnas, filas));
         }
     }
 
     /// Dibuja la rejilla en `contenido`, de `ancho`×`alto`.
-    pub fn pintar(&mut self, contenido: &mut Contenido, ancho: i32, alto: i32, escala: i32, texto: u32, fondo: u32) {
+    pub fn pintar(&mut self, contenido: &mut Contenido, ancho: i32, alto: i32, escala: i32, (texto, fondo, realce): (u32, u32, u32)) {
         let (ancho, alto) = (ancho.clamp(1, 8192), alto.clamp(1, 8192));
         let n = ancho as usize * alto as usize;
         if contenido.pixeles.len() != n {
@@ -222,6 +301,7 @@ impl Consola {
         let (columnas, filas) = self.rejilla.tamano();
         let cursor = self.rejilla.cursor();
         let forma = self.rejilla.forma_cursor();
+        let elegido = self.elegido();
         let (w, h) = (8 * escala, 16 * escala);
         // Primero los fondos: un carácter ancho invade la celda siguiente.
         for pasada in 0..2 {
@@ -229,6 +309,10 @@ impl Consola {
                 for c in 0..columnas {
                     let mut celda = self.rejilla.celda(c, f);
                     let (x, y) = (c as i32 * w, f as i32 * h);
+                    let aqui = (self.rejilla.linea(f), c);
+                    if elegido.is_some_and(|(a, b)| aqui >= a && aqui <= b) {
+                        celda.fondo = realce;
+                    }
                     if cursor == Some((c, f)) && forma == FormaCursor::Bloque {
                         match puesto {
                             Some(k) => (celda.frente, celda.fondo) = (v.cursor_texto.unwrap_or(celda.fondo), k),

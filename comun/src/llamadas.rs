@@ -1118,6 +1118,8 @@ pub struct ArgumentosProceso {
     /// Zona huésped en entradas del nivel superior de la tabla de páginas
     /// (cada una cubre 512 GiB): `[ranura_inicio, ranura_fin)` dentro de 0..256.
     /// Ambas en 0 = la mitad baja del espacio de usuario (`disposicion::HUESPED_FIN`).
+    /// Con el inicio mayor que el fin dan la vuelta: la zona huésped es
+    /// `[0, ranura_fin)` y `[ranura_inicio, 256)`, y la anfitriona queda en medio.
     pub ranura_huesped_inicio: u32,
     pub ranura_huesped_fin: u32,
 }

@@ -5,7 +5,7 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
 use core::fmt::Write;
@@ -498,6 +498,25 @@ fn ajuste_oom(q: Quien, factor: i32) -> NodoV {
     )
 }
 
+/// Qué zonas irían en un volcado: nueve bits, en hexadecimal, decimal u octal
+/// como se escriban.
+fn filtro_volcado(q: Quien) -> NodoV {
+    NodoV::escribible(
+        0o644,
+        move |_| Ok(format!("{:08x}\n", q.proceso()?.filtro_volcado.load(Relaxed)).into_bytes()),
+        move |_, datos| {
+            let t = core::str::from_utf8(datos).map_err(|_| Errno::EINVAL)?.trim();
+            let n = match (t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")), t.strip_prefix('0')) {
+                (Some(x), _) => u32::from_str_radix(x, 16),
+                (None, Some(x)) if !x.is_empty() => u32::from_str_radix(x, 8),
+                _ => t.parse(),
+            };
+            q.proceso()?.filtro_volcado.store(n.map_err(|_| Errno::EINVAL)? & 0x1ff, Relaxed);
+            Ok(())
+        },
+    )
+}
+
 fn loginuid_escribible(q: Quien) -> NodoV {
     NodoV::escribible(
         0o644,
@@ -527,6 +546,38 @@ pub(super) fn atributo() -> NodoV {
     NodoV::escribible(0o666, |_| Err(Errno::EINVAL), |_, _| Err(Errno::EINVAL))
 }
 
+/// `sched`, con lo que el núcleo cuenta de verdad.
+fn sched(q: Quien, p: &Arc<Proceso>) -> Res<String> {
+    let h = q.hilo()?;
+    let c = cuentas(q, p);
+    let (politica, real) = h.planificacion.tomar().politica_y_prioridad();
+    let prioridad = if real > 0 { 99 - real } else { 120 + h.nice.load(Relaxed) };
+    let corrido = c.usuario.saturating_add(c.sistema);
+    let mut s = format!(
+        "{} ({}, #threads: {})\n{}\n",
+        nombre_de(q, p),
+        q.visto(if q.de_hilo { q.tid } else { q.pid }),
+        p.hilos.tomar().len().max(1),
+        "-".repeat(67),
+    );
+    let _ = writeln!(s, "{:<45}:{:>14}.{:06}", "se.sum_exec_runtime", corrido / 1_000_000, corrido % 1_000_000);
+    for (nombre, valor) in [("nr_switches", c.cambios as i64), ("policy", i64::from(politica)), ("prio", i64::from(prioridad))] {
+        let _ = writeln!(s, "{nombre:<45}:{valor:>21}");
+    }
+    Ok(s)
+}
+
+/// `syscall`: solo se sabe de un hilo que está corriendo el programa. La
+/// llamada y los registros de uno que espera no se ven desde fuera.
+fn syscall(q: Quien, p: &Arc<Proceso>) -> Res<String> {
+    let h = q.en(p).ok_or(Errno::ESRCH)?;
+    if h.en_programa.load(Relaxed) && cuentas_hilo(&h).corriendo {
+        Ok(String::from("running\n"))
+    } else {
+        Err(Errno::EAGAIN)
+    }
+}
+
 // --- Enlaces -----------------------------------------------------------------
 
 fn texto_de(l: &Lugar) -> Vec<u8> {
@@ -554,7 +605,15 @@ fn lugar_de_rutas(q: Quien, raiz: bool) -> NodoV {
         let r = q.hilo()?.rutas();
         Ok(if raiz { r.raiz_preguntada() } else { r.actual_preguntado() })
     };
-    NodoV::magico(0o777, move |_| lugar().map(|l| texto_de(&l)), move |_| lugar()).privado(q.pid)
+    let texto = move |h: &Hilo| {
+        let l = lugar()?;
+        let mut t = texto_de(&l);
+        if l.borrado(h) {
+            t.extend_from_slice(b" (deleted)");
+        }
+        Ok(t)
+    };
+    NodoV::magico(0o777, texto, move |_| lugar()).privado(q.pid)
 }
 
 /// El nodo de algo abierto que no tiene ruta (tubería, socket, `memfd`).
@@ -770,6 +829,57 @@ fn desfases(q: Quien) -> NodoV {
     )
 }
 
+struct Paginas {
+    q: Quien,
+}
+
+impl Archivo for Paginas {
+    fn leer(&self, _h: &Hilo, posicion: u64, d: &mut Destino<'_>, _espera: bool) -> Res<usize> {
+        if posicion % 8 != 0 || d.restante() % 8 != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let memoria = self.q.memoria()?;
+        let mut entradas = [0u64; 128];
+        let mut trozo = [0u8; 1024];
+        let mut hechos = 0usize;
+        while d.restante() > 0 {
+            let primera = (posicion + hechos as u64) / 8;
+            let quedan = (crate::memoria::zonas::TOPE / 4096).saturating_sub(primera);
+            let n = (d.restante() / 8).min(entradas.len()).min(quedan.min(128) as usize);
+            if n == 0 {
+                break;
+            }
+            memoria.paginas(primera, &mut entradas[..n]);
+            for (octetos, e) in trozo.chunks_exact_mut(8).zip(&entradas[..n]) {
+                octetos.copy_from_slice(&e.to_le_bytes());
+            }
+            hechos += d.poner(&trozo[..n * 8])?;
+        }
+        Ok(hechos)
+    }
+
+    fn posicionable(&self) -> bool {
+        true
+    }
+
+    fn estado(&self, _h: &Hilo) -> Res<Estado> {
+        let (uid, gid) = duenos(&*self.q.proceso()?);
+        Ok(Estado { aparato: 0x17, modo: modo::REGULAR | 0o400, enlaces: 1, dueno: uid, grupo: gid, ..Estado::default() })
+    }
+
+    fn nombre(&self) -> String {
+        format!("/proc/{}/pagemap", self.q.pid)
+    }
+
+    fn como_cualquiera(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn pagemap(q: Quien) -> NodoV {
+    NodoV::especial(modo::REGULAR | 0o400, 0, 0, move |_, _| Ok(Arc::new(Paginas { q }))).privado(q.pid)
+}
+
 // --- Las carpetas ------------------------------------------------------------
 
 /// `net/`: lo que `red` sepa dar.
@@ -802,7 +912,7 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
     let p = q.proceso()?;
     let (uid, gid) = duenos(&p);
     let mut a = Arbol::default();
-    let lista: [(&str, NodoV); 37] = [
+    let lista: [(&str, NodoV); 40] = [
         ("attr/current", atributo()),
         ("auxv", bytes(q, 0o400, |p| p.auxv.tomar().clone()).privado(q.pid)),
         ("cgroup", NodoV::fijo(0o444, "0::/\n")),
@@ -819,6 +929,9 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
         ("loginuid", loginuid_escribible(q)),
         ("maps", texto(q, 0o444, maps).privado(q.pid)),
         ("mem", mem(q)),
+        ("pagemap", pagemap(q)),
+        ("sched", texto(q, 0o444, sched)),
+        ("syscall", secreto(q, syscall)),
         ("mountinfo", texto(q, 0o444, mountinfo)),
         ("mounts", texto(q, 0o444, mounts)),
         ("net", NodoV::carpeta(Red, 0o555)),
@@ -839,7 +952,7 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
         ("schedstat", texto(q, 0o444, |q, p| Ok(format!("{} 0 {}\n", cuentas(q, p).usuario, cuentas(q, p).cambios)))),
         ("timens_offsets", desfases(q)),
         ("timerslack_ns", NodoV::fijo(0o444, "50000\n")),
-        ("coredump_filter", NodoV::fijo(0o444, "00000033\n")),
+        ("coredump_filter", filtro_volcado(q)),
     ];
     for (nombre, nodo) in lista {
         a.poner(nombre, nodo.de(uid, gid));
@@ -853,6 +966,8 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
 /// `<pid>/` y `<pid>/task/<tid>/`.
 struct DeProceso {
     q: Quien,
+    /// El de cuando se buscó: otro puede heredar su número.
+    de: Weak<Proceso>,
 }
 
 impl Carpeta for DeProceso {
@@ -872,6 +987,10 @@ impl Carpeta for DeProceso {
         contenido(self.q)?.buscar(h, nombre)
     }
 
+    fn proceso(&self) -> Option<Arc<Proceso>> {
+        if self.q.de_hilo { None } else { self.de.upgrade() }
+    }
+
     fn carpetas(&self) -> usize {
         // `attr`, `fd`, `fdinfo`, `net` y `ns`, y `task` en la del proceso.
         5 + usize::from(!self.q.de_hilo)
@@ -879,8 +998,9 @@ impl Carpeta for DeProceso {
 }
 
 fn carpeta_de(q: Quien) -> Res<NodoV> {
-    let (uid, gid) = duenos(&*q.proceso()?);
-    Ok(NodoV::carpeta(DeProceso { q }, 0o555).de(uid, gid))
+    let p = q.proceso()?;
+    let (uid, gid) = duenos(&*p);
+    Ok(NodoV::carpeta(DeProceso { q, de: Arc::downgrade(&p) }, 0o555).de(uid, gid))
 }
 
 struct Hilos {

@@ -82,7 +82,7 @@ fn abortar(h: &Hilo, dir: u64, firma: u32) -> Res<()> {
     let [version, inicio, largo, salida] = usuario::leer::<[u64; 4]>(seccion)?;
     // SEGURIDAD: en el propio hilo; la referencia no sale de aquí.
     let r = &mut unsafe { h.propio() }.huesped.registros;
-    if version as u32 != 0 || inicio.checked_add(largo).is_none_or(|f| f > usuario::FIN) || salida >= usuario::FIN {
+    if version as u32 != 0 || usuario::comprobar(inicio, largo as usize).is_err() || usuario::tramo(salida).is_none() {
         return Err(Errno::EINVAL);
     }
     if salida.wrapping_sub(inicio) < largo {

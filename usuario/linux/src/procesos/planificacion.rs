@@ -53,6 +53,13 @@ pub struct Planificacion {
     plazos: [u64; 3],
 }
 
+impl Planificacion {
+    /// La política y la prioridad de tiempo real (`/proc/<pid>/sched`).
+    pub fn politica_y_prioridad(&self) -> (i32, i32) {
+        (self.politica, self.prioridad)
+    }
+}
+
 /// Pone en el hilo del núcleo lo que `h` tiene pedido.
 pub fn aplicar(h: &Hilo) {
     let p = h.planificacion.tomar().clone();

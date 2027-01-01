@@ -217,7 +217,7 @@ por el código de salida del hijo.
   `HuespedEntrar`, huésped que ejecuta y hace `syscall`, excepciones #UD y #PF
   del huésped, `HuespedExpulsar` desde otro hilo, tiempo en modo huésped.
   Después lanza una copia de `inicio` (`prueba-huesped.elf` en el paquete) con
-  `lanzar_con` y huésped en 0..252; esa copia corre `huesped/adentro.rs` y manda
+  `lanzar_con` y huésped en 252..248; esa copia corre `huesped/adentro.rs` y manda
   cada resultado por un canal: carga, manijas compartidas, futex y donación
   entre procesos, fin de un proceso, `hilo::crear_en`, `RangoReparo` sobre la
   zona huésped, copia al escribir (cadena, procesos hijos, escritores a la vez),

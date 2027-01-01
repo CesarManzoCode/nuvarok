@@ -99,6 +99,8 @@ pub struct Proceso {
     pub auxv: Mutex<Vec<u8>>,
     /// `oom_score_adj` y `loginuid` (`u32::MAX` = sin fijar); los heredan los hijos.
     pub ajuste_oom: AtomicI32,
+    /// `coredump_filter`; también se hereda.
+    pub filtro_volcado: AtomicU32,
     pub uid_inicio: AtomicU32,
     pub es: ContadoresEs,
 }
@@ -161,6 +163,7 @@ impl Proceso {
             saliendo: Mutex::new(None),
             auxv: Mutex::new(Vec::new()),
             ajuste_oom: AtomicI32::new(0),
+            filtro_volcado: AtomicU32::new(0x33),
             uid_inicio: AtomicU32::new(u32::MAX),
             es: ContadoresEs::default(),
         })

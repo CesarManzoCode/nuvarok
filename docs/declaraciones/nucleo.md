@@ -187,7 +187,8 @@ todavía no tienen declaración propia. Los nombres son exactos.
 
 ### Memoria, segunda mitad
 - `ObjetoMemoria` (implementa `Objeto`), `Espacio` (implementa `Objeto`), `Paginador`.
-- `Espacio::nuevo(con_huesped: Option<(u32, u32)>) -> Result<Arc<Espacio>, Error>`,
+- `Espacio::nuevo(con_huesped: Option<(u32, u32)>) -> Result<Arc<Espacio>, Error>` (ranuras `[inicio, fin)` de la zona huésped;
+  con inicio mayor que fin dan la vuelta y la anfitriona queda en medio),
   `Espacio::activar_en_esta_cpu(&self, huesped: bool)` (carga CR3 con PCID: raíz unificada o raíz huésped),
   `Espacio::desactivar_en_esta_cpu(&self)`, `mapear(...)`, `desmapear`, `proteger`, `consultar`,
   `leer(dir, &mut [u8])`, `escribir(dir, &[u8])` (para depuradores, sin pasar por el espacio actual).

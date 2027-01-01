@@ -12,11 +12,19 @@ use core::mem::{MaybeUninit, size_of};
 
 use crate::errno::{Errno, Res};
 
-/// Fin de lo que un programa puede tener (`TASK_SIZE`): las ranuras 0..252 de
-/// la tabla de páginas. Lo demás es de la personalidad.
-pub const FIN: u64 = 252 << 39;
 /// Ranuras huésped con que se crea cada proceso del núcleo.
-pub const RANURAS: (u32, u32) = (0, 252);
+pub use entorno::linux::RANURAS;
+
+/// Fin de lo que un programa puede tener, el `TASK_SIZE` de Linux.
+pub const FIN: u64 = 0x7fff_ffff_f000;
+/// Lo que no es del programa aunque esté antes de `FIN`: la personalidad y,
+/// pegadas debajo, sus dos páginas de la zona huésped.
+const HUECO: (u64, u64) = (PAGINAS_PROPIAS, (RANURAS.0 as u64) << 39);
+/// Dos páginas de la zona huésped que usa la personalidad (`memoria`).
+pub const PAGINAS_PROPIAS: u64 = ((RANURAS.1 as u64) << 39) - 2 * 4096;
+/// Los tramos del programa, de abajo arriba.
+pub const TRAMOS: [(u64, u64); 2] = [(0, HUECO.0), (HUECO.1, FIN)];
+const _: () = assert!(HUECO.0 < HUECO.1 && HUECO.1 < FIN);
 
 /// Tipos que se copian byte a byte: sin relleno que filtre memoria de la
 /// personalidad ni valores inválidos.
@@ -32,12 +40,30 @@ planos!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize);
 // SEGURIDAD: arreglo de planos, sin relleno entre elementos.
 unsafe impl<T: Plano, const N: usize> Plano for [T; N] {}
 
-/// `[dir, dir + largo)` cae entero en la zona del programa.
+/// El tramo del programa donde está `dir`. Es la única frontera entre él y la
+/// personalidad: todo lo que mira una dirección suya pasa por aquí.
+pub fn tramo(dir: u64) -> Option<(u64, u64)> {
+    TRAMOS.into_iter().find(|t| (t.0..t.1).contains(&dir))
+}
+
+/// `[dir, dir + largo)` cae entero en un tramo del programa.
 pub fn comprobar(dir: u64, largo: usize) -> Res<()> {
-    match dir.checked_add(largo as u64) {
-        Some(fin) if fin <= FIN => Ok(()),
-        _ => Err(Errno::EFAULT),
-    }
+    let cabe = match tramo(dir) {
+        Some((_, fin)) => largo as u64 <= fin - dir,
+        // Nada, justo al final.
+        None => dir == FIN && largo == 0,
+    };
+    if cabe { Ok(()) } else { Err(Errno::EFAULT) }
+}
+
+/// `[a, b)` cae entero en un tramo del programa.
+pub fn cabe(a: u64, b: u64) -> bool {
+    a <= b && comprobar(a, (b - a) as usize).is_ok()
+}
+
+/// Cuántos de `largo` bytes desde `dir` son del programa.
+fn hasta_el_borde(dir: u64, largo: usize) -> usize {
+    tramo(dir).map_or(0, |(_, fin)| largo.min((fin - dir) as usize))
 }
 
 /// Registra el reparo de las copias en el proceso del núcleo actual. Lo llama
@@ -46,7 +72,7 @@ pub use crate::procesos::copia::registrar_reparo;
 
 /// Copia de la memoria del programa; devuelve cuántos bytes pudo.
 pub fn leer_hasta(dir: u64, destino: &mut [u8]) -> usize {
-    let largo = destino.len().min(FIN.saturating_sub(dir) as usize);
+    let largo = hasta_el_borde(dir, destino.len());
     // SEGURIDAD: el destino es nuestro y mide `largo` o más; el origen está en
     // la zona del programa y sus fallos salen por el reparo.
     unsafe { crate::procesos::copia::copiar(destino.as_mut_ptr(), dir as *const u8, largo) }
@@ -54,7 +80,7 @@ pub fn leer_hasta(dir: u64, destino: &mut [u8]) -> usize {
 
 /// Copia a la memoria del programa; devuelve cuántos bytes pudo.
 pub fn escribir_hasta(dir: u64, origen: &[u8]) -> usize {
-    let largo = origen.len().min(FIN.saturating_sub(dir) as usize);
+    let largo = hasta_el_borde(dir, origen.len());
     // SEGURIDAD: el origen es nuestro; el destino está en la zona del programa,
     // donde no vive nada de la personalidad, y sus fallos salen por el reparo.
     unsafe { crate::procesos::copia::copiar(dir as *mut u8, origen.as_ptr(), largo) }

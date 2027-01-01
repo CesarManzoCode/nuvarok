@@ -13,6 +13,7 @@ use crate::archivo::Mapeable;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::sistema::limite;
+use crate::usuario;
 
 /// Lo que se intentaba.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +144,10 @@ impl EspacioLinux {
         let Some(z) = zonas.siguiente(pagina).filter(|z| z.es(clase::CRECE)).cloned() else {
             return Arreglo::SinMapear;
         };
+        // Entre las dos no puede estar la personalidad.
+        let Some((suelo, _)) = usuario::tramo(pagina).filter(|_| usuario::cabe(pagina, z.fin)) else {
+            return Arreglo::SinMapear;
+        };
         if z.fin - pagina > limite_pila || pagina < super::zonas::MINIMA {
             return Arreglo::SinMapear;
         }
@@ -150,6 +155,7 @@ impl EspacioLinux {
         let piso = zonas.anterior(pagina + 1).map_or(super::zonas::MINIMA, |b| {
             if b.es(clase::CRECE) { b.fin } else { b.fin.saturating_add(GUARDA_PILA) }
         });
+        let piso = piso.max(suelo);
         if pagina < piso {
             return Arreglo::SinMapear;
         }
@@ -260,7 +266,7 @@ pub fn atender(h: &Hilo) -> Res<()> {
     // SEGURIDAD: lo llama el propio hilo desde su bucle, sin otra referencia viva.
     let e: &mut EstadoHuesped = unsafe { &mut h.propio().huesped };
     let acceso = Acceso::de_codigo(e.codigo_error);
-    if e.direccion_fallo >= crate::usuario::FIN {
+    if usuario::tramo(e.direccion_fallo).is_none() {
         e.motivo_fallo = motivo_fallo::NO_MAPEADO;
         return Err(Errno::EFAULT);
     }

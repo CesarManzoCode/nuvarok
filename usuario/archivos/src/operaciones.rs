@@ -13,9 +13,10 @@ use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, derechos};
 use nv::{Error, Memoria, Puerto};
 use comun::archivos::{
-    Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, Nodo, NodoNuevo, Permisos, TipoNodo,
+    Acceso, Aparato, Atributos, CambioTramo, Cambios, Capacidades, Credencial, ErrorArchivos, Nodo, NodoNuevo, Permisos, TipoNodo,
     comprobar_cambios, comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
     comprobar_quitar_entrada, puede_crear_entrada, puede_enlazar,
+    puede_cambiar_permisos,
 };
 use comun::bloques::ErrorBloques;
 
@@ -55,6 +56,24 @@ impl Servicio {
         Ok(conexion.archivos.get_mut(&id).ok_or(Error::ManijaInvalida)?)
     }
 
+    /// Si `nombre` se puede crear en `dir`, de atributos `da`. Como en Linux, que
+    /// ya esté gana al montaje de solo lectura y a la falta de permiso (E-481).
+    fn exigir_lugar(&mut self, c: &Ctx, dir: Ubicacion, da: &Atributos, nombre: &[u8]) -> Result<(), ErrorArchivos> {
+        comprobar_nombre(nombre)?;
+        if da.tipo != TipoNodo::Directorio {
+            return Err(ErrorArchivos::NoEsDirectorio);
+        }
+        let credencial = c.para(dir.montaje);
+        let falta = match self.comprobar_escritura(dir.montaje) {
+            Err(e) => e,
+            Ok(()) if !puede_crear_entrada(da, &credencial) => ErrorArchivos::SinPermiso,
+            // Si ya está lo dice el sistema de archivos al crearlo.
+            Ok(()) => return Ok(()),
+        };
+        let esta = permite(da, &credencial, Acceso::EJECUTAR) && self.buscar_en(dir, nombre).is_ok();
+        Err(if esta { ErrorArchivos::YaExiste } else { falta })
+    }
+
     /// Crea un nodo en `dir` para la credencial de la conexión.
     pub(crate) fn crear_nodo(
         &mut self,
@@ -64,15 +83,8 @@ impl Servicio {
         tipo: TipoNodo,
         permisos: Permisos,
     ) -> Result<Ubicacion, ErrorArchivos> {
-        comprobar_nombre(nombre)?;
-        self.comprobar_escritura(dir.montaje)?;
         let da = self.atributos_en(dir)?;
-        if da.tipo != TipoNodo::Directorio {
-            return Err(ErrorArchivos::NoEsDirectorio);
-        }
-        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
-            return Err(ErrorArchivos::SinPermiso);
-        }
+        self.exigir_lugar(c, dir, &da, nombre)?;
         let (dueno, grupo, perm) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), tipo, permisos);
         let vid = self.volumen_de(dir.montaje)?;
         let h = self.hora;
@@ -457,20 +469,14 @@ impl Servicio {
         let Some((dir, nombre, barra)) = self.resolver_padre(c, base, &ruta)? else {
             return Err(ErrorArchivos::YaExiste.into());
         };
-        if es_aparato && !c.para(dir.montaje).todos_los_permisos {
-            return Err(ErrorArchivos::NoPermitido.into());
-        }
         if barra {
             return Err(ErrorArchivos::NoExiste.into());
         }
-        comprobar_nombre(&nombre)?;
-        self.comprobar_escritura(dir.montaje)?;
         let da = self.atributos_en(dir)?;
-        if da.tipo != TipoNodo::Directorio {
-            return Err(ErrorArchivos::NoEsDirectorio.into());
-        }
-        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
+        self.exigir_lugar(c, dir, &da, &nombre)?;
+        if es_aparato && !c.para(dir.montaje).todos_los_permisos {
+            let esta = self.buscar_en(dir, &nombre).is_ok();
+            return Err(if esta { ErrorArchivos::YaExiste } else { ErrorArchivos::NoPermitido }.into());
         }
         let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
         let (dueno, grupo, permisos) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), tipo, permisos);
@@ -738,6 +744,81 @@ impl Servicio {
         Ok(Salida::con_a(nueva as u64))
     }
 
+    pub(crate) fn op_buscar_datos(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        let (vid, nodo, regular) = {
+            let f = self.archivo(c, p.manija)?;
+            (f.volumen, f.ubicacion.nodo, f.regular)
+        };
+        if !regular {
+            return Err(ErrorArchivos::ArgumentoInvalido.into());
+        }
+        // Lo escrito en un mapeo pasa antes a la caché, donde queda sucio.
+        self.sincronizar_mapeos_de(vid, nodo);
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let hallado = self.paginas.buscar_datos(vid, vol.volumen.como_sistema(), nodo, p.a, p.opciones != 0)?;
+        let mut s = Salida::con_a(hallado.unwrap_or(0));
+        s.respuesta.b = u64::from(hallado.is_some());
+        Ok(s)
+    }
+
+    pub(crate) fn op_cambiar_tramo(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        let (u, vid, escribe, regular) = {
+            let f = self.archivo(c, p.manija)?;
+            (f.ubicacion, f.volumen, f.escribir, f.regular)
+        };
+        if !escribe || !regular {
+            return Err(ErrorArchivos::ArgumentoInvalido.into());
+        }
+        let cambio = match p.opciones {
+            0 => CambioTramo::Perforar,
+            1 => CambioTramo::Quitar,
+            2 => CambioTramo::Insertar,
+            _ => return Err(ErrorArchivos::ArgumentoInvalido.into()),
+        };
+        self.comprobar_escritura(u.montaje)?;
+        // Todo lo pendiente va antes al formato: lo que este mueve es lo de ahora.
+        self.vaciar_nodo_completo(vid, u.nodo)?;
+        let h = self.hora;
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let fs = vol.volumen.como_sistema();
+        fs.poner_hora(h);
+        fs.poner_credencial(Some(c.para(u.montaje)));
+        fs.cambiar_tramo(u.nodo, cambio, p.a, p.b)?;
+        // La copia de la caché y de los mapeos ya no vale.
+        self.paginas.olvidar_nodo(vid, u.nodo);
+        let tamano = self.atributos_en(u)?.tamano;
+        self.ajustar_mapeos_de(vid, u.nodo, tamano, true);
+        let largo = if cambio == CambioTramo::Perforar { p.b } else { u64::MAX };
+        self.invalidar_mapeos_rango(vid, u.nodo, p.a, largo);
+        Ok(Salida::con_a(tamano))
+    }
+
+    pub(crate) fn op_banderas(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        let (u, vid) = {
+            let f = self.archivo(c, p.manija)?;
+            (f.ubicacion, f.volumen)
+        };
+        if p.opciones != 0 {
+            self.comprobar_escritura(u.montaje)?;
+            let a = self.atributos_en(u)?;
+            if !puede_cambiar_permisos(&a, &c.para(u.montaje)) {
+                return Err(ErrorArchivos::NoPermitido.into());
+            }
+        }
+        let h = self.hora;
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let fs = vol.volumen.como_sistema();
+        if p.opciones != 0 {
+            fs.poner_hora(h);
+            fs.poner_credencial(Some(c.para(u.montaje)));
+            fs.fijar_banderas(u.nodo, p.a as u32)?;
+        }
+        let (banderas, proyecto) = fs.banderas(u.nodo)?;
+        let mut s = Salida::con_a(u64::from(banderas));
+        s.respuesta.b = u64::from(proyecto);
+        Ok(s)
+    }
+
     // ---- Atributos -------------------------------------------------------
 
     fn salida_atributos(a: &Atributos) -> Salida {
@@ -902,15 +983,8 @@ impl Servicio {
         let Some((dir, nombre, _)) = self.resolver_padre(c, base, &ruta)? else {
             return Err(ErrorArchivos::YaExiste.into());
         };
-        comprobar_nombre(&nombre)?;
-        self.comprobar_escritura(dir.montaje)?;
         let da = self.atributos_en(dir)?;
-        if da.tipo != TipoNodo::Directorio {
-            return Err(ErrorArchivos::NoEsDirectorio.into());
-        }
-        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
+        self.exigir_lugar(c, dir, &da, &nombre)?;
         let (dueno, grupo, _) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), TipoNodo::EnlaceSimbolico, Permisos::RWX);
         let vid = self.volumen_de(dir.montaje)?;
         let h = self.hora;
@@ -952,14 +1026,21 @@ impl Servicio {
             self.resolver(c, base_e, &existente, false)?
         };
         let ao = self.atributos_en(origen)?;
-        if ao.tipo == TipoNodo::Directorio {
-            return Err(ErrorArchivos::EsDirectorio.into());
-        }
         let Some((dir, nombre, _)) = self.resolver_padre(c, base_n, &nueva)? else {
             return Err(ErrorArchivos::YaExiste.into());
         };
-        comprobar_nombre(&nombre)?;
-        self.comprobar_escritura(dir.montaje)?;
+        let da = self.atributos_en(dir)?;
+        let lugar = self.exigir_lugar(c, dir, &da, &nombre);
+        // Falta el permiso de escritura: se dice después de lo que sigue.
+        if !matches!(lugar, Err(ErrorArchivos::SinPermiso)) {
+            lugar?;
+            if self.buscar_en(dir, &nombre).is_ok() {
+                return Err(ErrorArchivos::YaExiste.into());
+            }
+        }
+        if ao.tipo == TipoNodo::Directorio {
+            return Err(ErrorArchivos::EsDirectorio.into());
+        }
         let (vo, vd) = (self.volumen_de(origen.montaje)?, self.volumen_de(dir.montaje)?);
         if vo != vd || c.cruza(origen.montaje, dir.montaje) {
             return Err(ErrorArchivos::CruceDeVolumenes.into());
@@ -967,13 +1048,7 @@ impl Servicio {
         if !puede_enlazar(&ao, &c.para(origen.montaje)) {
             return Err(ErrorArchivos::NoPermitido.into());
         }
-        let da = self.atributos_en(dir)?;
-        if da.tipo != TipoNodo::Directorio {
-            return Err(ErrorArchivos::NoEsDirectorio.into());
-        }
-        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
+        lugar?;
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vo).ok_or(ErrorArchivos::NodoInvalido)?;
         if !vol.caps.contiene(Capacidades::ENLACES_DUROS) {

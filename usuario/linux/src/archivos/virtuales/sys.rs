@@ -171,9 +171,22 @@ pub fn raiz_cgroup() -> NodoV {
     NodoV::carpeta(a.entradas(), 0o555).en_volumen(magia::CGROUP2)
 }
 
+/// Si el reloj que usa el sistema es el TSC. Solo se sabe cuando la página de
+/// tiempo lo da por bueno: si no, puede ser el TSC, el HPET u otro.
+fn reloj_tsc() -> bool {
+    // SEGURIDAD: el núcleo escribe el campo; se lee de una vez.
+    biblioteca::tiempo::pagina().is_some_and(|p| unsafe { core::ptr::read_volatile(&raw const p.tsc_confiable) } != 0)
+}
+
 pub fn raiz() -> NodoV {
     let mut a = Arbol::default();
     procesadores(&mut a);
+    if reloj_tsc() {
+        let reloj = "devices/system/clocksource/clocksource0";
+        for nombre in ["current_clocksource", "available_clocksource"] {
+            fijo(&mut a, &format!("{reloj}/{nombre}"), "tsc");
+        }
+    }
     for vacia in [
         "bus", "dev/char", "devices/virtual", "firmware", "module", "class/power_supply", "class/thermal", "class/input",
         "class/sound", "class/tty",

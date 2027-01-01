@@ -25,11 +25,12 @@ use archivos::cliente::Resuelto;
 use archivos::versiones::Version;
 use archivos::protocolo::{ErrorServicio, MAX_DATOS, abrir, cambiar, enlazar, extendido, renombrar, resolver};
 use biblioteca as nv;
-use comun::archivos::{Atributos, Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
+use comun::archivos::{Atributos, CambioTramo, Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
 use nv::Memoria;
 use nv::interfaz::mapeo;
 use nv::sinc::Mutex;
 
+use super::banderas;
 use super::rutas::{Par, debajo_de, trasladar};
 use crate::archivo::{
     Archivo, CambioEstado, Entrada, Estado, EstadoVolumen, Mapeable, Marca, Nodo, modo, numero_aparato, o,
@@ -1020,21 +1021,18 @@ impl Archivo for RealAbierto {
         true
     }
 
-    fn buscar_posicion(&self, h: &Hilo, _actual: u64, desplazamiento: i64, desde: u32) -> Option<Res<u64>> {
+    fn buscar_posicion(&self, _h: &Hilo, _actual: u64, desplazamiento: i64, desde: u32) -> Option<Res<u64>> {
         const DATOS: u32 = 3;
         const HUECO: u32 = 4;
         if desde != DATOS && desde != HUECO {
             return None;
         }
-        // El servicio no dice dónde están los huecos: todo el archivo son datos
-        // y el único hueco es el final.
-        let tamano = match self.estado(h) {
-            Ok(e) => e.tamano,
-            Err(e) => return Some(Err(e)),
-        };
         Some(match u64::try_from(desplazamiento) {
-            Ok(p) if p < tamano => Ok(if desde == DATOS { p } else { tamano }),
-            _ => Err(Errno::ENXIO),
+            Ok(p) => match self.manija.archivo().buscar_datos(p, desde == HUECO) {
+                Ok(hallado) => hallado.ok_or(Errno::ENXIO),
+                Err(e) => Err(errno(e)),
+            },
+            Err(_) => Err(Errno::ENXIO),
         })
     }
 
@@ -1099,7 +1097,18 @@ impl Archivo for RealAbierto {
         const CONSERVAR: u32 = 0x01;
         const PERFORAR: u32 = 0x02;
         const CEROS: u32 = 0x10;
+        const QUITAR: u32 = 0x08;
+        const INSERTAR: u32 = 0x20;
         let hasta = desde.checked_add(largo).ok_or(Errno::EFBIG)?;
+        // Quitar o abrir un tramo no se combina con nada.
+        if modo_pedido & (QUITAR | INSERTAR) != 0 {
+            let cambio = match modo_pedido {
+                QUITAR => CambioTramo::Quitar,
+                INSERTAR => CambioTramo::Insertar,
+                _ => return Err(Errno::EINVAL),
+            };
+            return self.manija.archivo().cambiar_tramo(cambio, desde, largo).map_err(errno);
+        }
         let tamano = self.estado(h)?.tamano;
         match modo_pedido {
             0 if hasta > tamano => {
@@ -1108,7 +1117,13 @@ impl Archivo for RealAbierto {
             // Reservar sin cambiar el tamaño no tiene nada que hacer: los
             // formatos asignan al escribir.
             0 | CONSERVAR => {}
-            m if m == PERFORAR | CONSERVAR => self.poner_ceros(desde, hasta.min(tamano))?,
+            m if m == PERFORAR | CONSERVAR => {
+                match self.manija.archivo().cambiar_tramo(CambioTramo::Perforar, desde, largo).map_err(errno) {
+                    // Donde no se sueltan bloques, el tramo queda en ceros.
+                    Err(Errno::EOPNOTSUPP) => self.poner_ceros(desde, hasta.min(tamano))?,
+                    r => r?,
+                }
+            }
             m if m & !CONSERVAR == CEROS => {
                 self.poner_ceros(desde, hasta.min(tamano))?;
                 if m & CONSERVAR == 0 && hasta > tamano {
@@ -1122,6 +1137,10 @@ impl Archivo for RealAbierto {
 
     fn banderas(&self, nuevas: u32) {
         self.banderas.store(nuevas, Ordering::Relaxed);
+    }
+
+    fn control(&self, h: &Hilo, orden: u32, argumento: u64) -> Res {
+        banderas::control(h, &self.manija, orden, argumento)
     }
 
     fn nombre(&self) -> String {

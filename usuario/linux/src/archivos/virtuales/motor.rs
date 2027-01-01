@@ -50,6 +50,18 @@ pub trait Carpeta: Send + Sync {
     fn carpetas(&self) -> usize {
         0
     }
+    /// El proceso del que es la carpeta (`/proc/<pid>`).
+    fn proceso(&self) -> Option<Arc<Proceso>> {
+        None
+    }
+}
+
+/// El proceso de una carpeta `/proc/<pid>` abierta: vale como su `pidfd` (E-484).
+pub fn proceso_de_carpeta(a: &dyn Archivo) -> Option<Arc<Proceso>> {
+    match &a.como_cualquiera().downcast_ref::<Abierta>()?.nodo.clase {
+        Clase::Carpeta(c) => c.proceso(),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]

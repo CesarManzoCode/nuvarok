@@ -321,6 +321,15 @@ impl Escritorio {
         }
     }
 
+    fn poner_portapapeles(&mut self, texto: String) {
+        if let Some(c) = &self.integracion
+            && let Err(e) = c.escribir(&Mensaje::Copiar(texto.clone()).escribir())
+        {
+            nv::eprintln!("escritorio: el anfitrión no recibió lo copiado: {}", e.nombre());
+        }
+        self.portapapeles = texto;
+    }
+
     fn aviso(&mut self, titulo: &str, cuerpo: &str) {
         nv::eprintln!("escritorio: {}: {}", titulo, cuerpo);
         self.avisos.poner(titulo, cuerpo, ahora());
@@ -372,12 +381,7 @@ impl Atender for Escritorio {
                 if texto.len() > MAX_RESPUESTA - 64 {
                     return Err(Fallo::nuevo(Error::ArgumentoInvalido, "el texto no cabe en el portapapeles"));
                 }
-                if let Some(c) = &self.integracion
-                    && let Err(e) = c.escribir(&Mensaje::Copiar(texto.clone()).escribir())
-                {
-                    nv::eprintln!("escritorio: el anfitrión no recibió lo copiado: {}", e.nombre());
-                }
-                self.portapapeles = texto;
+                self.poner_portapapeles(texto);
                 Ok(Contestacion::default())
             }
             orden::PEGAR => {
@@ -385,7 +389,11 @@ impl Atender for Escritorio {
                 r.texto(&self.portapapeles);
                 Ok(r.into())
             }
-            orden::AVISAR => self.atender_avisar(cuerpo, manijas),
+            orden::AVISAR => self.atender_avisar(programa, cuerpo, manijas),
+            orden::QUITAR_AVISO => {
+                self.avisos.quitar(cuerpo.u32()?, programa);
+                Ok(Contestacion::default())
+            }
             orden::SALIR => {
                 if self.cerrojo.is_some() {
                     return Err(Fallo::nuevo(Error::SinDerechos, "la sesión está bloqueada"));

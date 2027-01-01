@@ -319,7 +319,9 @@ fn pidfd_send_signal(h: &Hilo, fd: i32, s: i32, info: u64, banderas: u64) -> Res
         return Err(Errno::EINVAL);
     }
     let abierto = h.descriptores().obtener(fd)?;
-    let p = crate::eventos::proceso_de(&*abierto.archivo).ok_or(Errno::EBADF)?;
+    let p = crate::eventos::proceso_de(&*abierto.archivo)
+        .or_else(|| crate::archivos::virtuales::proceso_de_carpeta(&*abierto.archivo))
+        .ok_or(Errno::EBADF)?;
     if !TABLA.proceso(p.pid).is_some_and(|q| Arc::ptr_eq(&q, &p)) {
         return Err(Errno::ESRCH);
     }

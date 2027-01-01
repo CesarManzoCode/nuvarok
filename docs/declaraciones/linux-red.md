@@ -60,8 +60,9 @@ y `resolv.conf`. Los errores son los que da Linux.
   proceso de Linux, con una `Cola` que despierta. Conectar funciona por la ruta
   aunque no haya nodo; `crear_nodos_internos(hilo)` pone los nodos.
 
-Lo que falta para ver las conexiones: `NETLINK_SOCK_DIAG` da `EPROTONOSUPPORT`, y `ss` sale vacío aunque `/proc/net/tcp` las tenga; `TCP_INFO` dice cerrada la
-conexión que abrió el programa ([E-485](../errores/E-485.md)). `ip rule` y `tc qdisc` dan `EOPNOTSUPP`.
+**Ver las conexiones** (`netlink/diag.rs`, [E-485](../errores/E-485.md); 2026-12-31, escrito, sin probar en la máquina real): `NETLINK_SOCK_DIAG` lista TCP, UDP y locales, con filtro, para
+`ss`. Lo que falta: cerrar una conexión ajena (`SOCK_DESTROY`), la forma vieja (`TCPDIAG_GETSOCK`), el nodo de los locales, las que esperan en `TIME_WAIT`, lo detallado de TCP en otro espacio de
+red y filtrar por aparato, marca o `cgroup`. `ip rule` y `tc qdisc` dan `EOPNOTSUPP`.
 
 Lo que falta de los filtros: en TCP dan `ENOPROTOOPT` (los segmentos los ve el servicio); leerlo con `getsockopt`,
 `ENOPROTOOPT`; los que miran cabeceras de red o de enlace o atributos de netlink, `EINVAL`; `SO_ATTACH_BPF`, `ENOPROTOOPT`.

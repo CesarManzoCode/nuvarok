@@ -22,6 +22,7 @@ use nv::interfaz::{CLON_COPIA_AL_ESCRIBIR, OperacionMemoria, mapeo};
 use nv::sinc::Mutex;
 
 use crate::errno::{Errno, Res};
+use crate::usuario;
 
 pub mod fallos;
 pub mod llamadas;
@@ -35,9 +36,9 @@ pub use zonas::Zonas;
 use zonas::{MINIMA, Objeto, PAGINA, TOPE, Zona, clase, prot};
 
 /// Página con que `barrera` obliga a las demás CPU a ponerse al día.
-const PAGINA_BARRERA: u64 = TOPE + PAGINA;
+const PAGINA_BARRERA: u64 = usuario::PAGINAS_PROPIAS;
 /// Página donde se corre aparte una instrucción (`paso`).
-const PAGINA_APARTE: u64 = TOPE;
+const PAGINA_APARTE: u64 = usuario::PAGINAS_PROPIAS + PAGINA;
 /// Mapeos del núcleo de una misma zona a partir de los que se vuelve a juntar.
 const MUCHOS_TROZOS: u32 = 2048;
 
@@ -110,7 +111,7 @@ impl EspacioLinux {
         let anfitrion = nv::Proceso::actual().map_err(error_de)?;
         let grupo = &crate::contexto::contexto().grupo;
         let (proceso, espacio) =
-            nv::Proceso::crear_huesped(grupo, nombre, &anfitrion, crate::usuario::RANURAS).map_err(error_de)?;
+            nv::Proceso::crear_huesped(grupo, nombre, &anfitrion, usuario::RANURAS).map_err(error_de)?;
         Ok(EspacioLinux {
             id: SIGUIENTE.fetch_add(1, Ordering::Relaxed),
             proceso,
@@ -203,11 +204,14 @@ impl EspacioLinux {
     }
 
     fn mapear_parte(&self, z: &Zona, a: u64, b: u64) -> Res<()> {
+        if !usuario::cabe(a, b) {
+            return Err(Errno::ENOMEM);
+        }
         let desde = z.en_objeto(a);
         let hay = z.objeto.fin().saturating_sub(desde).min(b - a);
         if hay != 0 {
             let opciones = permisos_zona(z) | mapeo::ZONA_HUESPED | mapeo::FIJA_REEMPLAZAR;
-            // SEGURIDAD: es la zona del programa: nada de la personalidad vive
+            // SEGURIDAD: es la zona del programa (`cabe`): nada de la personalidad vive
             // ahí, y lo que se reemplaza es de esta misma zona o ya se sacó.
             unsafe { self.espacio.mapear(opciones, a, &z.objeto.memoria, desde, hay) }.map_err(error_de)?;
         }
@@ -217,13 +221,23 @@ impl EspacioLinux {
         Ok(())
     }
 
+    /// Quita lo del programa en `[a, b)`, que puede pasar por encima de la personalidad.
     fn quitar_nucleo(&self, a: u64, b: u64) -> Res<()> {
-        // SEGURIDAD: zona del programa: la personalidad no guarda referencias a ella.
-        unsafe { self.espacio.desmapear(a, b - a) }.map_err(error_de)
+        for (piso, fin) in usuario::TRAMOS {
+            let (i, f) = (a.max(piso).max(MINIMA), b.min(fin));
+            if i < f {
+                // SEGURIDAD: tramo del programa: la personalidad no guarda referencias a él.
+                unsafe { self.espacio.desmapear(i, f - i) }.map_err(error_de)?;
+            }
+        }
+        Ok(())
     }
 
     /// Pone los permisos de `z` en `[a, b)`, que es parte de ella.
     fn proteger_nucleo(&self, z: &Zona, a: u64, b: u64, permisos: u32) -> Res<()> {
+        if !usuario::cabe(a, b) {
+            return Err(Errno::ENOMEM);
+        }
         // SEGURIDAD: zona del programa: la personalidad no guarda referencias a ella.
         match unsafe { self.espacio.proteger(a, b - a, permisos) } {
             Ok(()) => Ok(()),
@@ -307,7 +321,11 @@ impl EspacioLinux {
             unsafe { self.espacio.mapear(opciones, PAGINA_BARRERA, &m, 0, PAGINA) }.map_err(error_de)?;
             *pagina = Some(m);
         }
-        crate::usuario::escribir(PAGINA_BARRERA, &1u32)?;
+        // SEGURIDAD: la página es de la zona huésped y se acaba de mapear con
+        // escritura; no es del programa, así que no pasa por `usuario`.
+        if unsafe { crate::procesos::copia::copiar(PAGINA_BARRERA as *mut u8, [1u8].as_ptr(), 1) } != 1 {
+            return Err(Errno::ENOMEM);
+        }
         // SEGURIDAD: la página es solo de esta función, con su candado tomado.
         unsafe {
             self.espacio.proteger(PAGINA_BARRERA, PAGINA, mapeo::LEER).map_err(error_de)?;

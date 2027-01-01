@@ -1137,6 +1137,11 @@ impl Nombre {
         self.dir.nodo.buscar(h, &self.nombre)?;
         Err(Errno::EEXIST)
     }
+
+    /// Lo que impide crearlo, salvo que ya esté: eso se dice antes (E-481).
+    fn si_falta<T>(&self, h: &Hilo, r: Res<T>) -> Res<T> {
+        r.map_err(|e| if self.dir.nodo.buscar(h, &self.nombre).is_ok() { Errno::EEXIST } else { e })
+    }
 }
 
 fn crear_directorio(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32) -> Res {
@@ -1144,9 +1149,9 @@ fn crear_directorio(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32) -> Res {
     if n.especial() || rutas::es_montaje(&n.dir, &n.ruta()) {
         return Err(Errno::EEXIST);
     }
-    modificable(n.dir.montaje.as_ref())?;
+    n.si_falta(h, modificable(n.dir.montaje.as_ref()))?;
     let mascara = h.rutas().mascara.load(Ordering::Relaxed);
-    landlock::al_crear(h, &n.dir, &n.nombre, modo::DIRECTORIO)?;
+    n.si_falta(h, landlock::al_crear(h, &n.dir, &n.nombre, modo::DIRECTORIO))?;
     n.dir.nodo.crear(h, &n.nombre, modo::DIRECTORIO | (modo_pedido & 0o1777 & !mascara), 0)?;
     avisar(n.dir.montaje.as_ref(), &n.dir.ruta, &n.nombre, en::CREADO | en::ES_DIRECTORIO, 0);
     Ok(0)
@@ -1164,9 +1169,9 @@ fn crear_nodo(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32, aparato: u64) -
         return Err(Errno::EEXIST);
     }
     n.sin_barra(h)?;
-    modificable(n.dir.montaje.as_ref())?;
+    n.si_falta(h, modificable(n.dir.montaje.as_ref()))?;
     let mascara = h.rutas().mascara.load(Ordering::Relaxed);
-    landlock::al_crear(h, &n.dir, &n.nombre, tipo)?;
+    n.si_falta(h, landlock::al_crear(h, &n.dir, &n.nombre, tipo))?;
     let (mayor, menor) = mayor_menor(aparato & 0xffff_ffff);
     n.dir.nodo.crear(h, &n.nombre, tipo | (modo_pedido & 0o7777 & !mascara), numero_aparato(mayor, menor))?;
     avisar(n.dir.montaje.as_ref(), &n.dir.ruta, &n.nombre, en::CREADO, 0);
@@ -1210,8 +1215,8 @@ fn crear_enlace(h: &Hilo, destino: u64, dirfd: i32, ruta: u64) -> Res {
         return Err(Errno::EEXIST);
     }
     n.sin_barra(h)?;
-    modificable(n.dir.montaje.as_ref())?;
-    landlock::al_crear(h, &n.dir, &n.nombre, modo::ENLACE)?;
+    n.si_falta(h, modificable(n.dir.montaje.as_ref()))?;
+    n.si_falta(h, landlock::al_crear(h, &n.dir, &n.nombre, modo::ENLACE))?;
     n.dir.nodo.crear_enlace(h, &n.nombre, &destino)?;
     avisar(n.dir.montaje.as_ref(), &n.dir.ruta, &n.nombre, en::CREADO, 0);
     Ok(0)
@@ -1229,19 +1234,15 @@ fn enlazar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u64,
     let origen = lugar_en(h, dirfd_viejo, viejo, sin_seguir | (banderas & AT_VACIA))?;
     let origen = para_comprobar(h, origen)?;
     let estado = origen.nodo.estado(h)?;
-    if estado.es(modo::DIRECTORIO) {
-        return Err(Errno::EPERM);
-    }
     let n = Nombre::leer(h, dirfd_nuevo, nuevo)?;
     if n.especial() || rutas::es_montaje(&n.dir, &n.ruta()) {
         return Err(Errno::EEXIST);
     }
     n.sin_barra(h)?;
-    if !mismo_montaje(&origen, &n.dir) {
-        return Err(Errno::EXDEV);
-    }
-    modificable(n.dir.montaje.as_ref())?;
-    landlock::al_enlazar(h, &origen, &estado, &n.dir, &n.nombre)?;
+    n.si_falta(h, modificable(n.dir.montaje.as_ref()))?;
+    n.si_falta(h, if mismo_montaje(&origen, &n.dir) { Ok(()) } else { Err(Errno::EXDEV) })?;
+    n.si_falta(h, if estado.es(modo::DIRECTORIO) { Err(Errno::EPERM) } else { Ok(()) })?;
+    n.si_falta(h, landlock::al_enlazar(h, &origen, &estado, &n.dir, &n.nombre))?;
     n.dir.nodo.enlazar(h, &n.nombre, &origen.nodo)?;
     avisar(n.dir.montaje.as_ref(), &n.dir.ruta, &n.nombre, en::CREADO, 0);
     avisar_en(&origen, en::ATRIBUTOS);
@@ -1422,7 +1423,11 @@ fn entradas(h: &Hilo, fd: i32, destino: u64, maximo: usize, nueva: bool) -> Res 
 
 fn directorio_actual(h: &Hilo, destino: u64, largo: u64) -> Res {
     let contexto = h.rutas();
-    let actual = contexto.actual_preguntado().ruta;
+    let actual = contexto.actual_preguntado();
+    if actual.borrado(h) {
+        return Err(Errno::ENOENT);
+    }
+    let actual = actual.ruta;
     let raiz = contexto.raiz_preguntada().ruta;
     let mut v: Vec<u8> = match debajo_de(&actual, &raiz) {
         Some(r) => reales::unir(b"/", r),

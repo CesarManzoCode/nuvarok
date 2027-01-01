@@ -11,21 +11,23 @@ use nv::Memoria;
 
 use crate::archivo::Abierto;
 use crate::errno::{Errno, Res};
-use crate::usuario::FIN;
+use crate::usuario;
 
 pub const PAGINA: u64 = 4096;
 /// Lo más bajo que un programa puede mapear (`vm.mmap_min_addr`).
 pub const MINIMA: u64 = 0x1_0000;
 /// Lo que queda libre debajo de una zona que crece hacia abajo.
 pub const GUARDA_PILA: u64 = 256 * PAGINA;
-/// Las dos últimas páginas son de la personalidad (`EspacioLinux::barrera` y
-/// las instrucciones que se corren aparte).
-pub const TOPE: u64 = FIN - 2 * PAGINA;
+/// Lo más alto que un programa puede mapear. En medio hay un hueco que no es
+/// suyo (`usuario::TRAMOS`): ninguna zona lo toca.
+pub const TOPE: u64 = usuario::FIN;
 /// Tamaño de un objeto anónimo con lugar para que la zona crezca a los lados.
 /// Las páginas se cuentan al tocarlas: el tamaño no cuesta.
 const HOLGADO: u64 = 256 << 30;
 /// Zonas más grandes que esto llevan un objeto a su medida.
 const MAYOR_HOLGADA: u64 = 64 << 30;
+/// Lo más que se le pide a un objeto; el núcleo no los da de más de 16 TiB.
+pub const MAYOR_OBJETO: u64 = 8 << 40;
 
 /// `PROT_*`.
 pub mod prot {
@@ -408,13 +410,26 @@ impl Zonas {
     /// El primer hueco de `largo` bajando desde `techo`, y el mayor de los
     /// que no alcanzaron.
     fn bajar(&self, techo: u64, largo: u64) -> (Option<u64>, u64) {
+        let mut salteado = 0;
+        for (piso, fin) in usuario::TRAMOS.into_iter().rev().filter(|t| t.0 < techo) {
+            let (dir, mayor) = self.bajar_en(piso.max(MINIMA), techo.min(fin), largo);
+            if dir.is_some() {
+                return (dir, salteado.max(mayor));
+            }
+            salteado = salteado.max(mayor);
+        }
+        (None, salteado)
+    }
+
+    /// Como `bajar`, sin pasar de `piso`.
+    fn bajar_en(&self, piso: u64, techo: u64, largo: u64) -> (Option<u64>, u64) {
         let mut arriba = techo;
         // La que empieza en el techo o después puede tener su guarda debajo.
         if let Some(z) = self.siguiente(techo.saturating_sub(1)) {
             arriba = arriba.min(Self::piso(z));
         }
         let mut salteado = 0;
-        for z in self.mapa.range(..techo).rev().map(|(_, z)| z) {
+        for z in self.mapa.range(..techo).rev().map(|(_, z)| z).take_while(|z| z.fin > piso) {
             let hueco = arriba.saturating_sub(z.fin);
             if hueco >= largo {
                 return (Some(arriba - largo), salteado);
@@ -423,8 +438,8 @@ impl Zonas {
             arriba = arriba.min(Self::piso(z));
         }
         match arriba.checked_sub(largo) {
-            Some(d) if d >= MINIMA => (Some(d), salteado),
-            _ => (None, salteado),
+            Some(d) if d >= piso => (Some(d), salteado),
+            _ => (None, salteado.max(arriba.saturating_sub(piso))),
         }
     }
 

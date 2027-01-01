@@ -42,7 +42,7 @@ pub mod orden {
     /// con texto aplicación, `u32` urgencia, textos categoría e icono, `i32`
     /// progreso (-1), texto etiqueta, `i32` milisegundos (-1), textos acciones
     /// `id=Rótulo`, `u32` el que reemplaza, y adjuntar el canal por el que se
-    /// dice la acción elegida → `u32` número.
+    /// dice la acción elegida y cuándo se cerró (`cierre_de_aviso`) → `u32` número.
     pub const AVISAR: u32 = 8;
     /// `u32` madre, `i32` x, `i32` y (desde la esquina del contenido de la
     /// madre), `u32` ancho, `u32` alto, `u32` `opcion::*`; adjunta el canal de
@@ -70,6 +70,8 @@ pub mod orden {
     /// Sale del escritorio; si hay más ventanas que la de quien lo pide, antes
     /// le pregunta a la persona. Contesta sin esperar a que decida.
     pub const SALIR: u32 = 17;
+    /// `u32` número: quita un aviso que puso este mismo programa. Si ya no está, nada.
+    pub const QUITAR_AVISO: u32 = 18;
 
     /// `u32` ventana, textos programa y distribución: de quién es una ventana de
     /// Linux (`WM_CLASS`, `app_id`). Es lo que miran las reglas.
@@ -88,6 +90,15 @@ pub mod orden {
     /// `u32` ventana, `u32` 0 o 1: mientras tenga el foco, los atajos del
     /// escritorio le llegan a ella (máquinas virtuales, escritorios remotos).
     pub const PEDIR_ATAJOS: u32 = 45;
+}
+
+/// Por qué se cerró un aviso.
+pub mod cierre_de_aviso {
+    pub const VENCIO: u32 = 1;
+    pub const LA_PERSONA: u32 = 2;
+    pub const EL_PROGRAMA: u32 = 3;
+    /// No cupo, o no se llegó a mostrar.
+    pub const OTRO: u32 = 4;
 }
 
 pub mod opcion {
@@ -449,8 +460,8 @@ impl Escritorio {
     }
 
     /// Un aviso con todo lo que puede llevar. Da su número, con el que otro lo
-    /// reemplaza. Por `respuesta` llega (`u32` número, texto) la acción que se
-    /// elija.
+    /// reemplaza. Por `respuesta` llega (`u32` número, texto, `u32`) la acción que
+    /// se elija, con un 0, o que se cerró: texto vacío y `cierre_de_aviso::*`.
     pub fn avisar_con(&self, a: &DetalleDeAviso<'_>, respuesta: Option<&Canal>) -> R<u32> {
         let mut e = Escritor::default();
         e.texto(a.titulo).texto(a.cuerpo).texto(a.aplicacion).u32(a.urgencia).texto(a.categoria).texto(a.icono);
@@ -462,6 +473,11 @@ impl Escritorio {
         let numero = v.lector().u32()?;
         Ok(numero)
     }
+
+    pub fn quitar_aviso(&self, numero: u32) -> R<()> {
+        self.0.pedir(orden::QUITAR_AVISO, Escritor::default().u32(numero), &[]).map(drop)
+    }
+
     /// De quién es una ventana, si no es del programa que la creó.
     pub fn identificar(&self, ventana: u32, programa: &str, distribucion: &str) -> R<()> {
         self.0.pedir(orden::IDENTIFICAR, Escritor::default().u32(ventana).texto(programa).texto(distribucion), &[]).map(drop)

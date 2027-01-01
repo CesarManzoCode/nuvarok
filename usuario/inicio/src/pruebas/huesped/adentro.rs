@@ -2,7 +2,7 @@
 //! con la misma zona anfitriona y la misma tabla de manijas.
 //!
 //! `inicio` no tiene zona huésped, así que se lanza a sí mismo con
-//! `lanzar_con` y las ranuras 0..252; esa copia corre `correr` y
+//! `lanzar_con` y las ranuras 252..248, que dan la vuelta; esa copia corre `correr` y
 //! manda por un canal cada resultado: `empieza|nombre` y después
 //! `bien|nombre|texto`, `mal|…` o `nosop|…`, y al final `fin`.
 
@@ -35,9 +35,11 @@ use crate::informe::{Con, Falla, R, dice, exigir};
 /// Nombre de la entrega que dice a `inicio` que corra esto.
 pub const ENTREGA: &str = "prueba-huesped";
 /// Ranuras huésped de todos los procesos de esta prueba.
-pub const RANURAS: (u32, u32) = (0, 252);
-/// Fin de la zona huésped.
-const FIN_HUESPED: u64 = 252 << 39;
+pub const RANURAS: (u32, u32) = (252, 248);
+/// La zona anfitriona, en medio de la huésped.
+const ANFITRIONA: core::ops::Range<u64> = 248 << 39..252 << 39;
+/// La última página de la zona huésped.
+const MAS_ALTA: u64 = (1 << 47) - PAG;
 const PAG: u64 = 4096;
 const PILA: usize = 64 * 1024;
 /// La dirección más baja que un programa puede pedir.
@@ -178,7 +180,7 @@ fn leer(direccion: u64) -> i64 {
 
 /// Escribe en la zona huésped.
 fn escribir(direccion: u64, valor: u8) -> i64 {
-    debug_assert!(direccion < FIN_HUESPED);
+    debug_assert!(!ANFITRIONA.contains(&direccion));
     // SEGURIDAD: con el reparo registrado cualquier dirección de la zona
     // huésped es válida, y en ella no vive nada de este programa.
     unsafe { nuvarok_prueba_reparo_escribir(direccion, valor) }
@@ -198,7 +200,7 @@ pub fn correr(canal: Canal, cpus: u32, mut inicio: Inicio) -> i64 {
     let a = Arc::new(Adentro { canal, grupo, proceso, espacio, cpus: cpus.max(1) });
     let base = inicio.base_programa();
 
-    probar(&a, "ProcesoCargar con huésped en 0..252", || carga(&a, base));
+    probar(&a, "ProcesoCargar con huésped en 252..248", || carga(&a, base));
     probar(&a, "Manijas compartidas entre procesos", || manijas(&a));
     probar(&a, "Futex, Mutex y Condvar entre procesos", || futex(&a));
     probar(&a, "Donación de prioridad entre procesos", || donacion(&a));
@@ -245,19 +247,22 @@ fn carga(a: &Adentro, base: u64) -> R {
     let pila = &raw const local as u64;
     let tiempo = nv::tiempo::pagina().map_or(0, |p| ptr::from_ref(p) as u64);
     for (que, dir) in [("el programa", base), ("la pila", pila), ("la página de tiempo", tiempo)] {
-        exigir(dir >= FIN_HUESPED, || format!("{que} está en {dir:#x}, dentro de la zona huésped"))?;
+        exigir(ANFITRIONA.contains(&dir), || format!("{que} está en {dir:#x}, dentro de la zona huésped"))?;
     }
     let memoria = Memoria::crear(PAG).en("MemoriaCrear")?;
     registrar_reparo()?;
-    for (i, dir) in [MAS_BAJA, FIN_HUESPED - PAG].into_iter().enumerate() {
+    for (i, dir) in [MAS_BAJA, ANFITRIONA.start - PAG, ANFITRIONA.end, MAS_ALTA].into_iter().enumerate() {
         mapear_huesped(&a.espacio, &memoria, dir, PAG, RW)?;
         exigir(escribir(dir, 7 + i as u8) == 0 && leer(dir) == 7 + i as i64, || format!("no se pudo usar {dir:#x}"))?;
         // SEGURIDAD: página de la zona huésped que nadie más usa.
         unsafe { a.espacio.desmapear(dir, PAG) }.en("EspacioDesmapear")?;
     }
+    // SEGURIDAD: si el núcleo lo aceptara, sería sobre una página sin nada.
+    let encima = unsafe { a.espacio.mapear(RW | mapeo::FIJA | mapeo::ZONA_HUESPED, ANFITRIONA.start, &memoria, 0, PAG) };
+    exigir(encima.is_err(), || String::from("el huésped pudo mapear en la zona anfitriona"))?;
     Ok(dice(
-        "programa, pila y página de tiempo en la zona anfitriona; el huésped usa la primera y la última página de la suya",
-        format!("base {base:#x}, pila {pila:#x}, tiempo {tiempo:#x}, huésped {MAS_BAJA:#x}..{FIN_HUESPED:#x}"),
+        "programa, pila y página de tiempo en la zona anfitriona; el huésped usa los bordes de sus dos tramos y no puede mapear en medio",
+        format!("base {base:#x}, pila {pila:#x}, tiempo {tiempo:#x}, anfitriona {ANFITRIONA:#x?}"),
     ))
 }
 

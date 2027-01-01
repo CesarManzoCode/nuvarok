@@ -101,6 +101,53 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(v)
     }
 
+    /// El primer tramo de datos desde `desde` de un archivo de tamaño `tam`:
+    /// ni lo que falta ni lo preasignado son datos.
+    pub(crate) fn tramo_de_datos(&mut self, s: u64, ino: u64, desde: u64, tam: u64) -> R<Option<(u64, u64)>> {
+        if desde >= tam {
+            return Ok(None);
+        }
+        let mut clave = Clave::nueva(ino, tipo::DATOS, desde);
+        clave = match self.anterior_o_igual(s, clave)? {
+            Some((k, _)) if k.objeto == ino && k.tipo == tipo::DATOS => k,
+            _ => Clave::nueva(ino, tipo::DATOS, 0),
+        };
+        let mut tramo: Option<(u64, u64)> = None;
+        let mut mal_formada = false;
+        self.recorrer(s, clave, &mut |k, d| {
+            if k.objeto != ino || k.tipo != tipo::DATOS || k.desp >= tam {
+                return false;
+            }
+            let Some(ext) = ExtensionArchivo::leer(d) else {
+                mal_formada = true;
+                return false;
+            };
+            let en_linea = ext.tipo == tipo_extension::EN_LINEA;
+            let fin = k.desp.saturating_add(if en_linea { ext.bytes_ram } else { ext.bytes }).min(tam);
+            let hueco = ext.tipo == tipo_extension::PREASIGNADA || (!en_linea && ext.disco == 0);
+            if fin <= desde {
+                return true;
+            }
+            match &mut tramo {
+                Some((_, b)) if hueco || k.desp > *b => false,
+                Some((_, b)) => {
+                    *b = fin;
+                    true
+                }
+                None => {
+                    if !hueco {
+                        tramo = Some((k.desp.max(desde), fin));
+                    }
+                    true
+                }
+            }
+        })?;
+        if mal_formada {
+            return Err(self.danado("extensión de archivo mal formada", ino, format!("en el subvolumen {}", s)));
+        }
+        Ok(tramo)
+    }
+
     fn descomprimir(&mut self, algoritmo: u8, datos: &[u8], largo: u64, donde: u64) -> R<Vec<u8>> {
         let limite = largo as usize;
         let r = match algoritmo {

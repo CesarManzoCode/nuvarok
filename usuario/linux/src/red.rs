@@ -321,10 +321,34 @@ pub(crate) trait Protocolo: Send + Sync + Any {
 
 /// Una fila de `/proc/net`.
 pub(crate) enum Fila {
-    Tcp { v6: bool, local: ::red::DirSocket, remoto: Option<::red::DirSocket>, estado: u8, tx: usize, rx: usize, uid: u32, inodo: u64 },
-    Udp { v6: bool, local: ::red::DirSocket, remoto: Option<::red::DirSocket>, rx: usize, uid: u32, inodo: u64 },
-    Unix { tipo: i32, escuchando: bool, conectado: bool, ruta: Vec<u8>, inodo: u64 },
+    /// `envio` y `recepcion` son los topes de los búferes; `conexion`, el número
+    /// de la conexión en el servicio, si la tiene.
+    Tcp { v6: bool, local: ::red::DirSocket, remoto: Option<::red::DirSocket>, estado: u8, tx: usize, rx: usize, uid: u32, inodo: u64, envio: usize, recepcion: usize, conexion: Option<u32> },
+    Udp { v6: bool, local: ::red::DirSocket, remoto: Option<::red::DirSocket>, rx: usize, uid: u32, inodo: u64, envio: usize, recepcion: usize },
+    Unix(FilaUnix),
     Netlink { protocolo: i32, puerto: u32, grupos: u64, rx: usize, inodo: u64 },
+}
+
+/// Un socket local, como lo cuentan `/proc/net/unix` y `sock_diag`.
+pub(crate) struct FilaUnix {
+    pub tipo: i32,
+    pub escuchando: bool,
+    pub conectado: bool,
+    pub ruta: Vec<u8>,
+    pub inodo: u64,
+    pub uid: u32,
+    /// El inodo del otro extremo (0 = no hay).
+    pub par: u64,
+    /// Bytes por leer, o conexiones que esperan si escucha.
+    pub rx: usize,
+    /// Bytes mandados que el otro no leyó, o cuántas caben si escucha.
+    pub tx: usize,
+    /// Los inodos de quienes esperan ser aceptados.
+    pub esperan: Vec<u64>,
+    /// `RCV_SHUTDOWN` (1) y `SEND_SHUTDOWN` (2).
+    pub apagado: u8,
+    pub envio: usize,
+    pub recepcion: usize,
 }
 
 pub(crate) trait Listable: Send + Sync {

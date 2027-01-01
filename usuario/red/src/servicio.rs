@@ -299,6 +299,8 @@ pub struct Conexion {
     pub marca: u32,
     /// La de quien arrancó el servicio o una que él conectó.
     pub principal: bool,
+    /// La clave de la conexión que pidió esta.
+    pub madre: u64,
 }
 
 /// Por qué falla una operación.
@@ -513,7 +515,7 @@ impl Servicio {
         let clave = BASE_CONEXION + self.siguiente_conexion;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_conexion += 1;
-        self.conexiones.push(Conexion { clave, canal, marca, principal: false });
+        self.conexiones.push(Conexion { clave, canal, marca, principal: false, madre: 0 });
         Ok(())
     }
 
@@ -1567,10 +1569,9 @@ impl Servicio {
             suya => suya,
         };
         self.agregar_conexion(canal, marca)?;
-        if clave == self.clave_inicial
-            && let Some(c) = self.conexiones.last_mut()
-        {
-            c.principal = true;
+        if let Some(c) = self.conexiones.last_mut() {
+            c.madre = clave;
+            c.principal = clave == self.clave_inicial;
         }
         Ok(Some(Salida::default()))
     }

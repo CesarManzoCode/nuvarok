@@ -190,7 +190,7 @@ fn lanzar_todo(ctx: &Ctx, inicio: &Inicio, salida: &mut Option<Mundo>) -> R {
     entregas.push(Entrega { manija: grupo.duplicar_igual().en("ManijaDuplicar(grupo)")?, papel: papel::GRUPO_RAIZ, indice: 0, nombre: String::new() });
     let cuentas = ctx.raiz()?.derivar(TipoRecurso::Estadisticas).en("RecursoDerivar(Estadisticas)")?;
     entregas.push(Entrega { manija: cuentas.en_manija(), papel: papel::RECURSO, indice: TipoRecurso::Estadisticas as u32, nombre: String::from("estadisticas") });
-    let huesped = Opciones { huesped: Some((0, 252)) };
+    let huesped = Opciones { huesped: Some(entorno::linux::RANURAS) };
     let personalidad = programa(inicio, &grupo, entorno::linux::NOMBRE_ARCHIVO, "linux", entregas, &huesped)?;
     let mut linux = Linux::nuevo(mio);
     linux.0.espera = Duracion::desde_s(10);

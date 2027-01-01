@@ -12,12 +12,11 @@ use ::red::trama6::texto_ip6;
 use crate::procesos::espacios::EspacioRed;
 
 use super::interfaces::{self, IFF_LOWER_UP, IFF_UP, mascara};
-use super::{Fila, cliente, filas};
+use super::{Fila, FilaUnix, cliente, filas};
 
-/// Una dirección como la escribe `/proc/net`: palabras de 32 bits tal como
-/// están en memoria.
-fn hex_ip(v6: bool, d: &::red::DirSocket) -> String {
-    let bytes: [u8; 16] = match d.ip {
+/// Los bytes de la dirección de `d`, visto desde un socket de IPv6 si `v6`.
+pub(super) fn bytes_de(v6: bool, d: &::red::DirSocket) -> [u8; 16] {
+    match d.ip {
         DirIp::V4(a) if v6 && a != [0; 4] => ::red::trama6::mapear_v4(&a),
         DirIp::V4(a) => {
             let mut v = [0; 16];
@@ -25,7 +24,13 @@ fn hex_ip(v6: bool, d: &::red::DirSocket) -> String {
             v
         }
         DirIp::V6(a) => a,
-    };
+    }
+}
+
+/// Una dirección como la escribe `/proc/net`: palabras de 32 bits tal como
+/// están en memoria.
+fn hex_ip(v6: bool, d: &::red::DirSocket) -> String {
+    let bytes = bytes_de(v6, d);
     let mut t = String::new();
     for p in bytes.chunks_exact(4).take(if v6 { 4 } else { 1 }) {
         let _ = write!(t, "{:08X}", u32::from_le_bytes([p[0], p[1], p[2], p[3]]));
@@ -43,10 +48,10 @@ fn sockets(red: Option<&Arc<EspacioRed>>, v6: bool, tcp: bool) -> String {
     let mut n = 0;
     for f in filas(red) {
         let (local, remoto, estado, tx, rx, uid, inodo) = match f {
-            Fila::Tcp { v6: f6, local, remoto, estado, tx, rx, uid, inodo } if tcp && f6 == v6 => {
+            Fila::Tcp { v6: f6, local, remoto, estado, tx, rx, uid, inodo, .. } if tcp && f6 == v6 => {
                 (local, remoto, estado, tx, rx, uid, inodo)
             }
-            Fila::Udp { v6: f6, local, remoto, rx, uid, inodo } if !tcp && f6 == v6 => {
+            Fila::Udp { v6: f6, local, remoto, rx, uid, inodo, .. } if !tcp && f6 == v6 => {
                 (local, remoto, if remoto.is_some() { 1 } else { 7 }, 0, rx, uid, inodo)
             }
             _ => continue,
@@ -184,7 +189,7 @@ fn arp(red: Option<&Arc<EspacioRed>>) -> String {
 fn unix(red: Option<&Arc<EspacioRed>>) -> String {
     let mut t = String::from("Num       RefCount Protocol Flags    Type St Inode Path\n");
     for f in filas(red) {
-        let Fila::Unix { tipo, escuchando, conectado, ruta, inodo } = f else { continue };
+        let Fila::Unix(FilaUnix { tipo, escuchando, conectado, ruta, inodo, .. }) = f else { continue };
         let ruta = match ruta.split_first() {
             // Los abstractos se muestran con `@`.
             Some((0, resto)) => format!(" @{}", String::from_utf8_lossy(resto)),

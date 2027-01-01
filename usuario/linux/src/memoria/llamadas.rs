@@ -9,7 +9,7 @@ use core::sync::atomic::Ordering;
 use biblioteca::Memoria;
 use biblioteca::interfaz::OperacionMemoria;
 
-use super::zonas::{Fuente, MINIMA, Objeto, PAGINA, TOPE, Zona, Zonas, clase, prot};
+use super::zonas::{Fuente, MAYOR_OBJETO, MINIMA, Objeto, PAGINA, TOPE, Zona, Zonas, clase, prot};
 use super::{ClaveFutex, EspacioLinux, error_de, permisos_zona};
 use crate::archivo::{Abierto, Mapeable};
 use crate::despacho::Args;
@@ -65,8 +65,9 @@ fn a_paginas(largo: u64) -> Option<u64> {
     largo.checked_next_multiple_of(PAGINA)
 }
 
-/// Rango de una llamada: `dir` alineada, `largo` redondeado, dentro del
-/// espacio. Devuelve su fin.
+/// Rango de una llamada: `dir` alineada, `largo` redondeado, antes de `FIN`.
+/// Devuelve su fin. Puede pasar por el hueco de la personalidad, donde no hay
+/// zonas: quien va a poner una pregunta además `usuario::cabe`.
 fn rango(dir: u64, largo: u64, fuera: Errno) -> Res<u64> {
     if dir % PAGINA != 0 {
         return Err(Errno::EINVAL);
@@ -317,8 +318,23 @@ impl EspacioLinux {
         }
         let (objeto, desplazamiento, propia, fuente) = match fondo {
             Fondo::Anonima => {
-                let (o, d) = self.objeto_anonimo(&zonas, direccion, fin)?;
-                (o, d, true, None)
+                // Más de lo que cabe en un objeto: lo de abajo, en zonas aparte.
+                let mut a = direccion;
+                while fin - a > MAYOR_OBJETO {
+                    let molde = (p.permisos, maximos, c, nombre.clone());
+                    if let Err(e) = self.poner_anonima(&mut zonas, a, a + MAYOR_OBJETO, molde) {
+                        self.vaciar_rango(&mut zonas, direccion, a)?;
+                        return Err(e);
+                    }
+                    a += MAYOR_OBJETO;
+                }
+                if let Err(e) = self.poner_anonima(&mut zonas, a, fin, (p.permisos, maximos, c, nombre)) {
+                    self.vaciar_rango(&mut zonas, direccion, a)?;
+                    return Err(e);
+                }
+                drop(zonas);
+                self.tras_mapear(direccion, fin, fijada, b);
+                return Ok(direccion);
             }
             Fondo::Objeto { objeto, desplazamiento, propia, fuente } => (objeto, desplazamiento, propia, fuente),
         };
@@ -348,23 +364,55 @@ impl EspacioLinux {
             }
         }
         drop(zonas);
-        if fijada {
-            self.fijar_paginas(direccion, fin);
-        } else if b & mapa::LLENAR != 0 && b & mapa::SIN_ESPERAR == 0 {
-            self.llenar(direccion, fin);
-        }
+        self.tras_mapear(direccion, fin, fijada, b);
         Ok(direccion)
+    }
+
+    /// Lo que pide una zona recién puesta, ya sin el candado.
+    fn tras_mapear(&self, a: u64, b: u64, fijada: bool, banderas: u32) {
+        if fijada {
+            self.fijar_paginas(a, b);
+        } else if banderas & mapa::LLENAR != 0 && banderas & mapa::SIN_ESPERAR == 0 {
+            self.llenar(a, b);
+        }
+    }
+
+    /// Una zona anónima privada en `[a, b)`, que está libre.
+    fn poner_anonima(
+        &self,
+        zonas: &mut Zonas,
+        a: u64,
+        b: u64,
+        (permisos, maximos, clase, nombre): (u32, u32, u32, Option<Arc<str>>),
+    ) -> Res<()> {
+        let (objeto, desplazamiento) = self.objeto_anonimo(zonas, a, b)?;
+        let z = Zona {
+            inicio: a,
+            fin: b,
+            permisos,
+            maximos,
+            clase,
+            objeto,
+            desplazamiento,
+            propia: true,
+            fuente: None,
+            nombre,
+            trozos: 1,
+        };
+        self.mapear_nucleo(&z)?;
+        self.agregar(zonas, z);
+        Ok(())
     }
 
     /// Dónde queda un mapeo nuevo y si reemplaza lo que haya.
     fn elegir(&self, zonas: &mut Zonas, pedida: u64, largo: u64, banderas: u32) -> Res<(u64, bool)> {
         if banderas & (mapa::FIJO | mapa::FIJO_SIN_REEMPLAZAR) != 0 {
             let fin = rango(pedida, largo, Errno::ENOMEM)?;
-            if fin > TOPE {
-                return Err(Errno::ENOMEM);
-            }
             if pedida < MINIMA {
                 return Err(Errno::EPERM);
+            }
+            if !usuario::cabe(pedida, fin) {
+                return Err(Errno::ENOMEM);
             }
             if banderas & mapa::FIJO_SIN_REEMPLAZAR != 0 {
                 return if zonas.libre(pedida, fin) { Ok((pedida, false)) } else { Err(Errno::EEXIST) };
@@ -376,7 +424,7 @@ impl EspacioLinux {
         }
         if pedida != 0 {
             let d = (pedida & !(PAGINA - 1)).max(MINIMA);
-            if let Some(f) = d.checked_add(largo).filter(|f| *f <= TOPE)
+            if let Some(f) = d.checked_add(largo).filter(|f| usuario::cabe(d, *f))
                 && zonas.libre(d, f)
             {
                 return Ok((d, false));
@@ -425,6 +473,9 @@ impl EspacioLinux {
     }
 
     fn llenar(&self, a: u64, b: u64) {
+        if !usuario::cabe(a, b) {
+            return;
+        }
         // SEGURIDAD: confirmar solo llena páginas que se leen como cero o del archivo.
         // Es un consejo: si no alcanza la memoria, se llenan al tocarlas.
         let _ = unsafe { self.espacio.operar(OperacionMemoria::Confirmar, a, b - a) };
@@ -450,7 +501,7 @@ impl EspacioLinux {
             zonas.hueco(largo, None)?
         } else {
             let fin = rango(direccion, largo, Errno::EINVAL)?;
-            if direccion < MINIMA || fin > TOPE || !zonas.libre(direccion, fin) {
+            if direccion < MINIMA || !usuario::cabe(direccion, fin) || !zonas.libre(direccion, fin) {
                 return Err(Errno::EINVAL);
             }
             direccion
@@ -695,14 +746,41 @@ impl EspacioLinux {
         self.espacio.residentes(z.inicio, z.largo()).unwrap_or(0).min(z.largo())
     }
 
+    /// Las entradas de `/proc/<pid>/pagemap` desde la página `primera`: si está
+    /// en memoria (bit 63) y si es de un archivo o compartida (bit 61). El
+    /// marco va en 0, como Linux a quien no puede verlo.
+    pub fn paginas(&self, primera: u64, destino: &mut [u64]) {
+        destino.fill(0);
+        let desde = primera.saturating_mul(PAGINA);
+        let hasta = desde.saturating_add(destino.len() as u64 * PAGINA);
+        let zonas: Vec<Zona> =
+            self.zonas.tomar().todas().filter(|z| z.inicio < hasta && z.fin > desde).cloned().collect();
+        for z in &zonas {
+            let (a, b) = (z.inicio.max(desde), z.fin.min(hasta));
+            let residentes = self.espacio.residentes(a, b - a).unwrap_or(0);
+            let archivo = !z.privada() || z.fuente.is_some() && !z.propia;
+            let mut p = a;
+            while p < b {
+                let esta = residentes >= b - a || residentes != 0 && self.espacio.residentes(p, PAGINA).unwrap_or(0) != 0;
+                destino[((p - desde) / PAGINA) as usize] = u64::from(esta) << 63 | u64::from(archivo) << 61;
+                p += PAGINA;
+            }
+        }
+    }
+
     /// Bytes mapeados, residentes, de datos y de código (`/proc/<pid>/statm`).
     pub fn cuentas(&self) -> [u64; 4] {
         let zonas: Vec<Zona> = self.zonas.tomar().todas().cloned().collect();
         let mut c = [0u64; 4];
         // De una vez: quien vigila a otros programas pregunta por todos, muchas veces por
         // segundo, y cada uno tiene cientos de zonas.
-        if let (Some(a), Some(b)) = (zonas.first(), zonas.last()) {
-            c[1] = self.espacio.residentes(a.inicio, b.fin - a.inicio).unwrap_or(0);
+        // Por tramos: en medio está la personalidad.
+        for (piso, fin) in usuario::TRAMOS {
+            let mut dentro = zonas.iter().filter(|z| z.inicio >= piso && z.fin <= fin);
+            if let Some(a) = dentro.next() {
+                let b = dentro.next_back().unwrap_or(a);
+                c[1] += self.espacio.residentes(a.inicio, b.fin - a.inicio).unwrap_or(0);
+            }
         }
         for z in &zonas {
             c[0] += z.largo();
@@ -744,7 +822,7 @@ fn monticulo(h: &Hilo, m: &EspacioLinux, pedido: u64) -> u64 {
     } else if nuevo > viejo {
         let largo = nuevo - viejo;
         // Una página de guarda con lo que siga, como Linux.
-        if !zonas.libre(viejo, nuevo + PAGINA) || zonas.total.saturating_add(largo) > limites[limite::ESPACIO].0 {
+        if !usuario::cabe(viejo, nuevo) || !zonas.libre(viejo, nuevo + PAGINA) || zonas.total.saturating_add(largo) > limites[limite::ESPACIO].0 {
             return actual;
         }
         let Ok((objeto, desplazamiento)) = m.objeto_anonimo(&zonas, viejo, nuevo) else {
@@ -885,8 +963,11 @@ fn remapear(h: &Hilo, m: &EspacioLinux, a: &Args) -> Res<u64> {
     }
     if banderas & FIJO != 0 {
         let f = rango(destino, nuevo, Errno::EINVAL)?;
-        if f > TOPE || destino < MINIMA || destino < fin && dir < f {
+        if destino < MINIMA || destino < fin && dir < f {
             return Err(Errno::EINVAL);
+        }
+        if !usuario::cabe(destino, f) {
+            return Err(Errno::ENOMEM);
         }
     } else if nuevo <= viejo && banderas & SIN_QUITAR == 0 {
         if nuevo < viejo {
@@ -904,7 +985,7 @@ fn remapear(h: &Hilo, m: &EspacioLinux, a: &Args) -> Res<u64> {
         return Err(Errno::EAGAIN);
     }
     // Donde está, si lo que sigue está libre.
-    if banderas & (FIJO | SIN_QUITAR) == 0 && dir + nuevo <= TOPE && zonas.libre(fin, dir + nuevo) {
+    if banderas & (FIJO | SIN_QUITAR) == 0 && usuario::cabe(dir, dir + nuevo) && zonas.libre(fin, dir + nuevo) {
         alargar(m, &mut zonas, fin, dir + nuevo)?;
         return Ok(dir);
     }
@@ -959,8 +1040,11 @@ fn remapear(h: &Hilo, m: &EspacioLinux, a: &Args) -> Res<u64> {
 /// Deja libre el destino de un `mremap` con `MREMAP_FIXED`.
 fn sitio_fijo(m: &EspacioLinux, zonas: &mut Zonas, destino: u64, largo: u64) -> Res<u64> {
     let fin = rango(destino, largo, Errno::EINVAL)?;
-    if destino < MINIMA || fin > TOPE {
+    if destino < MINIMA {
         return Err(Errno::EINVAL);
+    }
+    if !usuario::cabe(destino, fin) {
+        return Err(Errno::ENOMEM);
     }
     if zonas.en(destino, fin).any(|z| z.es(clase::SELLADA)) {
         return Err(Errno::EPERM);

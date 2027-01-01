@@ -16,6 +16,7 @@ use crate::errno::{Errno, Res};
 use crate::reactor::{Observacion, Observador};
 
 pub(super) use datagramas::controles;
+pub(super) use flujo::informacion;
 
 use super::{Comun, Protocolo, cliente, errno_de, tipo};
 

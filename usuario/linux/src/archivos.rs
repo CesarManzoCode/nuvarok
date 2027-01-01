@@ -1,5 +1,6 @@
 //! Los archivos que ve un programa: resolver rutas, montar, y las llamadas.
 
+pub mod banderas;
 pub mod candados;
 pub mod llamadas;
 pub mod memoria_temporal;

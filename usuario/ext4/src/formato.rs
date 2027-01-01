@@ -260,6 +260,8 @@ pub const MODO_ENCHUFE: u16 = 0xC000;
 
 pub const FLAG_INMUTABLE: u32 = 0x10;
 pub const FLAG_SOLO_AGREGAR: u32 = 0x20;
+pub const FLAG_NO_VOLCAR: u32 = 0x40;
+pub const FLAG_SIN_ACCESO: u32 = 0x80;
 pub const FLAG_INDICE: u32 = 0x1000;
 pub const FLAG_ENORME: u32 = 0x40000;
 pub const FLAG_EXTENTS: u32 = 0x80000;

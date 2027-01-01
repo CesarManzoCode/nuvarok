@@ -748,20 +748,26 @@ pub struct Espacio {
     exclusion: Arc<AtomicBool>,
 }
 
-/// Tramos de la zona huésped y de la anfitriona para las ranuras `[i, f)`.
-fn tramos_huesped(ranuras: (u32, u32)) -> Result<((u64, u64), [(u64, u64); 2]), Error> {
+/// Tramos de la zona huésped y de la anfitriona para las ranuras `[i, f)`. Con
+/// `i > f` dan la vuelta: la huésped es `[0, f)` e `[i, 256)` y la anfitriona
+/// queda en medio.
+fn tramos_huesped(ranuras: (u32, u32)) -> Result<([(u64, u64); 2], [(u64, u64); 2]), Error> {
     let (i, f) = if ranuras == (0, 0) { (0u64, HUESPED_FIN / RANURA) } else { (u64::from(ranuras.0), u64::from(ranuras.1)) };
-    if i >= f || f > RANURAS_BAJAS as u64 {
+    if i == f || i.max(f) > RANURAS_BAJAS as u64 {
         return Err(Error::ArgumentoInvalido);
     }
-    let huesped = ((i * RANURA).max(USUARIO_INICIO), f * RANURA);
-    let abajo = if i * RANURA > USUARIO_INICIO { (USUARIO_INICIO, i * RANURA) } else { (0, 0) };
-    let arriba = if f * RANURA < USUARIO_FIN { (f * RANURA, USUARIO_FIN) } else { (0, 0) };
-    if abajo.0 >= abajo.1 && arriba.0 >= arriba.1 {
-        // El código anfitrión necesita dónde vivir.
+    let tramo = |a: u64, b: u64| {
+        let (a, b) = ((a * RANURA).max(USUARIO_INICIO), b * RANURA);
+        if a < b { (a, b) } else { (0, 0) }
+    };
+    let en_medio = [tramo(i.min(f), i.max(f)), (0, 0)];
+    let a_los_lados = [tramo(0, i.min(f)), tramo(i.max(f), RANURAS_BAJAS as u64)];
+    let (huesped, anfitriona) = if i < f { (en_medio, a_los_lados) } else { (a_los_lados, en_medio) };
+    if [huesped, anfitriona].contains(&[(0, 0); 2]) {
+        // Los dos códigos necesitan dónde vivir.
         return Err(Error::ArgumentoInvalido);
     }
-    Ok((huesped, [abajo, arriba]))
+    Ok((huesped, anfitriona))
 }
 
 /// Memoria de solo lectura con la página de tiempo (la misma para todos).
@@ -799,14 +805,14 @@ impl Espacio {
 
     /// Espacio nuevo y vacío. Con `con_huesped = Some((inicio, fin))` tiene
     /// zona huésped en esas ranuras del PML4 (`(0, 0)` = la mitad baja del
-    /// espacio de usuario) y una zona anfitriona propia.
+    /// espacio de usuario; ver `tramos_huesped`) y una zona anfitriona propia.
     pub fn nuevo(con_huesped: Option<(u32, u32)>) -> Result<Arc<Espacio>, Error> {
         let Some(ranuras) = con_huesped else {
             let principal = Zona::nueva(ClaseZona::Unica, [(USUARIO_INICIO, USUARIO_FIN), (0, 0)])?;
             return Ok(Self::construir(principal, None, None, false));
         };
         let (huesped, anfitrion) = tramos_huesped(ranuras)?;
-        let principal = Zona::nueva(ClaseZona::Huesped, [huesped, (0, 0)])?;
+        let principal = Zona::nueva(ClaseZona::Huesped, huesped)?;
         let anfitriona = Zona::nueva(ClaseZona::Anfitriona, anfitrion)?;
         Self::unir(&anfitriona, &principal)?;
         Ok(Self::construir(principal, Some(anfitriona), Some(ranuras), false))
@@ -823,7 +829,7 @@ impl Espacio {
             return Err(Error::ArgumentoInvalido);
         }
         let (huesped, _) = tramos_huesped(ranuras)?;
-        let principal = Zona::nueva(ClaseZona::Huesped, [huesped, (0, 0)])?;
+        let principal = Zona::nueva(ClaseZona::Huesped, huesped)?;
         Self::unir(&anfitriona, &principal)?;
         // En 0 ya la vació el último: no se vuelve a usar.
         anfitriona

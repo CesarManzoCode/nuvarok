@@ -1092,6 +1092,15 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         Ok(n)
     }
 
+    fn datos_desde(&mut self, nodo: Nodo, desde: u64) -> Result<Option<(u64, u64)>, ErrorArchivos> {
+        let (s, ino) = self.ubicar(nodo)?;
+        let i = self.leer_inodo(s, ino)?;
+        if i.es_directorio() {
+            return Err(ErrorArchivos::EsDirectorio);
+        }
+        self.tramo_de_datos(s, ino, desde, i.tamano)
+    }
+
     fn escribir(&mut self, nodo: Nodo, posicion: u64, origen: &[u8]) -> Result<usize, ErrorArchivos> {
         let (s, ino) = self.ubicar(nodo)?;
         self.comprobar_escritura()?;

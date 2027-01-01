@@ -47,8 +47,8 @@ muestra entero y el programa sigue.
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
   ratón, Ctrl+Mayús+C y V. Lo elegido va por número de renglón y se suelta solo si su texto cambia
-  ([E-445](../errores/E-445.md)). Copiar funcionó y dejó de funcionar
-  ([E-482](../errores/E-482.md)). Si el programa pide el ratón, es
+  ([E-445](../errores/E-445.md)). Un programa puede poner texto en el portapapeles con `OSC 52` (`portapapeles_escribir`, de fábrica en sí), y copiar
+  sin nada elegido lo avisa ([E-482](../errores/E-482.md); 2026-12-31, escrito, sin probar en la máquina real). Si el programa pide el ratón, es
   suyo, salvo con Mayús. El título que
   ponga es el de la ventana. Junta el texto y dibuja a lo más una vez cada 16 ms;
   pasar el ratón por encima no la redibuja ([E-280](../errores/E-280.md)).

@@ -180,6 +180,33 @@ impl Contenido {
         Ok(hecho)
     }
 
+    /// `SEEK_DATA` y `SEEK_HOLE`. Es hueco la página entera en ceros: la que no
+    /// existe se lee así sin ocuparla, y lo escrito por un mapeo ya está en el
+    /// objeto. El final del archivo es hueco.
+    fn buscar_datos(&self, posicion: u64, hueco: bool) -> Res<u64> {
+        if posicion >= self.tamano {
+            return Err(Errno::ENXIO);
+        }
+        if let Some(m) = &self.memoria {
+            let mut b = vec![0u8; 64 * 1024];
+            let mut p = posicion;
+            while p < self.tamano {
+                let n = (self.tamano - p).min(b.len() as u64 - p % PAGINA) as usize;
+                m.leer(p, &mut b[..n])?;
+                let mut hecho = 0;
+                while hecho < n {
+                    let trozo = ((PAGINA - (p + hecho as u64) % PAGINA) as usize).min(n - hecho);
+                    if b[hecho..hecho + trozo].iter().all(|x| *x == 0) == hueco {
+                        return Ok(p + hecho as u64);
+                    }
+                    hecho += trozo;
+                }
+                p += n as u64;
+            }
+        }
+        if hueco { Ok(self.tamano) } else { Err(Errno::ENXIO) }
+    }
+
     fn escribir(&mut self, posicion: u64, o: &mut Origen<'_>) -> Res<usize> {
         if self.sellos & (sello::ESCRIBIR | sello::ESCRIBIR_DESPUES) != 0 {
             return Err(Errno::EPERM);
@@ -359,6 +386,16 @@ impl NodoTemporal {
             Cuerpo::Enlace(_) => modo::ENLACE,
             Cuerpo::Especial { tipo, .. } => *tipo,
         }
+    }
+
+    /// Si aquí se puede crear `nombre`: que ya esté gana a la falta de permiso.
+    fn exigir_lugar(&self, h: &Hilo, nombre: &[u8]) -> Res<()> {
+        let entradas = self.entradas_de()?;
+        self.exigir(h, 1)?;
+        if entradas.tomar().contains_key(nombre) {
+            return Err(Errno::EEXIST);
+        }
+        self.exigir(h, 2)
     }
 
     fn mi_estado(&self) -> Estado {
@@ -604,6 +641,10 @@ impl Nodo for NodoTemporal {
         Ok(self.mi_estado())
     }
 
+    fn abrir_creado(self: Arc<Self>, _h: &Hilo, _banderas: u32) -> Res<Arc<dyn Archivo>> {
+        Ok(Arc::new(TemporalAbierto { nodo: self, nombre: String::new(), lista: Mutex::new(None) }))
+    }
+
     fn abrir(self: Arc<Self>, h: &Hilo, banderas: u32) -> Res<Arc<dyn Archivo>> {
         match self.cuerpo {
             Cuerpo::Especial { .. } | Cuerpo::Enlace(_) => {
@@ -653,13 +694,8 @@ impl Nodo for NodoTemporal {
     }
 
     fn crear(&self, h: &Hilo, nombre: &[u8], modo_pedido: u32, aparato: u64) -> Res<Arc<dyn Nodo>> {
-        let entradas = self.entradas_de()?;
-        self.exigir(h, 1)?;
         let _arbol = self.fs.arbol.tomar();
-        if entradas.tomar().contains_key(nombre) {
-            return Err(Errno::EEXIST);
-        }
-        self.exigir(h, 2)?;
+        self.exigir_lugar(h, nombre)?;
         let tipo = modo_pedido & modo::TIPO;
         if matches!(tipo, modo::CARACTERES | modo::BLOQUES) && !h.credenciales().puede(27) {
             // `CAP_MKNOD`.
@@ -687,9 +723,8 @@ impl Nodo for NodoTemporal {
     }
 
     fn crear_enlace(&self, h: &Hilo, nombre: &[u8], destino: &[u8]) -> Res<()> {
-        self.entradas_de()?;
-        self.exigir(h, 3)?;
         let _arbol = self.fs.arbol.tomar();
+        self.exigir_lugar(h, nombre)?;
         let n = self.para_nuevo(h, 0o777);
         let hijo = crear_nodo(&self.fs, n, Cuerpo::Enlace(destino.to_vec()), Weak::new());
         self.anotar(nombre, hijo)
@@ -697,12 +732,11 @@ impl Nodo for NodoTemporal {
 
     fn enlazar(&self, h: &Hilo, nombre: &[u8], existente: &Arc<dyn Nodo>) -> Res<()> {
         let otro = mismo(existente).filter(|n| Arc::ptr_eq(&n.fs, &self.fs)).ok_or(Errno::EXDEV)?;
+        let _arbol = self.fs.arbol.tomar();
+        self.exigir_lugar(h, nombre)?;
         if otro.es_directorio() {
             return Err(Errno::EPERM);
         }
-        self.entradas_de()?;
-        self.exigir(h, 3)?;
-        let _arbol = self.fs.arbol.tomar();
         let compartido = otro.compartido().ok_or(Errno::ENOENT)?;
         self.anotar(nombre, compartido)?;
         let mut m = otro.meta.tomar();
@@ -939,12 +973,8 @@ impl Archivo for TemporalAbierto {
         if desde != 3 && desde != 4 {
             return None;
         }
-        // `SEEK_DATA` y `SEEK_HOLE`: todo son datos hasta el final.
-        let tamano = self.nodo.mi_estado().tamano;
-        Some(match u64::try_from(desplazamiento) {
-            Ok(p) if p < tamano => Ok(if desde == 3 { p } else { tamano }),
-            _ => Err(Errno::ENXIO),
-        })
+        let Ok(p) = u64::try_from(desplazamiento) else { return Some(Err(Errno::ENXIO)) };
+        Some(self.contenido().and_then(|c| c.tomar().buscar_datos(p, desde == 4)))
     }
 
     fn estado(&self, _h: &Hilo) -> Res<Estado> {

@@ -1121,8 +1121,8 @@ impl Escritorio {
     // Avisos.
 
     /// La orden AVISAR: título y texto y, para quien quiera, lo demás.
-    pub(super) fn atender_avisar(&mut self, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
-        let mut n = Nuevo { titulo: cuerpo.texto()?, cuerpo: cuerpo.texto()?, urgencia: avisos::NORMAL, ..Nuevo::default() };
+    pub(super) fn atender_avisar(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+        let mut n = Nuevo { titulo: cuerpo.texto()?, cuerpo: cuerpo.texto()?, urgencia: avisos::NORMAL, de: Some(programa), ..Nuevo::default() };
         if !cuerpo.0.is_empty() {
             n.aplicacion = cuerpo.texto()?;
             n.urgencia = cuerpo.u32()?;
@@ -1161,12 +1161,24 @@ impl Escritorio {
         let Some(identificador) = aviso.and_then(|a| a.d.acciones.get(i)).map(|a| a.0.clone()) else { return };
         if let Some((_, c)) = self.paneles.canales.iter().find(|x| x.0 == numero) {
             let mut e = Escritor::default();
-            e.u32(numero).texto(&identificador);
+            e.u32(numero).texto(&identificador).u32(0);
             if let Err(f) = c.escribir(&e.0) {
                 nv::eprintln!("escritorio: nadie recibió la acción del aviso: {}", f.nombre());
             }
         }
         self.avisos.cerrar(numero);
+    }
+
+    /// Dice a quien puso cada aviso que ya se cerró.
+    fn decir_cerrados(&mut self) {
+        for (numero, razon) in core::mem::take(&mut self.avisos.cerrados) {
+            if let Some((_, c)) = self.paneles.canales.iter().find(|x| x.0 == numero) {
+                let mut e = Escritor::default();
+                e.u32(numero).texto("").u32(razon);
+                // Si ya no hay quien lo oiga, da igual.
+                let _ = c.escribir(&e.0);
+            }
+        }
     }
 
     fn hora_de(&self, pared_ns: u64) -> String {
@@ -1495,6 +1507,7 @@ impl Escritorio {
             // Los que esperaban empiezan a contar.
             self.avisos.caducar(momento);
         }
+        self.decir_cerrados();
         if core::mem::take(&mut self.paneles.centro_sucio) {
             self.mostrar_centro(momento);
         }

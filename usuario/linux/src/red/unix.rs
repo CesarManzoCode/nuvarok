@@ -25,7 +25,7 @@ use crate::procesos::landlock;
 use crate::usuario::{Destino, Origen};
 
 use super::mensajes::{Control, Credencial, Envio, Recibido};
-use super::{Comun, Fila, Listable, Protocolo, Socket, anotar, bloquear, msg, so, sol, tipo};
+use super::{Comun, Fila, FilaUnix, Listable, Protocolo, Socket, anotar, bloquear, msg, so, sol, tipo};
 
 /// Datagramas en cola como mucho (`max_dgram_qlen`).
 const MAX_DATAGRAMAS: usize = 512;
@@ -229,17 +229,43 @@ impl Listable for Buzon {
     }
 
     fn fila(&self) -> Option<Fila> {
-        let d = self.d.tomar();
-        if d.cerrado {
-            return None;
+        let (mut f, par, pendientes) = {
+            let d = self.d.tomar();
+            if d.cerrado {
+                return None;
+            }
+            let (envio, recepcion) = {
+                let o = self.comun.op.tomar();
+                (o.envio, o.recepcion)
+            };
+            let f = FilaUnix {
+                tipo: self.comun.tipo,
+                escuchando: d.escucha.is_some(),
+                conectado: d.par.is_some(),
+                ruta: d.nombre.get(2..).unwrap_or(&[]).to_vec(),
+                inodo: self.comun.inodo,
+                uid: self.comun.uid,
+                par: d.par.as_ref().map_or(0, |p| p.comun.inodo),
+                rx: if d.escucha.is_some() { d.pendientes.len() } else { d.bytes },
+                tx: d.escucha.unwrap_or(0),
+                esperan: Vec::new(),
+                apagado: u8::from(d.sin_leer || d.par_callado) | u8::from(d.sin_escribir) << 1,
+                envio,
+                recepcion,
+            };
+            (f, d.par.clone(), d.pendientes.iter().cloned().collect::<Vec<_>>())
+        };
+        // Los otros buzones se miran ya sin el candado propio.
+        if let Some(p) = par
+            && !f.escuchando
+        {
+            f.tx = p.d.tomar().bytes;
         }
-        Some(Fila::Unix {
-            tipo: self.comun.tipo,
-            escuchando: d.escucha.is_some(),
-            conectado: d.par.is_some(),
-            ruta: d.nombre.get(2..).unwrap_or(&[]).to_vec(),
-            inodo: self.comun.inodo,
-        })
+        for p in pendientes {
+            let quien = p.d.tomar().par.as_ref().map(|q| q.comun.inodo);
+            f.esperan.extend(quien);
+        }
+        Some(Fila::Unix(f))
     }
 }
 
@@ -1234,6 +1260,15 @@ impl Escucha {
 
     pub fn hay_pendientes(&self) -> bool {
         !self.b.d.tomar().pendientes.is_empty()
+    }
+
+    /// Una conexión desde la propia personalidad, que queda esperando a que la
+    /// acepten.
+    pub fn conectar(&self) -> Res<ConexionInterna> {
+        let yo = yo_mismo();
+        let mio = nuevo_buzon(Comun::nuevo(super::af::UNIX, tipo::FLUJO, 0, yo.cred.uid, yo.cred.gid), yo);
+        unir(&self.b, &mio).unwrap_or(Err(Errno::EAGAIN))?;
+        Ok(ConexionInterna { b: mio })
     }
 
     pub fn aceptar(&self) -> Option<ConexionInterna> {

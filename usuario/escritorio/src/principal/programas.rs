@@ -234,10 +234,11 @@ impl Escritorio {
         let consola = &mut self.consolas[i].1;
         let Some(id) = consola.ventana else { return };
         let Some((ancho, alto)) = self.gestor.tamano_cliente(id) else { return };
-        let (e, texto, fondo) = (self.estilo.escala, self.estilo.texto(), self.estilo.fondo());
+        let e = self.estilo.escala;
+        let colores = (self.estilo.texto(), self.estilo.fondo(), self.estilo.tema().realce);
         consola.medir(ancho, alto, e);
         let Some(v) = self.gestor.ventana_mut(id) else { return };
-        consola.pintar(&mut v.contenido, ancho, alto, e, texto, fondo);
+        consola.pintar(&mut v.contenido, ancho, alto, e, colores);
         self.ensuciar_ventana(id);
     }
 

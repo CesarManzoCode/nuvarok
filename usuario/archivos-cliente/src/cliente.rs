@@ -22,7 +22,7 @@ use biblioteca::energia::InformeEnergia;
 use biblioteca::interfaz::MAX_BYTES_MENSAJE;
 use biblioteca::tiempo::{Duracion, plazo_en};
 use biblioteca::{Canal, Error, Manija, Memoria};
-use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta, Permisos, Tiempo, TipoNodo};
+use comun::archivos::{CambioTramo, Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta, Permisos, Tiempo, TipoNodo};
 
 use crate::codec::{Escritor, Lector};
 use crate::versiones::{self, Version, Versiones};
@@ -992,6 +992,39 @@ impl<'a> Archivo<'a> {
     pub fn posicion(&self, desplazamiento: i64, desde_donde: u32) -> R<u64> {
         let r = self.cliente.simple(operacion::POSICION, self.id, desde_donde, 0, desplazamiento as u64, &[])?;
         Ok(r.respuesta.a)
+    }
+
+    /// La primera posición desde `pos` que son datos, o hueco con `hueco`.
+    /// `None` si `pos` pasa del final o no quedan datos.
+    pub fn buscar_datos(&self, pos: u64, hueco: bool) -> R<Option<u64>> {
+        let r = self.cliente.simple(operacion::BUSCAR_DATOS, self.id, u32::from(hueco), 0, pos, &[])?;
+        Ok((r.respuesta.b != 0).then_some(r.respuesta.a))
+    }
+
+    /// `fallocate` sobre un tramo (ver `CambioTramo`).
+    pub fn cambiar_tramo(&self, cambio: CambioTramo, desde: u64, largo: u64) -> R<()> {
+        let peticion = Peticion {
+            operacion: operacion::CAMBIAR_TRAMO,
+            manija: self.id,
+            opciones: cambio as u32,
+            permisos: 0,
+            a: desde,
+            b: largo,
+            c: 0,
+        };
+        self.cliente.pedir(peticion, &[], &[])?;
+        Ok(())
+    }
+
+    /// Las banderas del nodo y su proyecto.
+    pub fn banderas(&self) -> R<(u32, u32)> {
+        let r = self.cliente.simple(operacion::BANDERAS, self.id, 0, 0, 0, &[])?;
+        Ok((r.respuesta.a as u32, r.respuesta.b as u32))
+    }
+
+    pub fn fijar_banderas(&self, banderas: u32) -> R<()> {
+        self.cliente.simple(operacion::BANDERAS, self.id, 1, 0, u64::from(banderas), &[])?;
+        Ok(())
     }
 
     pub fn ir_al_inicio(&self) -> R<u64> {

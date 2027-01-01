@@ -260,7 +260,8 @@ impl Lazo {
                 let local = s.local?;
                 let uid = s.comun.uid;
                 if !s.flujo() {
-                    return Some(Fila::Udp { v6: s.v6, local, remoto: s.remoto, rx: s.bytes, uid, inodo });
+                    let o = s.comun.op.tomar();
+                    return Some(Fila::Udp { v6: s.v6, local, remoto: s.remoto, rx: s.bytes, uid, inodo, envio: o.envio, recepcion: o.recepcion });
                 }
                 let (estado, rx) = match &s.fase {
                     Fase::Libre => return None,
@@ -268,7 +269,8 @@ impl Lazo {
                     Fase::Escuchando { lista, .. } => (10, lista.len()),
                     Fase::Conectada { .. } => (if s.fin { 8 } else { 1 }, s.entrada.len()),
                 };
-                Some(Fila::Tcp { v6: s.v6, local, remoto: s.remoto, estado, tx: 0, rx, uid, inodo })
+                let o = s.comun.op.tomar();
+                Some(Fila::Tcp { v6: s.v6, local, remoto: s.remoto, estado, tx: 0, rx, uid, inodo, envio: o.envio, recepcion: o.recepcion, conexion: None })
             })
             .collect()
     }

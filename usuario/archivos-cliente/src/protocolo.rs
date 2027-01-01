@@ -213,6 +213,16 @@ pub mod operacion {
     /// La memoria de `versiones`, para leerla: con ella se sabe si lo que ya se leyó
     /// sigue igual. Adjunta el objeto de memoria.
     pub const VERSIONES: u32 = 44;
+    /// `manija` = archivo abierto; `a` = posición; `opciones` = 1 para buscar
+    /// un hueco, 0 para datos. Respuesta: `b` = 1 si lo hay y `a` = dónde (el
+    /// final del archivo es hueco); no mueve la posición.
+    pub const BUSCAR_DATOS: u32 = 45;
+    /// `manija` = archivo abierto para escribir; `opciones` = 0 perforar,
+    /// 1 quitar, 2 insertar; `a` = desde; `b` = largo.
+    pub const CAMBIAR_TRAMO: u32 = 46;
+    /// `manija` = archivo o directorio abierto; `opciones` = 1 para ponerlas
+    /// (`a` = banderas). Respuesta: `a` = banderas y `b` = proyecto.
+    pub const BANDERAS: u32 = 47;
 }
 
 /// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su

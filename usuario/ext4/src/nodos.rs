@@ -146,7 +146,7 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Actualiza el tiempo de acceso al estilo `relatime`: solo si es anterior
     /// a la modificación o al cambio, o tiene más de un día.
     pub(crate) fn tocar_acceso(&mut self, ino: &mut Inodo) -> R<()> {
-        if self.solo_lectura || self.no_actualizar_acceso || self.hora.segundos <= 0 {
+        if self.solo_lectura || self.no_actualizar_acceso || self.hora.segundos <= 0 || ino.tiene_bandera(FLAG_SIN_ACCESO) {
             return Ok(());
         }
         let a = ino.acceso();
@@ -533,6 +533,9 @@ impl<B: AparatoBloques> Volumen<B> {
             ino.poner_banderas(FLAG_EXTENTS);
             self.ext_iniciar_raiz(&mut ino);
         }
+        // Lo que se cumple de las banderas del directorio pasa a lo nuevo.
+        let heredadas = self.leer_inodo_crudo(padre)?.banderas() & crate::tramos::CAMBIABLES;
+        ino.poner_banderas(ino.banderas() | heredadas);
         self.escribir_inodo(&ino)?;
         Ok(ino)
     }

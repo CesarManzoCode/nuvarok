@@ -549,6 +549,47 @@ impl CachePaginas {
         }
     }
 
+    /// La primera posición desde `pos` que son datos (o, con `hueco`, que es
+    /// hueco; el final del archivo lo es). `None` si `pos` pasa del final o no
+    /// quedan datos. Una página sucia siempre son datos: lo escrito que aún no
+    /// llegó al formato no se cuenta como hueco.
+    pub fn buscar_datos(
+        &mut self,
+        vol: IdVolumen,
+        fs: &mut dyn SistemaArchivos,
+        nodo: Nodo,
+        pos: u64,
+        hueco: bool,
+    ) -> Result<Option<u64>, ErrorArchivos> {
+        self.asegurar(vol, fs, nodo)?;
+        let (tamano, tamano_formato) = {
+            let e = self.est(vol, nodo);
+            (e.tamano, e.tamano_formato)
+        };
+        if pos >= tamano {
+            return Ok(None);
+        }
+        let pagina = PAGINA as u64;
+        let mut p = pos;
+        loop {
+            let sucias = &self.est(vol, nodo).sucias;
+            if hueco {
+                while p < tamano && sucias.contains(&(p / pagina)) {
+                    p = (p / pagina + 1) * pagina;
+                }
+            }
+            let sucia = sucias.range(p / pagina..).next().map(|n| (n * pagina).max(p));
+            let formato = if p < tamano_formato { fs.datos_desde(nodo, p)? } else { None };
+            if !hueco {
+                return Ok(formato.map(|(a, _)| a).into_iter().chain(sucia).min().filter(|a| *a < tamano));
+            }
+            match formato {
+                Some((a, b)) if a <= p && b > p && p < tamano => p = b,
+                _ => return Ok(Some(p.min(tamano))),
+            }
+        }
+    }
+
     /// Lee hasta `destino.len()` bytes desde `pos`; devuelve cuántos (0 en o
     /// después del final). `sec` es el estado de lectura en secuencia del
     /// archivo abierto.

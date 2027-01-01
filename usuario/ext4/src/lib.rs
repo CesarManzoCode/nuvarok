@@ -58,6 +58,7 @@ mod montaje;
 mod nodos;
 mod operaciones;
 mod rapido;
+mod tramos;
 mod volumen;
 
 pub use atributos::{separar_nombre, Atributo};
@@ -67,7 +68,7 @@ pub use montaje::{montar, montar_con_diario, montar_explicado, reconocer, FalloM
 pub use volumen::Volumen;
 
 use comun::archivos::{
-    Atributos, Cambios, Capacidades, Credencial, Desenlace, EntradaDirectorio, ErrorArchivos, Etiqueta, InfoVolumen,
+    Atributos, CambioTramo, Cambios, Capacidades, Credencial, Desenlace, EntradaDirectorio, ErrorArchivos, Etiqueta, InfoVolumen,
     LecturaDirectorio, Nodo, NodoNuevo, SistemaArchivos, Tiempo,
 };
 use comun::bloques::AparatoBloques;
@@ -305,6 +306,22 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
 
     fn leer(&mut self, nodo: Nodo, posicion: u64, destino: &mut [u8]) -> Result<usize, ErrorArchivos> {
         self.op_leer(nodo, posicion, destino)
+    }
+
+    fn datos_desde(&mut self, nodo: Nodo, desde: u64) -> Result<Option<(u64, u64)>, ErrorArchivos> {
+        self.op_datos_desde(nodo, desde)
+    }
+
+    fn cambiar_tramo(&mut self, nodo: Nodo, cambio: CambioTramo, desde: u64, largo: u64) -> Result<(), ErrorArchivos> {
+        self.op_cambiar_tramo(nodo, cambio, desde, largo)
+    }
+
+    fn banderas(&mut self, nodo: Nodo) -> Result<(u32, u32), ErrorArchivos> {
+        self.op_banderas(nodo)
+    }
+
+    fn fijar_banderas(&mut self, nodo: Nodo, banderas: u32) -> Result<(), ErrorArchivos> {
+        self.op_fijar_banderas(nodo, banderas)
     }
 
     fn escribir(&mut self, nodo: Nodo, posicion: u64, origen: &[u8]) -> Result<usize, ErrorArchivos> {

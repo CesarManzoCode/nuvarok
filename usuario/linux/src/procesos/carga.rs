@@ -513,13 +513,14 @@ pub fn preparar(
     let tope_pila = TOPE - azar(con_azar, AZAR_PILA)? * PAGINA;
     let hueco = limites[limite::PILA].0.clamp(128 << 20, FIN / 6 * 5) & !(PAGINA - 1);
     let base = tope_pila - hueco - GUARDA_PILA;
-    let base = base.saturating_sub(azar(con_azar, AZAR_MAPEOS)? * PAGINA).max(FIN / 6);
+    // Alineada: `FIN` no es múltiplo de seis páginas.
+    let base = base.saturating_sub(azar(con_azar, AZAR_MAPEOS)? * PAGINA).max(FIN / 6) & !(PAGINA - 1);
     m.zonas.tomar().fijar_base(base);
 
     // El programa: donde dice, a dos tercios si es independiente, y con los
     // demás mapeos si él mismo es un intérprete.
     let (primera, fin, alineacion) = elf.extension();
-    let lejos = FIN / 3 * 2 + azar(con_azar, AZAR_MAPEOS)? * PAGINA;
+    let lejos = (FIN / 3 * 2 & !(PAGINA - 1)) + azar(con_azar, AZAR_MAPEOS)? * PAGINA;
     let colocar = |primera: u64, fin: u64, alineacion: u64| -> Res<u64> {
         let largo = (fin - primera).checked_add(alineacion).ok_or(Errno::ENOMEM)?;
         let dir = m.zonas.tomar().hueco(largo, None)?;
@@ -553,7 +554,7 @@ pub fn preparar(
             (salto.wrapping_add(e.entrada), salto)
         }
     };
-    if entrada >= FIN {
+    if usuario::tramo(entrada).is_none() {
         return Err(Errno::EINVAL);
     }
 

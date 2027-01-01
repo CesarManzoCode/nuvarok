@@ -231,18 +231,32 @@ impl Listable for Nucleo {
     fn fila(&self) -> Option<Fila> {
         let m = self.m.tomar();
         let mut local = m.local.unwrap_or_else(|| direcciones::ninguna(self.v6, 0));
-        let (remoto, estado, tx, rx) = match &m.fase {
+        let mut conexion = None;
+        let (remoto, estado, rx) = match &m.fase {
             Fase::Libre => return None,
-            Fase::Conectando(_) => (m.remoto, 2, 0, 0),
+            Fase::Conectando(_) => (m.remoto, 2, 0),
             Fase::Conectada(c) => {
                 local = c.local;
+                conexion = Some(c.id);
                 let l = c.lado.tomar();
-                (Some(c.remoto), if l.fin { 8 } else { 1 }, 0, l.buf.len())
+                (Some(c.remoto), if l.fin { 8 } else { 1 }, l.buf.len())
             }
-            Fase::Escuchando(e) => (None, 10, 0, e.lista.tomar().len()),
+            Fase::Escuchando(e) => (None, 10, e.lista.tomar().len()),
         };
-        Some(Fila::Tcp { v6: self.v6, local, remoto, estado, tx, rx, uid: self.comun.uid, inodo: self.comun.inodo })
+        drop(m);
+        // Lo que falta por salir lo sabe el servicio: se le pregunta sin candados.
+        let tx = conexion.map_or(0, por_salir);
+        let (envio, recepcion) = {
+            let o = self.comun.op.tomar();
+            (o.envio, o.recepcion)
+        };
+        Some(Fila::Tcp { v6: self.v6, local, remoto, estado, tx, rx, uid: self.comun.uid, inodo: self.comun.inodo, envio, recepcion, conexion })
     }
+}
+
+/// Lo escrito en la conexión `id` que el otro aún no confirma.
+fn por_salir(id: u32) -> usize {
+    cliente().and_then(|x| x.estado_tcp(id).ok()).map_or(0, |i| i.en_vuelo.saturating_add(i.en_cola_envio) as usize)
 }
 
 pub(super) struct Tcp {
@@ -342,61 +356,63 @@ impl Tcp {
     }
 
     fn informacion(&self) -> Res<Vec<u8>> {
-        let mut v = alloc::vec![0u8; 232];
-        let (conexion, fase) = {
-            let m = self.n.m.tomar();
-            match &m.fase {
-                Fase::Libre => (None, 7),
-                Fase::Conectando(_) => (None, 2),
-                Fase::Escuchando(_) => (None, 10),
-                Fase::Conectada(c) => (Some(c.clone()), 1),
-            }
+        let (conexion, fase) = match &self.n.m.tomar().fase {
+            Fase::Libre => (None, 7),
+            Fase::Conectando(_) => (None, 2),
+            Fase::Escuchando(_) => (None, 10),
+            Fase::Conectada(c) => (Some(c.id), 1),
         };
-        v[0] = fase;
-        if let Some(c) = conexion {
-            let i = cliente().ok_or(Errno::ENETDOWN)?.estado_tcp(c.id);
-            match i {
-                Ok(i) => {
-                    v[0] = match i.estado {
-                        estado_tcp::ESTABLECIDA => 1,
-                        estado_tcp::SYN_ENVIADO => 2,
-                        estado_tcp::SYN_RECIBIDO => 3,
-                        estado_tcp::FIN_ESPERA_1 => 4,
-                        estado_tcp::FIN_ESPERA_2 => 5,
-                        estado_tcp::ESPERA_TIEMPO => 6,
-                        estado_tcp::ESPERA_CIERRE => 8,
-                        estado_tcp::ULTIMO_ACK => 9,
-                        estado_tcp::ESCUCHA => 10,
-                        estado_tcp::CERRANDO => 11,
-                        _ => 7,
-                    };
-                    v[5] = i.opciones & 3;
-                    v[6] = i.escala_envio & 0xf | i.escala_recepcion << 4;
-                    let mss = i.mss.max(1);
-                    let mut poner = |d: usize, x: u32| v[d..d + 4].copy_from_slice(&x.to_le_bytes());
-                    poner(8, i.rto_ms.saturating_mul(1000));
-                    poner(16, i.mss);
-                    poner(20, i.mss);
-                    poner(24, i.en_vuelo / mss);
-                    poner(60, i.mss + 40);
-                    poner(68, i.srtt_us);
-                    poner(72, i.rttvar_us);
-                    poner(76, i.ssthresh / mss);
-                    poner(80, i.cwnd / mss);
-                    poner(84, i.mss);
-                    poner(96, i.ventana_recepcion);
-                    poner(100, i.retransmitidos);
-                    poner(136, i.segmentos_tx as u32);
-                    poner(140, i.segmentos_rx as u32);
-                    v[120..128].copy_from_slice(&i.bytes_tx.to_le_bytes());
-                    v[128..136].copy_from_slice(&i.bytes_rx.to_le_bytes());
-                }
-                // El servicio ya la soltó.
-                Err(_) => v[0] = 7,
-            }
-        }
-        Ok(v)
+        informacion(fase, conexion)
     }
+}
+
+/// `struct tcp_info`: el de la conexión `conexion` del servicio; sin ella, solo `fase`.
+pub(in crate::red) fn informacion(fase: u8, conexion: Option<u32>) -> Res<Vec<u8>> {
+    let mut v = alloc::vec![0u8; 232];
+    v[0] = fase;
+    if let Some(id) = conexion {
+        let i = cliente().ok_or(Errno::ENETDOWN)?.estado_tcp(id);
+        match i {
+            Ok(i) => {
+                v[0] = match i.estado {
+                    estado_tcp::ESTABLECIDA => 1,
+                    estado_tcp::SYN_ENVIADO => 2,
+                    estado_tcp::SYN_RECIBIDO => 3,
+                    estado_tcp::FIN_ESPERA_1 => 4,
+                    estado_tcp::FIN_ESPERA_2 => 5,
+                    estado_tcp::ESPERA_TIEMPO => 6,
+                    estado_tcp::ESPERA_CIERRE => 8,
+                    estado_tcp::ULTIMO_ACK => 9,
+                    estado_tcp::ESCUCHA => 10,
+                    estado_tcp::CERRANDO => 11,
+                    _ => 7,
+                };
+                v[5] = i.opciones & 3;
+                v[6] = i.escala_envio & 0xf | i.escala_recepcion << 4;
+                let mss = i.mss.max(1);
+                let mut poner = |d: usize, x: u32| v[d..d + 4].copy_from_slice(&x.to_le_bytes());
+                poner(8, i.rto_ms.saturating_mul(1000));
+                poner(16, i.mss);
+                poner(20, i.mss);
+                poner(24, i.en_vuelo / mss);
+                poner(60, i.mss + 40);
+                poner(68, i.srtt_us);
+                poner(72, i.rttvar_us);
+                poner(76, i.ssthresh / mss);
+                poner(80, i.cwnd / mss);
+                poner(84, i.mss);
+                poner(96, i.ventana_recepcion);
+                poner(100, i.retransmitidos);
+                poner(136, i.segmentos_tx as u32);
+                poner(140, i.segmentos_rx as u32);
+                v[120..128].copy_from_slice(&i.bytes_tx.to_le_bytes());
+                v[128..136].copy_from_slice(&i.bytes_rx.to_le_bytes());
+            }
+            // El servicio ya la soltó.
+            Err(_) => v[0] = 7,
+        }
+    }
+    Ok(v)
 }
 
 impl Nucleo {
@@ -950,7 +966,7 @@ impl Protocolo for Tcp {
 
     fn por_enviar(&self) -> usize {
         let Some(c) = self.conexion() else { return 0 };
-        cliente().and_then(|x| x.estado_tcp(c.id).ok()).map_or(0, |i| i.en_vuelo.saturating_add(i.en_cola_envio) as usize)
+        por_salir(c.id)
     }
 }
 

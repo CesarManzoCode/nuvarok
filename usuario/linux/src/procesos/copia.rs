@@ -14,7 +14,7 @@ use nv::hilo::Local;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::memoria::fallos;
-use crate::usuario::{self, FIN};
+use crate::usuario;
 
 global_asm!(
     ".pushsection .text.nv_linux_copia, \"ax\"",
@@ -129,7 +129,7 @@ fn resolver(dir: u64, escribir: bool) -> bool {
     let Some(h) = ACTUAL.con(|a| a.borrow().clone()) else {
         return false;
     };
-    dir < FIN && fallos::propio(&h, dir, escribir)
+    usuario::tramo(dir).is_some() && fallos::propio(&h, dir, escribir)
 }
 
 /// Copia `largo` bytes y devuelve cuántos pudo antes de un fallo.
@@ -140,7 +140,7 @@ fn resolver(dir: u64, escribir: bool) -> bool {
 pub unsafe fn copiar(destino: *mut u8, origen: *const u8, largo: usize) -> usize {
     let mut hechos = 0;
     let mut intentos = 0;
-    let escribe = (destino as u64) < FIN;
+    let escribe = usuario::tramo(destino as u64).is_some();
     while hechos < largo {
         // SEGURIDAD: contrato de la función; `hechos < largo`.
         let faltan = unsafe { nv_linux_copiar(destino.wrapping_add(hechos), origen.wrapping_add(hechos), largo - hechos) };

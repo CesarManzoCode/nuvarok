@@ -138,8 +138,8 @@ El mayor ELF que acepta `cargar_en` es `comun::llamadas::MAX_BYTES_PROGRAMA`
   del proceso cargado (`ObjetoMemoria::nueva_anonima_de`), no al de quien
   llama: la paga el programa cargado.
 - En un proceso con huésped todo queda en la zona anfitriona. Con las ranuras
-  0..252 le quedan 4 (2 TiB) para el programa, su montón y sus pilas, y al
-  huésped todo desde `USUARIO_INICIO` (`0x10000`).
+  252..248, que dan la vuelta, le quedan 4 en medio (2 TiB) para el programa, su montón y sus pilas, y al
+  huésped lo demás desde `USUARIO_INICIO` (`0x10000`) ([E-488](../errores/E-488.md)).
 - No crea hilos, canales ni manijas: eso lo hace quien llama (modelo de crear
   el proceso vacío y llenarlo desde afuera; en la biblioteca, `lanzar`). Si
   falla a medias, lo mapeado queda en el espacio del proceso y quien llama
@@ -232,7 +232,7 @@ USB:
   (`ArgumentoInvalido`); `politica-energia.elf` se lanza con su canal y dos
   recursos y responde por su canal.
 - `inicio`, sección «modo huésped»: una copia de `inicio` se carga en un proceso
-  con huésped en 0..252 y comprueba dónde quedó cada cosa.
+  con huésped en 252..248 y comprueba dónde quedó cada cosa.
 - `inicio`, secciones «cargador dinámico», «administrador de aparatos» y «USB»:
   `ProcesoCargar` en un proceso vacío (y el rechazo de un programa con
   intérprete), y los servicios lanzados con `lanzar`.

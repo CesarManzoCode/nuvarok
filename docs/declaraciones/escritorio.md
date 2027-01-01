@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, aspecto, letras, configuracion, archivos-cliente, buses, controlador, red, sonido, camara, usuarios, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059, D-062, D-063, D-065, D-066]
-errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465, E-467, E-473, E-475, E-476, E-477]
+errores: [E-235, E-236, E-272, E-288, E-307, E-450, E-451, E-453, E-455, E-456, E-459, E-464, E-465, E-467, E-473, E-475, E-476, E-477, E-482]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -92,6 +92,10 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   pedido de cerrar se le cierra la ventana y el proceso.
 - En sus terminales, lo que no cabe hacia el programa (teclas, tamaño, ratón, pegado) se guarda en orden y sale
   cuando hay lugar ([E-288](../errores/E-288.md); 2026-12-23, sin probar en la máquina real).
+- La consola que abre para los programas sin ventana elige con el ratón, copia con Ctrl+Mayús+C y pega con Ctrl+Mayús+V (`consola.rs`; [E-482](../errores/E-482.md); 2026-12-31,
+  escrito, sin probar en la máquina real).
+- Un programa quita los avisos que puso (`QUITAR_AVISO`), no los de otro. A quien dejó un canal se le dice qué acción se eligió y por qué se cerró (`cierre_de_aviso`) (2026-12-31,
+  escrito, sin probar en la máquina real).
 - Todo fallo se dice completo (D-035): en un aviso y en el registro; si el
   escritorio se corta, devuelve la pantalla, lo escribe en la consola y espera
   15 segundos antes de terminar, porque `sistema` limpia la consola al hacerlo.

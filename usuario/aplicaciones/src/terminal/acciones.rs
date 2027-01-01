@@ -159,8 +159,9 @@ impl Terminal<'_> {
         self.sucia = true;
         match nombre {
             "copiar" => {
-                if let Some(s) = self.paneles[i].texto_elegido() {
-                    self.copiar_texto(id, &s);
+                match self.paneles[i].texto_elegido() {
+                    Some(s) => self.copiar_texto(id, &s),
+                    None => self.avisar("Terminal", "No hay nada elegido para copiar."),
                 }
             }
             "copiar_o_interrumpir" | "copiar_y_limpiar_o_interrumpir" => match self.paneles[i].texto_elegido() {

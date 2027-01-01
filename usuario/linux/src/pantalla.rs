@@ -136,6 +136,10 @@ fn arrancar(mundo: &Mundo, escritorio: Canal) -> Res<EnMarcha> {
         .conectar_canal()
         .map_err(|f| fallo("no se pudo abrir la conexión con el escritorio", f))?;
     let propia = Escritorio::nuevo(propia);
+    match propia.0.conectar_canal() {
+        Ok(c) => crate::avisos::escritorio(&mundo.nombre, c),
+        Err(f) => eprintln!("linux: avisos: sin escritorio: {}", f),
+    }
     let monitor: Monitor = propia.pantalla().map_err(|f| fallo("el escritorio no dijo cómo es la pantalla", f))?;
     let configuracion = contexto().sesion.tomar().configuracion.0.conectar_canal();
     let configuracion = match configuracion {

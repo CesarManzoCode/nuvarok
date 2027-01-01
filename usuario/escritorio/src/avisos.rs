@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use aspecto::arbol::{Nodo, Que};
 use entorno::ajustes::Ajustes;
+use entorno::ventanas::cierre_de_aviso;
 
 use crate::estilo::Estilo;
 use crate::lamina;
@@ -48,6 +49,8 @@ pub struct Nuevo {
     pub acciones: Vec<(String, String)>,
     /// El número del que viene a sustituir; 0 ninguno.
     pub reemplaza: u32,
+    /// El programa que lo puso; `None`, el escritorio.
+    pub de: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +183,8 @@ pub struct Avisos {
     ultimo: u32,
     /// Lo que se ve cambió.
     pub sucio: bool,
+    /// Los cerrados desde la última vuelta y por qué (`cierre_de_aviso`).
+    pub cerrados: Vec<(u32, u32)>,
 }
 
 impl Avisos {
@@ -305,6 +310,7 @@ impl Avisos {
         let callado = self.no_molestar && !(self.config.criticos_pasan && aviso.d.urgencia == CRITICA);
         if !mostrar || callado || self.config.maximo == 0 {
             let id = aviso.id;
+            self.cerrados.push((id, cierre_de_aviso::OTRO));
             self.guardar(aviso);
             return (id, ejecutar);
         }
@@ -332,6 +338,7 @@ impl Avisos {
                 let tope = if self.config.esperar { VIVOS } else { self.config.maximo };
                 while self.lista.len() >= tope {
                     let viejo = self.lista.remove(0);
+                    self.cerrados.push((viejo.id, cierre_de_aviso::OTRO));
                     self.guardar(viejo);
                 }
                 self.lista.push(aviso.clone());
@@ -374,9 +381,22 @@ impl Avisos {
         self.lista.iter().max_by_key(|a| a.llegado).map(|a| a.id)
     }
 
+    /// Lo cierra la persona.
     pub fn cerrar(&mut self, id: u32) {
+        self.cerrar_por(id, cierre_de_aviso::LA_PERSONA);
+    }
+
+    /// Lo quita el programa que lo puso; el de otro no se toca.
+    pub fn quitar(&mut self, id: u32, de: u32) {
+        if self.por_numero(id).is_some_and(|a| a.d.de == Some(de)) {
+            self.cerrar_por(id, cierre_de_aviso::EL_PROGRAMA);
+        }
+    }
+
+    fn cerrar_por(&mut self, id: u32, razon: u32) {
         if let Some(i) = self.lista.iter().position(|a| a.id == id) {
             let a = self.lista.remove(i);
+            self.cerrados.push((id, razon));
             self.guardar(a);
             self.sucio = true;
         }
@@ -384,6 +404,7 @@ impl Avisos {
 
     pub fn cerrar_todo(&mut self) {
         for a in core::mem::take(&mut self.lista) {
+            self.cerrados.push((a.id, cierre_de_aviso::LA_PERSONA));
             self.guardar(a);
         }
         self.sucio = true;
@@ -434,7 +455,7 @@ impl Avisos {
         }
         let vencidos: Vec<u32> = self.lista.iter().filter(|a| a.vence != 0 && a.vence <= ahora).map(|a| a.id).collect();
         let hubo = !vencidos.is_empty();
-        vencidos.into_iter().for_each(|i| self.cerrar(i));
+        vencidos.into_iter().for_each(|i| self.cerrar_por(i, cierre_de_aviso::VENCIO));
         hubo
     }
 

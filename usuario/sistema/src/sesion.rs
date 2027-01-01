@@ -167,7 +167,7 @@ pub fn lanzar(base: &Base, s: &Sesion, p: Pedido<'_>, sistema: Canal) -> Result<
     entregas.extend(vec![base::entrega(base::mensaje(&args.0)?, sesion::ARGUMENTOS)]);
     // `linux` corre programas en una zona huésped suya.
     let es_linux = p.programa.eq_ignore_ascii_case(entorno::linux::NOMBRE_ARCHIVO);
-    let huesped = es_linux.then_some((0, 252));
+    let huesped = es_linux.then_some(entorno::linux::RANURAS);
     if es_linux {
         // Sus programas nacen en el grupo de la sesión, y con estas cuentas
         // contesta lo que pregunten de la máquina.

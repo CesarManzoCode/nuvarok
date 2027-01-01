@@ -18,6 +18,9 @@ use crate::llamar::{Conexion, Fallo, Pendiente, R, Vuelta};
 pub const NOMBRE_ARCHIVO: &str = "linux.elf";
 /// La primera conexión, en el mensaje inicial de `linux.elf`: la de `sistema`.
 pub const NOMBRE_CANAL: &str = "linux";
+/// Ranuras de la zona huésped de `linux.elf`: dan la vuelta. La personalidad vive
+/// en medio, de la 248 a la 252, y sus programas tienen lo demás, hasta el final.
+pub const RANURAS: (u32, u32) = (252, 248);
 /// Donde viven las distribuciones: `/linux/<id>/` es la raíz de cada una y
 /// `/linux/<id>.conf` lo que se sabe de ella (`entorno::distribuciones`).
 pub const RUTA: &str = "/linux";

@@ -1,5 +1,6 @@
 //! `AF_NETLINK`: `NETLINK_ROUTE` (enlaces, direcciones, rutas, vecinos y sus
-//! avisos) y `NETLINK_KOBJECT_UEVENT`, que no tiene nada que avisar.
+//! avisos), `NETLINK_SOCK_DIAG` (`diag.rs`) y `NETLINK_KOBJECT_UEVENT`, que no
+//! tiene nada que avisar.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -15,12 +16,15 @@ use crate::procesos::espacios::EspacioRed;
 use crate::reactor::{Observacion, Observador};
 use crate::usuario::{Destino, Origen};
 
+mod diag;
+
 use super::aislado::{self, manda};
 use super::interfaces::{self, Interfaz, Ruta};
 use super::mensajes::{Control, Credencial, Envio, Recibido};
 use super::{Comun, Fila, Listable, Protocolo, anotar, bloquear, cliente, misma_red, msg, sol};
 
 const RUTA: i32 = 0;
+const DIAG: i32 = 4;
 const UEVENT: i32 = 15;
 
 const NLMSG_ERROR: u16 = 2;
@@ -91,7 +95,7 @@ fn vivos() -> Vec<Arc<Nucleo>> {
 }
 
 pub(crate) fn crear(comun: Arc<Comun>) -> Res<Box<dyn Protocolo>> {
-    if !matches!(comun.protocolo, RUTA | UEVENT) {
+    if !matches!(comun.protocolo, RUTA | DIAG | UEVENT) {
         return Err(Errno::EPROTONOSUPPORT);
     }
     let n = Arc::new(Nucleo { comun, m: Mutex::new(Estado { puerto: 0, grupos: 0, cola: VecDeque::new(), bytes: 0 }) });
@@ -496,7 +500,12 @@ impl Netlink {
                 c.extend_from_slice(&m[..if codigo == 0 { 16 } else { largo }]);
                 Mensaje::nuevo(NLMSG_ERROR, if codigo == 0 { 0x100 } else { 0 }, sec, puerto, &c).terminar()
             };
-            match responder(h, red.as_ref(), tipo, banderas, sec, puerto, &m[16..largo]) {
+            let respuesta = if self.n.comun.protocolo == DIAG {
+                diag::responder(red.as_ref(), tipo, banderas, sec, puerto, &m[16..largo])
+            } else {
+                responder(h, red.as_ref(), tipo, banderas, sec, puerto, &m[16..largo])
+            };
+            match respuesta {
                 Ok(mensajes) if banderas & VOLCADO == VOLCADO => {
                     let mut datagrama: Vec<u8> = Vec::new();
                     for msj in mensajes {
@@ -572,7 +581,7 @@ impl Protocolo for Netlink {
         let mut pedido = alloc::vec![0u8; n];
         o.sacar(&mut pedido)?;
         let puerto = self.n.puerto(h, 0)?;
-        if self.n.comun.protocolo == RUTA {
+        if self.n.comun.protocolo != UEVENT {
             self.atender(h, puerto, &pedido);
         }
         Ok(n)
